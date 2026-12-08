@@ -72,7 +72,7 @@ cd claude-desktop-suse
 ### Claudeのバージョン
 
 デフォルトでは、ビルドはパッチスクリプトの検証対象であるClaudeリリースをダウンロードして  
-(`scripts/setup/detect-host.sh`の`CLAUDE_PINNED_VERSION`、現在は`7.37095.0`)、
+(`scripts/setup/detect-host.sh`の`CLAUDE_PINNED_VERSION`、現在は`18.35363.2`)、
 対象アーキテクチャ用に固定されたSHA-256と照合します。  
 (詳しくは、[D-005](DECISIONS.md#d-005--builds-default-to-a-verified-claude-release)を参照)  
 
@@ -262,6 +262,8 @@ Patch effect: '<function>' left app.asar.contents/.vite/build byte-identical.
 `Tripwire (FM-1)`は、`heal_file_manager_entries`が修復するファイルマネージャー項目の書き出し処理を見張ります。  
 対象は、`X-Claude-Generated=true`の目印、`nautilus/scripts`・`kio/servicemenus`・`kservices5/ServiceMenus`の出力先、  
 スクリプトの`[ -x ... ] || exit 0`ガード、実行ファイルのbasenameから付ける`Icon=`名です。  
+`Tripwire (ORG-1)`は、上流が持つLinux向けorg-pluginsのパス (`case "linux": return "/etc/claude-desktop/org-plugins"`) を見張ります。  
+`18.35363.2`で廃止したorg-pluginsパッチの代わりです。詳しくは[CONFIGURATION.md](CONFIGURATION.md#organization-plugins)を参照してください。  
 
 パッチ段階の後には、パッチが変更または追加した`.vite/build`のJavaScriptを、固定版の`acorn@8.19.0`ですべて構文解析します。  
 解析できないファイルがあると、`JS parse check: the patch stage left unparsable JavaScript:`とファイル名を出してビルドを失敗させます。  

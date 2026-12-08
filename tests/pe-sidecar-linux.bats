@@ -18,7 +18,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BATS_TEST_FILENAME}")" && pwd)"  # このテス�
 COMMON_SH="$SCRIPT_DIR/../scripts/patches/_common.sh"           # パッチ共通の補助関数
 APP_ASAR_SH="$SCRIPT_DIR/../scripts/patches/app-asar.sh"        # パッチ段階の実行補助
 PE_SH="$SCRIPT_DIR/../scripts/patches/pe-sidecar.sh"            # 検証対象のPEサイドカー向けパッチ
-REAL_ROOT="${CLAUDE_DESKTOP_737095_DIR:-/tmp/opencode/probe-7.37095.0/asar_out}"  # 実バンドルのルート
+REAL_ROOT="${CLAUDE_DESKTOP_REAL_BUNDLE_DIR:-${CLAUDE_DESKTOP_737095_DIR:-/tmp/opencode/suse-probe-18/probe/app}}"  # 実バンドルのルート (旧名の環境変数も受け付ける)
 
 #
 # @brief テスト用の一時ディレクトリを用意し、パッチを読み込む
@@ -163,10 +163,13 @@ RUNTIME
 	[[ $output == *'"allowed":{"spawned":"SPAWNED","access":1,"spawn":1}'* ]]
 }
 
-@test "real 7.37095.0 GitHub sidecar is guarded" {
-	local real_chunk="$REAL_ROOT/.vite/build/index.chunk-BD-0Fu1D.js"
-	if [[ ! -f $real_chunk ]]; then
-		skip "7.37095.0 GitHub chunk is not available at $real_chunk"
+@test "real bundle GitHub sidecar is guarded" {
+	local real_chunk
+	# チャンク名のハッシュは版ごとに変わるため (7.37095.0はBD-0Fu1D、18.35363.2はDoA_QL-r)
+	# 安定した実行ファイル名でチャンクを探す
+	real_chunk=$(grep -lF 'github-mcp-server.exe' "$REAL_ROOT"/.vite/build/index.chunk-*.js 2>/dev/null | head -n 1)
+	if [[ -z $real_chunk || ! -f $real_chunk ]]; then
+		skip "GitHub sidecar chunk is not available under $REAL_ROOT/.vite/build"
 	fi
 	cp "$real_chunk" "$TEST_TMP/build/index.chunk-BD.js"
 	run patch_pe_sidecar_linux_guard
@@ -175,10 +178,10 @@ RUNTIME
 	grep -qF 'CLAUDE_DESKTOP_GITHUB_MCP_BINARY' "$TEST_TMP/build/index.chunk-BD.js"
 }
 
-@test "real 7.37095.0 Microsoft 365 runtime degrades to StartupError on Linux" {
+@test "real bundle Microsoft 365 runtime degrades to StartupError on Linux" {
 	local worker="$REAL_ROOT/.vite/build/msal-broker-worker/msalBrokerWorker.js"
 	if [[ ! -f $worker ]]; then
-		skip "7.37095.0 msal broker worker is not available at $worker"
+		skip "msal broker worker is not available at $worker"
 	fi
 	run env WORKER="$worker" node << 'RUNTIME'
 const fs = require('fs');
@@ -226,10 +229,10 @@ RUNTIME
 	[[ $output == StartupError:* ]]
 }
 
-@test "real 7.37095.0 msal-node-runtime.node cannot load on Linux" {
+@test "real bundle msal-node-runtime.node cannot load on Linux" {
 	local runtime="$REAL_ROOT/resources/office365-mcp/msal-node-runtime.node"
 	if [[ ! -f $runtime ]]; then
-		skip "7.37095.0 msal runtime is not available at $runtime"
+		skip "msal runtime is not available at $runtime"
 	fi
 	run env RUNTIME="$runtime" node << 'RUNTIME'
 try {
@@ -243,16 +246,18 @@ RUNTIME
 	[[ $output == REFUSED:* ]]
 }
 
-@test "real 7.37095.0 Microsoft 365 fallback and broker gate are present" {
+@test "real bundle Microsoft 365 fallback and broker gate are present" {
 	local mjs="$REAL_ROOT/resources/office365-mcp/office365-mcp-stdio.mjs"
 	local main_chunk
 	local worker_chunk
 	main_chunk=$(grep -lF 'isBrokerAvailable' "$REAL_ROOT"/.vite/build/index.chunk-*.js 2>/dev/null | head -n 1)
 	worker_chunk=$(grep -lF 'fileName:"msalBrokerWorker.js"' "$REAL_ROOT"/.vite/build/index.chunk-*.js 2>/dev/null | head -n 1)
 	if [[ ! -f $mjs || -z $main_chunk || -z $worker_chunk ]]; then
-		skip "7.37095.0 Microsoft 365 files are not available"
+		skip "Microsoft 365 files are not available"
 	fi
-	grep -qF 'try{wc.msalNodeRuntime=$("./msal-node-runtime.node")}catch{wc.msalNodeRuntime=new scs}' "$mjs"
+	# minifyで識別子が版ごとに変わるため (7.37095.0はwc/$/scs、18.35363.2はXc/W/Lfs)
+	# 識別子は任意にし、読み込み失敗時に代替実装へ落ちる形だけを確かめる
+	grep -qP 'try\{([\w$]+)\.msalNodeRuntime=[\w$]+\("\./msal-node-runtime\.node"\)\}catch\{\1\.msalNodeRuntime=new [\w$]+\}' "$mjs"
 	grep -qF 'isBrokerAvailable' "$main_chunk"
 	grep -qF 'fileName:"msalBrokerWorker.js"' "$worker_chunk"
 }

@@ -76,6 +76,21 @@ delete `launcher.log` and `launcher.log.1` before sharing them.
 
 Read the structured JSONL result and the retained `log_path` before rerunning. The [artifact and external harness runbook](HARNESS.md) explains the expected fields, isolated XDG directories, environment-limited `SKIP` results, and why native Wayland window queries are not reported as successful L2 checks.
 
+### Organization plugins disappeared after upgrading to 18.x
+
+`claude-desktop --doctor` shows
+`[WARN] Org plugins: found legacy /etc/claude/org-plugins` when plugins are
+only in the location used by builds up to 7.37095.0. Claude 18.35363.2 reads
+only `/etc/claude-desktop/org-plugins` on Linux. Move the directory once:
+
+```bash
+sudo mkdir -p /etc/claude-desktop
+sudo mv /etc/claude/org-plugins /etc/claude-desktop/org-plugins
+```
+
+The RPM does not move it for you. See
+[Organization Plugins](CONFIGURATION.md#organization-plugins).
+
 ### In-app Topbar Not Displaying After Upgrade
 
 If the in-app topbar (hamburger menu, sidebar toggle, search, navigation) does not appear after upgrading to a version with WCO shim support, clear the application cache:
@@ -207,13 +222,21 @@ longer has the file, so the repack cannot place it; `... contains glob syntax`
 means the name cannot be expressed in the `--unpack` set. Recheck the asar
 CLI version (`ASAR_PINNED_VERSION`) and the pinned nupkg layout.
 
-### Build stops with `Tripwire (FM-1)` or `JS parse check`
+### Build stops with `Tripwire (FM-1)`, `Tripwire (ORG-1)` or `JS parse check`
 
 `Tripwire (FM-1): <piece> is gone from the bundle` means the pinned release
 changed how it writes the "Send to Claude" / "Open in Claude Code" entries.
 `heal_file_manager_entries` finds those entries by that shape, so it would
 silently stop repairing them. Re-check `patch_file_manager_entries_linux`
 and the launcher heal against the new bundle, then update the tripwire.
+
+`Tripwire (ORG-1): upstream's Linux org-plugins case ... is gone from the
+bundle` means the pinned release no longer contains
+`case "linux": return "/etc/claude-desktop/org-plugins"`. Claude 18.35363.2
+ships that case itself, so the SUSE org-plugins patch was retired. Before
+shipping, check whether upstream moved the path or dropped Linux support,
+then restore a patch or update the tripwire and
+[Organization Plugins](CONFIGURATION.md#organization-plugins).
 
 `JS parse check: the patch stage left unparsable JavaScript:` lists each
 `.vite/build` file a patch changed or added that `acorn@8.19.0` cannot

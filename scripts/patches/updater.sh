@@ -11,9 +11,11 @@
 #   2. 更新チェックの入口 (Hki)
 #      Linuxでは"skipped"を返し、手動チェック、低データ時のチェック、
 #      autoUpdaterの呼び出しを止める
-#   3. 更新メタデータの取得 (gki)
+#   3. 更新メタデータの取得 (gki / 18.xではHoa)
 #      Linuxでは{status:204,ok:false}を返し、net.fetchによる更新情報の
 #      取得を一切行わない。204は呼び出し側で{kind:"none"}として扱われる
+#      builderの引数は旧形(base,"msix",param)と新形(param,"msix")の
+#      どちらも受け付ける
 #
 # 読み込み元 : build.sh
 # 参照するグローバル変数 : main_js、project_root
@@ -178,19 +180,25 @@ const notInstalledMsg = '[updater] App is not installed, not enabling auto-updat
 //    関数(Vkiなど)を書き換えてしまうため、波括弧の対応で内包関係を確かめる。
 const enterpriseMsg = '[updater] Skipping update check: auto-updates disabled by enterprise policy';
 
-// 3. gki(e): 更新メタデータの取得。net.fetch(<builder>(<base>,"msix",e))
-//    だけを本体に持つ非同期関数を構造で探す。
-const gkiRe = new RegExp(
-    '(async\\s+function\\s+)([\\w$]+)(\\s*\\(\\s*)([\\w$]+)(\\s*\\)\\s*\\{\\s*return\\s+)' +
-    '([\\w$]+)(\\s*\\.\\s*net\\s*\\.\\s*fetch\\s*\\(\\s*)([\\w$]+)(\\s*\\(\\s*)([\\w$]+)' +
-    '(\\s*,\\s*)(' + q + ')msix\\12' +
-    '(\\s*,\\s*)([\\w$]+)(\\s*\\)\\s*\\)\\s*\\})', 'g');
-const gkiAppliedRe = new RegExp(
-    '(async\\s+function\\s+)([\\w$]+)(\\s*\\(\\s*)([\\w$]+)(\\s*\\)\\s*\\{\\s*)' +
+// 3. gki(e): 更新メタデータの取得。1引数のasync関数が、本体で
+//    net.fetch(<builder>(...))だけを返す形を構造で探す。builderの引数は
+//    次の2通りだけを受け付ける (引数名と"msix"は完全一致で比べる)。
+//      * 7.x : (<base>,"msix",e)  (旧形、3引数)
+//      * 18.x: (e,"msix")         (新形、2引数)
+//    引用符の揃っていない"msix'やmsix-v2のような別の文字列は一致させない。
+const msixLiteral = '(?:"msix"|\'msix\'|`msix`)';
+const gkiHead = '(async\\s+function\\s+)(?<name>[\\w$]+)\\s*\\(\\s*(?<param>[\\w$]+)\\s*\\)\\s*\\{\\s*';
+const gkiTail =
+    'return\\s+[\\w$]+\\s*\\.\\s*net\\s*\\.\\s*fetch\\s*\\(\\s*[\\w$]+\\s*\\(\\s*' +
+    '(?:\\k<param>\\s*,\\s*' + msixLiteral +
+    '|[\\w$]+\\s*,\\s*' + msixLiteral + '\\s*,\\s*\\k<param>)' +
+    '\\s*\\)\\s*\\)\\s*\\}';
+const gkiRe = new RegExp(gkiHead + gkiTail, 'g');
+const gkiAppliedRe = new RegExp(gkiHead +
     'if\\s*\\(\\s*process\\.platform\\s*===\\s*' + q + 'linux' + q +
     '\\s*\\)\\s*return\\s*\\{\\s*status\\s*:\\s*204\\s*,\\s*ok\\s*:\\s*!1\\s*\\}\\s*;\\s*' +
-    'return\\s+([\\w$]+)\\s*\\.\\s*net\\s*\\.\\s*fetch\\s*\\(\\s*([\\w$]+)\\s*\\(\\s*' +
-    '([\\w$]+)\\s*,\\s*' + q + 'msix' + q + '\\s*,\\s*\\4\\s*\\)\\s*\\)\\s*\\}', 'g');
+    gkiTail, 'g');
+const gkiGuard = linuxGuard + 'return{status:204,ok:!1};';
 
 const isFunctionNode = (node) => node &&
     (node.type === 'FunctionDeclaration' ||
@@ -307,16 +315,33 @@ const locateWithAcorn = (tree) => {
         const builder = args[0];
         if (!builder || builder.type !== 'CallExpression') return;
         if (builder.callee.type !== 'Identifier') return;
+        // 関数は引数をちょうど1つ(Identifier)だけ取り、本体は
+        // 「return net.fetch(...)」だけ、または適用済みのLinuxガード+return。
+        if (!fn.params || fn.params.length !== 1) return;
+        const param = fn.params[0];
+        if (param.type !== 'Identifier') return;
+        if (!fn.body || fn.body.type !== 'BlockStatement') return;
+        const stmts = fn.body.body;
+        if (stmts.length < 1 || stmts.length > 2 ||
+            stmts[stmts.length - 1] !== node) return;
+        if (stmts.length === 2 &&
+            code.slice(stmts[0].start, stmts[0].end).replace(/\s+/g, '') !==
+            gkiGuard) return;
+        const isIdent = (n) => n && n.type === 'Identifier';
+        const isMsix = (n) => n && n.type === 'Literal' && n.value === 'msix';
         const builderArgs = builder.arguments;
-        if (!builderArgs || builderArgs.length !== 3) return;
-        if (!(builderArgs[1] && builderArgs[1].type === 'Literal' &&
-            builderArgs[1].value === 'msix')) return;
-        if (!builderArgs[2] || builderArgs[2].type !== 'Identifier') return;
-        const param = fn.params && fn.params[0];
-        if (!param || param.type !== 'Identifier' ||
-            param.name !== builderArgs[2].name) return;
+        const newShape = builderArgs.length === 2 &&
+            isIdent(builderArgs[0]) && builderArgs[0].name === param.name &&
+            isMsix(builderArgs[1]);
+        const legacyShape = builderArgs.length === 3 &&
+            isIdent(builderArgs[0]) && isMsix(builderArgs[1]) &&
+            isIdent(builderArgs[2]) && builderArgs[2].name === param.name;
+        if (!newShape && !legacyShape) return;
         const owner = astOwner(fn);
-        if (owner !== null) gkiHits.push(owner);
+        if (owner !== null) {
+            owner.applied = stmts.length === 2;
+            gkiHits.push(owner);
+        }
     });
     let gki = null;
     if (gkiHits.length === 0) {
@@ -385,7 +410,7 @@ const locateWithTokens = () => {
             gki = { error: 'gki() update-metadata fetch (unbalanced function body)' };
         } else {
             gki = { owner: {
-                name: m[2],
+                name: m.groups.name,
                 bodyStart: open + 1,
                 bodyEnd: end - 1,
                 async: true,
@@ -475,12 +500,13 @@ const replacements = [];
 {
     if (located.gki.error) {
         failures.push(located.gki.error);
-    } else if (located.gki.applied) {
+    } else if (located.gki.applied ||
+        (located.gki.owner && located.gki.owner.applied)) {
         console.log('  gki(): Linux 204 short-circuit already present');
     } else {
         const owner = located.gki.owner;
         const bodyStart = owner.bodyStart;
-        const guard = linuxGuard + 'return{status:204,ok:!1};';
+        const guard = gkiGuard;
         const body = code.slice(bodyStart, bodyStart + 120);
         if (body.startsWith(guard)) {
             console.log('  gki(): Linux 204 short-circuit already present');

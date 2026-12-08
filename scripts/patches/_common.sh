@@ -245,6 +245,46 @@ _check_file_manager_tripwire() {
 }
 
 #
+# @brief org-pluginsの検知用の仕掛け (tripwire) として、上流のLinux分岐が
+#        /etc/claude-desktop/org-pluginsを返す形で残っているかを確認する
+# @param $1 メインプロセスのJavaScriptのパス
+# @stderr 見つからない場合の診断メッセージ
+# @return 0 = 見つかった、1 = 見つからない
+# @note 上流18.35363.2はorg-pluginsのパス解決switchに
+#       case"linux":return"/etc/claude-desktop/org-plugins"を自前で持つ
+#       そのためSUSEはorg-pluginsのパッチを持たず、このパスを前提にしている
+#       (D-006: 効果のないパッチは維持しない)
+#       上流がこの分岐を外すか別のパスに変えると、Linuxでorg-pluginsの
+#       マーケットプレイス機能が黙って無効になる、または文書と食い違うため、
+#       ビルドを止めて見直させる
+#       引用符はバッククォートやシングルクォートの再出力にも一致させ、
+#       トークン間の空白を許す
+#
+_check_org_plugins_tripwire() {
+	local main_js_path="${1:-}"
+
+	if [[ -z $main_js_path || ! -f $main_js_path ]]; then
+		echo '_check_org_plugins_tripwire: main JS path is required' \
+			'and must exist' >&2
+		return 1
+	fi
+
+	local re="case\\s*${_ANCHOR_Q}linux${_ANCHOR_Q}\\s*:\\s*return\\s*"
+	re+="${_ANCHOR_Q}/etc/claude-desktop/org-plugins${_ANCHOR_Q}"
+	if ! LC_ALL=C grep -aqP -- "$re" "$main_js_path"; then
+		echo 'Tripwire (ORG-1): upstream'"'"'s Linux org-plugins case' \
+			'(case"linux":return"/etc/claude-desktop/org-plugins")' \
+			'is gone from the bundle — upstream may have removed or' \
+			'moved the Linux path. Re-evaluate whether an org-plugins' \
+			'patch is needed again (it was retired for 18.35363.2)' \
+			'and the /etc/claude-desktop/org-plugins documentation' \
+			'before shipping.' >&2
+		return 1
+	fi
+	return 0
+}
+
+#
 # @brief パッチ段階の前後で.vite/build配下のJavaScriptを比べ、
 #        変更または追加されたファイルがすべて構文として正しいかを確かめる
 # @param $1 snapshot = パッチ前のダイジェストを記録する、check = 検査する
@@ -466,14 +506,14 @@ _check_patch_stage_idempotent() {
 # 単なるdeclareでは関数内のローカル配列になってしまう
 declare -gA _PATCH_EFFECT_ALLOWLIST=(
 	[extract_electron_variable]='records the minified electron identifier in globals only; writes no file'
-	[fix_native_theme_references]='7.37095.0 emits only the correct nativeTheme owner, so there is nothing to rewrite'
-	[patch_tray_menu_handler]='7.37095.0 already updates the Tray in place, making the DBus mutex and delay obsolete'
-	[patch_tray_inplace_update]='7.37095.0 already has the in-place setImage path this fast path would inject'
-	[patch_menu_bar_default]='7.37095.0 already defaults menuBarEnabled:!0 in its defaults map'
-	[patch_linux_claude_code]='7.37095.0 already maps linux-x64/linux-arm64 to the bundled Claude Code binary'
-	[patch_virtiofsd_probe]='the Windows-derived 7.37095.0 bundle contains no virtiofsd probe to un-gate'
-	[patch_config_write_merge]='7.37095.0 refuses degraded-load writes and re-merges on-disk mcpServers, so the legacy merge would revive servers deleted in Settings'
-	[patch_pe_sidecar_linux_guard]='the Windows-derived 7.37095.0 bundle may ship without the GitHub builtin MCP sidecar, leaving no .exe spawn to guard'
+	[fix_native_theme_references]='18.35363.2 emits only the correct nativeTheme owner, so there is nothing to rewrite'
+	[patch_tray_menu_handler]='18.35363.2 already updates the Tray in place, making the DBus mutex and delay obsolete'
+	[patch_tray_inplace_update]='18.35363.2 already has the in-place setImage path this fast path would inject'
+	[patch_menu_bar_default]='18.35363.2 already defaults menuBarEnabled:!0 in its defaults map'
+	[patch_linux_claude_code]='18.35363.2 already maps linux-x64/linux-arm64 to the bundled Claude Code binary'
+	[patch_virtiofsd_probe]='the Windows-derived 18.35363.2 bundle contains no virtiofsd probe to un-gate'
+	[patch_config_write_merge]='18.35363.2 refuses degraded-load writes and re-merges on-disk mcpServers, so the legacy merge would revive servers deleted in Settings'
+	[patch_pe_sidecar_linux_guard]='the Windows-derived 18.35363.2 bundle may ship without the GitHub builtin MCP sidecar, leaving no .exe spawn to guard'
 )
 
 # パッチがレビュー済みの「何も変更しない」分岐に入ったことを示すフラグ

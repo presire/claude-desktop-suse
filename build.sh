@@ -94,8 +94,6 @@ source "$script_dir/scripts/patches/cowork.sh"
 source "$script_dir/scripts/patches/wco-shim.sh"
 # shellcheck source=scripts/patches/config.sh
 source "$script_dir/scripts/patches/config.sh"
-# shellcheck source=scripts/patches/org-plugins.sh
-source "$script_dir/scripts/patches/org-plugins.sh"
 # shellcheck source=scripts/patches/terminal-da-reply.sh
 source "$script_dir/scripts/patches/terminal-da-reply.sh"
 # shellcheck source=scripts/patches/exit-accelerator.sh

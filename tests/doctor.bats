@@ -39,6 +39,7 @@ setup() {
 	unset COWORK_VM_BACKEND
 	unset COWORK_VM_VIRTIOFSD_BIN
 	unset _COWORK_VFSD_PATHS
+	unset _DOCTOR_ETC_ROOT
 
 	# ホスト側のusernsのsysctlと検査結果がAppImageのサンドボックス判定に
 	# 入らないよう (#884)、サンドボックスを起動できるホストを既定とする
@@ -1189,6 +1190,70 @@ _write_fm_rpm_launcher() {
 
 @test "run_doctor: wires the file-manager check" {
 	grep -q '^	_doctor_check_file_manager_entries$' \
+		"$SCRIPT_DIR/../scripts/doctor.sh"
+}
+
+# =============================================================================
+# 組織プラグインの旧パス (/etc/claude/org-plugins) の移行案内
+# =============================================================================
+
+@test "_doctor_check_org_plugins_migration: legacy path only warns with migration guidance" {
+	export _DOCTOR_ETC_ROOT="$TEST_TMP/etc"
+	mkdir -p "$_DOCTOR_ETC_ROOT/claude/org-plugins"
+
+	run _doctor_check_org_plugins_migration
+
+	[[ $status -eq 0 ]]
+	[[ $output == *'[WARN]'* ]]
+	[[ $output == *"$_DOCTOR_ETC_ROOT/claude/org-plugins"* ]]
+	[[ $output == *'/etc/claude-desktop/org-plugins'* ]]
+	[[ $output == *"sudo mv $_DOCTOR_ETC_ROOT/claude/org-plugins $_DOCTOR_ETC_ROOT/claude-desktop/org-plugins"* ]]
+}
+
+@test "_doctor_check_org_plugins_migration: both paths do not warn" {
+	export _DOCTOR_ETC_ROOT="$TEST_TMP/etc"
+	mkdir -p "$_DOCTOR_ETC_ROOT/claude/org-plugins" \
+		"$_DOCTOR_ETC_ROOT/claude-desktop/org-plugins"
+
+	run _doctor_check_org_plugins_migration
+
+	[[ $status -eq 0 ]]
+	[[ $output != *'[WARN]'* && $output != *'[FAIL]'* ]]
+	[[ $output == *'Org plugins: using'* ]]
+}
+
+@test "_doctor_check_org_plugins_migration: current path only prints nothing" {
+	export _DOCTOR_ETC_ROOT="$TEST_TMP/etc"
+	mkdir -p "$_DOCTOR_ETC_ROOT/claude-desktop/org-plugins"
+
+	run _doctor_check_org_plugins_migration
+
+	[[ $status -eq 0 ]]
+	[[ -z $output ]]
+}
+
+@test "_doctor_check_org_plugins_migration: neither path prints nothing" {
+	export _DOCTOR_ETC_ROOT="$TEST_TMP/etc"
+	mkdir -p "$_DOCTOR_ETC_ROOT"
+
+	run _doctor_check_org_plugins_migration
+
+	[[ $status -eq 0 ]]
+	[[ -z $output ]]
+}
+
+@test "_doctor_check_org_plugins_migration: WARN does not increase the failure count" {
+	export _DOCTOR_ETC_ROOT="$TEST_TMP/etc"
+	mkdir -p "$_DOCTOR_ETC_ROOT/claude/org-plugins"
+	_doctor_failures=0
+
+	_doctor_check_org_plugins_migration > /dev/null
+
+	[[ $_doctor_failures -eq 0 ]]
+}
+
+@test "run_doctor: wires the org-plugins migration check" {
+	grep -q '^	_doctor_check_org_plugins_migration$' \
 		"$SCRIPT_DIR/../scripts/doctor.sh"
 }
 

@@ -4,7 +4,7 @@
 # @file updater-d001.bats
 # @brief Linuxで自動更新と更新メタデータの取得を止めるパッチ (D-001) の検証
 #
-# 7.37095.0のバンドルには、自動更新の有効判定、更新チェックの入口、
+# 7.37095.0以降のバンドル (18.35363.2を含む) には、自動更新の有効判定、更新チェックの入口、
 # 更新メタデータの取得という3つの経路がある。Linuxには更新経路が無いため、
 # すべてを早期returnで塞ぐ。1つでも塞ぎ漏らすと、起動時や手動チェックで
 # net.fetchが走る。
@@ -22,7 +22,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BATS_TEST_FILENAME}")" && pwd)"  # このテス�
 COMMON_SH="$SCRIPT_DIR/../scripts/patches/_common.sh"           # パッチ共通の補助関数
 APP_ASAR_SH="$SCRIPT_DIR/../scripts/patches/app-asar.sh"        # パッチ段階の実行補助
 UPDATER_SH="$SCRIPT_DIR/../scripts/patches/updater.sh"          # 検証対象の更新向けパッチ
-REAL_BUNDLE_DIR="${CLAUDE_DESKTOP_737095_DIR:-/tmp/opencode/probe-7.37095.0/asar_out}/.vite/build"
+# 実バンドルのルート。CLAUDE_DESKTOP_737095_DIRは旧名で、後方互換のために残す
+REAL_BUNDLE_DIR="${CLAUDE_DESKTOP_REAL_BUNDLE_DIR:-${CLAUDE_DESKTOP_737095_DIR:-/tmp/opencode/suse-probe-18/probe/app}}/.vite/build"
+# Acornを含むnode_modulesの明示指定。空ならrequire_acorn_pathが既定の候補を探す
+ACORN_NODE_PATH="${CLAUDE_DESKTOP_ACORN_NODE_PATH:-}"
 
 #
 # @brief テスト用の一時ディレクトリを用意し、パッチを読み込む
@@ -41,6 +44,10 @@ setup() {
 	source "$APP_ASAR_SH"
 	# shellcheck source-path=SCRIPTDIR/.. source=scripts/patches/updater.sh
 	source "$UPDATER_SH"
+	# 標準入力から読むnodeはカレントディレクトリ基準でacornを探す
+	# リポジトリ直下のnode_modules/acornを拾うと、NODE_PATH=''でも
+	# トークン経路を検証できないため、一時ディレクトリへ移る
+	cd "$TEST_TMP" || return 1
 }
 
 #
@@ -253,18 +260,205 @@ RUNTIME
 	[[ $output == '{"oz":false,"hki":"skipped","gki":{"status":204,"ok":false}}' ]]
 }
 
-@test "real 7.37095.0 updater sites are patched" {
+@test "real bundle updater sites are patched and the second run is byte-identical" {
 	local real_main
 	real_main=$(grep -lF '[updater] App is not installed, not enabling auto-updates' "$REAL_BUNDLE_DIR"/index.chunk-*.js 2>/dev/null | head -n 1)
 	if [[ -z $real_main ]]; then
-		skip "7.37095.0 bundle is not available at $REAL_BUNDLE_DIR"
+		skip "real bundle is not available at $REAL_BUNDLE_DIR"
 	fi
+	# 実バンドルは1行が数MBあり、文字列内の"//"がコメント扱いになるため、
+	# トークン走査では解析できない。ビルドと同じAcorn経由で検証する。
+	local acorn_path
+	require_acorn_path
 	cp "$real_main" "$main_js"
-	run patch_disable_auto_updater
+	NODE_PATH="$acorn_path" PATCH_WORK_DIR='' run patch_disable_auto_updater
 	[[ $status -eq 0 ]]
 	grep -qF 'if(process.platform==="linux")return!1;' "$main_js"
 	grep -qF 'return"skipped";' "$main_js"
 	grep -qF 'return{status:204,ok:!1};' "$main_js"
+	# 実バンドルにはNode 22のnode --checkが読めない構文があるため(未パッチでも同じ)、
+	# js-parse-check.cjsと同じAcornの構文解析で確かめる。
+	NODE_PATH="$acorn_path" node -e "
+		const fs = require('fs');
+		require('acorn').parse(fs.readFileSync(process.argv[1], 'utf8'), { ecmaVersion: 'latest', sourceType: 'script' });
+	" "$main_js"
+	cp "$main_js" "$TEST_TMP/once.js"
+	NODE_PATH="$acorn_path" PATCH_WORK_DIR='' run patch_disable_auto_updater
+	[[ $status -eq 0 ]]
+	cmp "$main_js" "$TEST_TMP/once.js"
+}
+
+#
+# @brief 18.xのgkiの形 (builderが2引数 (param,"msix")) へ固定データを書き換える
+# @global main_js 書き換えるファイル (参照のみ)
+#
+use_two_arg_msix_fixture() {
+	sed -i 's|async function Vk(e){return u.net.fetch(dki(qOi,"msix",e))}|async function Vk(e){return u.net.fetch(dki(e,"msix"))}|' "$main_js"
+	grep -qF 'async function Vk(e){return u.net.fetch(dki(e,"msix"))}' "$main_js"
+}
+
+#
+# @brief Acornを解決できるNODE_PATHをacorn_pathへ設定する。無ければ試験をスキップする
+# @global acorn_path Acornを含むnode_modulesのパス (本関数で設定する)
+# @note skipはサブシェルでは効かないため、呼び出し側のシェルで直接実行する
+#
+require_acorn_path() {
+	local candidate
+	local -a candidates=()
+
+	# 明示指定を最優先し、次にCIと同じリポジトリ直下、ビルドツリーの順に探す
+	if [[ -n $ACORN_NODE_PATH ]]; then
+		candidates+=("$ACORN_NODE_PATH")
+	fi
+	candidates+=(
+		"$SCRIPT_DIR/../node_modules"
+		"$SCRIPT_DIR/../build/node_modules"
+	)
+	for candidate in "${candidates[@]}"; do
+		if [[ -d $candidate/acorn ]]; then
+			acorn_path="$(cd "$candidate" && pwd)"
+			return 0
+		fi
+	done
+	skip "acorn is not available (set CLAUDE_DESKTOP_ACORN_NODE_PATH or install acorn@8.19.0 in the repository root)"
+}
+
+@test "18.x two-arg msix builder is patched on the Acorn AST path" {
+	local acorn_path
+	require_acorn_path
+	write_updater_fixture
+	use_two_arg_msix_fixture
+	NODE_PATH="$acorn_path" PATCH_WORK_DIR='' run patch_disable_auto_updater
+	[[ $status -eq 0 ]]
+	[[ $output == *'gki(): Linux returns {status:204,ok:false}'* ]]
+	grep -qF 'async function Vk(e){if(process.platform==="linux")return{status:204,ok:!1};return u.net.fetch(dki(e,"msix"))}' "$main_js"
+	[[ $(grep -o 'process.platform==="linux"' "$main_js" | wc -l) -eq 3 ]]
+	node --check "$main_js"
+}
+
+@test "18.x two-arg msix builder is patched on the Acorn-less token path" {
+	write_updater_fixture
+	use_two_arg_msix_fixture
+	NODE_PATH='' PATCH_WORK_DIR='' run patch_disable_auto_updater
+	[[ $status -eq 0 ]]
+	[[ $output == *'gki(): Linux returns {status:204,ok:false}'* ]]
+	grep -qF 'async function Vk(e){if(process.platform==="linux")return{status:204,ok:!1};return u.net.fetch(dki(e,"msix"))}' "$main_js"
+	[[ $(grep -o 'process.platform==="linux"' "$main_js" | wc -l) -eq 3 ]]
+	node --check "$main_js"
+}
+
+@test "legacy three-arg msix builder is still patched on both paths" {
+	local acorn_path
+	require_acorn_path
+	write_updater_fixture
+	NODE_PATH="$acorn_path" PATCH_WORK_DIR='' run patch_disable_auto_updater
+	[[ $status -eq 0 ]]
+	grep -qF 'async function Vk(e){if(process.platform==="linux")return{status:204,ok:!1};return u.net.fetch(dki(qOi,"msix",e))}' "$main_js"
+
+	write_updater_fixture
+	NODE_PATH='' PATCH_WORK_DIR='' run patch_disable_auto_updater
+	[[ $status -eq 0 ]]
+	grep -qF 'async function Vk(e){if(process.platform==="linux")return{status:204,ok:!1};return u.net.fetch(dki(qOi,"msix",e))}' "$main_js"
+}
+
+# 2引数の新形は、AST経路で適用した結果をトークン経路が適用済みと認識し、
+# その逆も成り立つ (どちらの経路でも二重に挿入しない)
+@test "18.x two-arg form is idempotent across the AST and token paths" {
+	local acorn_path
+	require_acorn_path
+	write_updater_fixture
+	use_two_arg_msix_fixture
+	NODE_PATH="$acorn_path" PATCH_WORK_DIR='' run patch_disable_auto_updater
+	[[ $status -eq 0 ]]
+	cp "$main_js" "$TEST_TMP/once.js"
+
+	NODE_PATH="$acorn_path" PATCH_WORK_DIR='' run patch_disable_auto_updater
+	[[ $status -eq 0 ]]
+	[[ $output == *'gki(): Linux 204 short-circuit already present'* ]]
+	cmp "$main_js" "$TEST_TMP/once.js"
+
+	NODE_PATH='' PATCH_WORK_DIR='' run patch_disable_auto_updater
+	[[ $status -eq 0 ]]
+	[[ $output == *'gki(): Linux 204 short-circuit already present'* ]]
+	cmp "$main_js" "$TEST_TMP/once.js"
+
+	write_updater_fixture
+	use_two_arg_msix_fixture
+	NODE_PATH='' PATCH_WORK_DIR='' run patch_disable_auto_updater
+	[[ $status -eq 0 ]]
+	cp "$main_js" "$TEST_TMP/once.js"
+	NODE_PATH="$acorn_path" PATCH_WORK_DIR='' run patch_disable_auto_updater
+	[[ $status -eq 0 ]]
+	[[ $output == *'gki(): Linux 204 short-circuit already present'* ]]
+	cmp "$main_js" "$TEST_TMP/once.js"
+}
+
+# 条件を緩めて別の関数を巻き込まないこと。次のどれもgkiとは認めず、
+# 何も書き換えずに失敗する (AST経路とトークン経路の両方)
+@test "loosened gki shapes fail closed without writing on both paths" {
+	local acorn_path
+	require_acorn_path
+	local from='async function Vk(e){return u.net.fetch(dki(qOi,"msix",e))}'
+	local -a variants=(
+		'function Vk(e){return u.net.fetch(dki(e,"msix"))}'
+		'async function Vk(e){return u.net.fetch(dki(e,"msix-v2"))}'
+		'async function Vk(e){return u.net.fetch(dki(x,"msix"))}'
+		'async function Vk(e,t){return u.net.fetch(dki(e,"msix"))}'
+		'async function Vk(){return u.net.fetch(dki(e,"msix"))}'
+		'async function Vk(e){return u.net.fetch(dki(qOi,"msix",x))}'
+		'async function Vk(e){return u.net.fetch(dki(e,"msix",qOi))}'
+		'async function Vk(e){return u.net.fetch(dki(e,"msix","msix"))}'
+		'async function Vk(e){return u.net.fetch(dki(e,"msix"),1)}'
+		'async function Vk(e){let t=1;return u.net.fetch(dki(e,"msix"))}'
+		'async function Vk(e){return u.net.get(dki(e,"msix"))}'
+		'async function Vk(e){return dki(e,"msix")}'
+	)
+	local variant
+	local env_mode
+	for variant in "${variants[@]}"; do
+		for env_mode in ast token; do
+			write_updater_fixture
+			local replaced
+			replaced=$(<"$main_js")
+			replaced=${replaced/"$from"/"$variant"}
+			printf '%s\n' "$replaced" > "$main_js"
+			cp "$main_js" "$TEST_TMP/before.js"
+			if [[ $env_mode == ast ]]; then
+				NODE_PATH="$acorn_path" PATCH_WORK_DIR='' run patch_disable_auto_updater
+			else
+				NODE_PATH='' PATCH_WORK_DIR='' run patch_disable_auto_updater
+			fi
+			if [[ $status -eq 0 || $output != *'gki() update-metadata fetch'* ]]; then
+				echo "variant accepted ($env_mode): $variant" >&2
+				echo "$output" >&2
+				return 1
+			fi
+			cmp "$main_js" "$TEST_TMP/before.js"
+		done
+	done
+}
+
+# 2引数の新形で、builderの2つ目の文字列だけが別物の関数が増えても、
+# 本物のgkiだけを書き換える (他は触らず、曖昧にもならない)
+@test "a second two-arg fetch with another string is left untouched" {
+	write_updater_fixture
+	use_two_arg_msix_fixture
+	printf '%s\n' 'async function Other(e){return u.net.fetch(dki(e,"squirrel"))}' >> "$main_js"
+	NODE_PATH='' PATCH_WORK_DIR='' run patch_disable_auto_updater
+	[[ $status -eq 0 ]]
+	grep -qF 'async function Other(e){return u.net.fetch(dki(e,"squirrel"))}' "$main_js"
+	[[ $(grep -o 'process.platform==="linux"' "$main_js" | wc -l) -eq 3 ]]
+}
+
+@test "two matching msix fetches are ambiguous and fail closed on the token path" {
+	write_updater_fixture
+	use_two_arg_msix_fixture
+	printf '%s\n' 'async function Dup(e){return u.net.fetch(dki(e,"msix"))}' >> "$main_js"
+	cp "$main_js" "$TEST_TMP/before.js"
+	NODE_PATH='' PATCH_WORK_DIR='' run patch_disable_auto_updater
+	[[ $status -ne 0 ]]
+	[[ $output == *'gki() update-metadata fetch (ambiguous: 2 sites)'* ]]
+	cmp "$main_js" "$TEST_TMP/before.js"
 }
 
 @test "effect check accepts the patch and the second pass is byte-identical" {

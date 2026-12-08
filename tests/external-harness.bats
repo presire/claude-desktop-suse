@@ -246,3 +246,106 @@ child = open(sys.argv[2], encoding="utf-8").read().strip()
 assert f"PID {child} " in tray["actual"], tray
 PY
 }
+
+@test "tray item that registers after the window appears is still matched" {
+	cat > "$FAKE_APPIMAGE" <<'EOF2'
+#!/usr/bin/env bash
+if [[ ${1:-} == --appimage-extract ]]; then
+	cp -a "$(dirname "$0")/fake-appdir" squashfs-root
+	exit 0
+fi
+sleep 30 &
+echo "$!" > "$(dirname "$0")/child.pid"
+wait
+EOF2
+	mkdir -p "$TEST_TMP/bin"
+	cat > "$TEST_TMP/bin/xprop" <<EOF2
+#!/usr/bin/env bash
+case "\$*" in
+	-help) exit 0 ;;
+	'-root _NET_CLIENT_LIST') echo '_NET_CLIENT_LIST(WINDOW): window id # 0x1' ;;
+	'-id 0x1 _NET_WM_PID') echo "_NET_WM_PID(CARDINAL) = \$(<'$TEST_TMP/child.pid')" ;;
+	'-id 0x1 _NET_WM_NAME') echo '_NET_WM_NAME(UTF8_STRING) = "Claude"' ;;
+	'-id 0x1 WM_CLASS') echo 'WM_CLASS(STRING) = "io.github.presire.claude-desktop-suse", "io.github.presire.claude-desktop-suse"' ;;
+	*) exit 1 ;;
+esac
+EOF2
+	# 18.xの上流はトレイを遅れて作るため、最初の2回の問い合わせでは項目を返さない
+	cat > "$TEST_TMP/bin/dbus-send" <<EOF2
+#!/usr/bin/env bash
+case "\$*" in
+	*RegisteredStatusNotifierItems*)
+		count=\$(( \$(cat '$TEST_TMP/watcher.count' 2>/dev/null || echo 0) + 1 ))
+		echo "\$count" > '$TEST_TMP/watcher.count'
+		if (( count < 3 )); then
+			printf '   variant       array [\n      ]\n'
+		else
+			printf '   variant       array [\n         string ":1.42/StatusNotifierItem"\n      ]\n'
+		fi ;;
+	*'string::1.42') echo "   uint32 \$(<'$TEST_TMP/child.pid')" ;;
+	*) exit 1 ;;
+esac
+EOF2
+	chmod +x "$TEST_TMP/bin/xprop" "$TEST_TMP/bin/dbus-send"
+	run env PATH="$TEST_TMP/bin:/usr/bin:/bin" DISPLAY=':99' WAYLAND_DISPLAY='' \
+		HARNESS_TRAY_TIMEOUT=10 \
+		"$HARNESS" --artifact "$FAKE_APPIMAGE" --results "$RESULTS"
+	[[ $(<"$TEST_TMP/watcher.count") -ge 3 ]]
+	python3 - "$RESULTS" "$TEST_TMP/child.pid" <<'PY'
+import json
+import sys
+
+records = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8")]
+tray = next(r for r in records if r["probe_id"] == "tray_sni")
+assert tray["status"] == "PASS", tray
+child = open(sys.argv[2], encoding="utf-8").read().strip()
+assert f"PID {child} " in tray["actual"], tray
+PY
+}
+
+@test "tray probe stops waiting at HARNESS_TRAY_TIMEOUT and reports an explicit SKIP" {
+	cat > "$FAKE_APPIMAGE" <<'EOF2'
+#!/usr/bin/env bash
+if [[ ${1:-} == --appimage-extract ]]; then
+	cp -a "$(dirname "$0")/fake-appdir" squashfs-root
+	exit 0
+fi
+sleep 30 &
+echo "$!" > "$(dirname "$0")/child.pid"
+wait
+EOF2
+	mkdir -p "$TEST_TMP/bin"
+	cat > "$TEST_TMP/bin/xprop" <<EOF2
+#!/usr/bin/env bash
+case "\$*" in
+	-help) exit 0 ;;
+	'-root _NET_CLIENT_LIST') echo '_NET_CLIENT_LIST(WINDOW): window id # 0x1' ;;
+	'-id 0x1 _NET_WM_PID') echo "_NET_WM_PID(CARDINAL) = \$(<'$TEST_TMP/child.pid')" ;;
+	'-id 0x1 _NET_WM_NAME') echo '_NET_WM_NAME(UTF8_STRING) = "Claude"' ;;
+	'-id 0x1 WM_CLASS') echo 'WM_CLASS(STRING) = "io.github.presire.claude-desktop-suse", "io.github.presire.claude-desktop-suse"' ;;
+	*) exit 1 ;;
+esac
+EOF2
+	cat > "$TEST_TMP/bin/dbus-send" <<'EOF2'
+#!/usr/bin/env bash
+case "$*" in
+	*RegisteredStatusNotifierItems*) printf '   variant       array [\n      ]\n' ;;
+	*) exit 1 ;;
+esac
+EOF2
+	chmod +x "$TEST_TMP/bin/xprop" "$TEST_TMP/bin/dbus-send"
+	local start=$SECONDS
+	run env PATH="$TEST_TMP/bin:/usr/bin:/bin" DISPLAY=':99' WAYLAND_DISPLAY='' \
+		HARNESS_TRAY_TIMEOUT=2 \
+		"$HARNESS" --artifact "$FAKE_APPIMAGE" --results "$RESULTS"
+	(( SECONDS - start < 20 ))
+	python3 - "$RESULTS" <<'PY'
+import json
+import sys
+
+records = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8")]
+tray = next(r for r in records if r["probe_id"] == "tray_sni")
+assert tray["status"] == "SKIP", tray
+assert "no PID-owned StatusNotifierItem" in tray["skip_reason"], tray
+PY
+}

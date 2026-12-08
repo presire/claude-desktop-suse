@@ -301,6 +301,36 @@ launcher target or SendTo Nautilus script is missing, an entry cannot be
 parsed, or the menu icon is not installed in either the user or system
 theme.
 
+## Organization Plugins
+
+Claude Desktop 18.35363.2 and later read organization-managed plugins
+(org-plugins marketplace) on Linux from:
+
+```
+/etc/claude-desktop/org-plugins
+```
+
+Upstream ships this Linux path itself, so the SUSE build no longer patches
+it. Builds based on 7.37095.0 and earlier injected `/etc/claude/org-plugins`
+instead; that directory is **no longer read**. The RPM does not own either
+directory and does not move existing files, so administrators who used the
+old location must move it once:
+
+```bash
+sudo mkdir -p /etc/claude-desktop
+sudo mv /etc/claude/org-plugins /etc/claude-desktop/org-plugins
+```
+
+`claude-desktop --doctor` prints a `[WARN]` with the same command while
+only the old directory exists. The warning does not count as a doctor
+failure. If both directories exist, the doctor notes that the old one is
+ignored.
+
+The Windows bundle also mentions `/etc/claude-desktop/managed-settings.json`,
+but in the Windows build the managed-settings source is fixed at build time
+to the Windows registry. The SUSE package is built from that bundle, so do
+not rely on that file for policy on SUSE.
+
 ## Build Options
 
 ### Dark-mode Tray Icons (`--dark`)

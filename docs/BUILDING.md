@@ -71,7 +71,7 @@ cd claude-desktop-suse
 ### Claude version
 
 By default the build downloads the Claude release that the patch scripts are verified against  
-(`CLAUDE_PINNED_VERSION` in `scripts/setup/detect-host.sh`, currently `7.37095.0`)  
+(`CLAUDE_PINNED_VERSION` in `scripts/setup/detect-host.sh`, currently `18.35363.2`)  
 and checks it against the SHA-256 pinned for the target architecture.  
 (see [D-005](DECISIONS.md#d-005--builds-default-to-a-verified-claude-release))  
 
@@ -261,6 +261,8 @@ Before the patch stage, the build checks that the main-process bundle still carr
 `Tripwire (FM-1)` guards the file-manager entry writer that `heal_file_manager_entries` repairs:  
 the `X-Claude-Generated=true` marker, the `nautilus/scripts`, `kio/servicemenus` and `kservices5/ServiceMenus` locations,  
 the `[ -x ... ] || exit 0` script guard and the `Icon=` name taken from the executable's basename.  
+`Tripwire (ORG-1)` guards the upstream Linux org-plugins path (`case "linux": return "/etc/claude-desktop/org-plugins"`),  
+which replaced the retired org-plugins patch on `18.35363.2`; see [CONFIGURATION.md](CONFIGURATION.md#organization-plugins).  
 
 After the patch stage, every `.vite/build` JavaScript file that a patch changed or added is parsed with the pinned `acorn@8.19.0`.  
 A file that no longer parses fails the build with `JS parse check: the patch stage left unparsable JavaScript:` and the file name.  

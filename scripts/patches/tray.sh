@@ -730,11 +730,22 @@ console.log('  [OK] Fast-path injected before destroy-recreate');
 }
 
 #
+# @brief PCREに一致する箇所の数を数える
+# @param $1 PCRE
+# @param $2 対象のファイル
+# @stdout 一致の数
+# @note NUL区切りで読むため、整形されて改行を含むバンドルにも一致する
+#
+_count_tray_matches() {
+	grep -zoP "$1" "$2" | tr -cd '\0' | wc -c
+}
+
+#
 # @brief Linuxでトレイのコンテキストメニューを残し、使用量の取得を再開させる
 # @global main_js (参照のみ)
 # @global project_root (参照のみ)
 # @stderr アンカーの数が想定と違う場合のメッセージ
-# @return 0 = 完了 (適用済みの場合を含む)、1 = 適用できなかった
+# @return 0 = 完了 (適用済みの場合を含む)、1 = 適用できなかった (main_jsは変更しない)
 # @note 上流2.37337.1は、トレイの使用量の行 (プランと使用率) を
 #       サーバー側のフラグで切り替える
 #       フラグが有効なときはコンテキストメニューを付けず、
@@ -749,6 +760,17 @@ console.log('  [OK] Fast-path injected before destroy-recreate');
 #       LinuxではsetContextMenuの2箇所でフラグの判定を飛ばし、
 #       上流の使用量の更新がメニューを付け続けるようにする
 #       トレイを開いた記録は"click" (SNIのActivate、左クリック) の処理で行う
+#       上流18.35363.2は"click"の登録をヘルパー
+#       function HELPER(a,b){a.on("click",(()=>{…r():b()}))…}
+#       に移し、呼び出し側はHELPER(TRAY,(()=>{…})),TRAY.on("right-click",…)
+#       になった。コールバックbは判定の結果で呼ばれないことがあるため、
+#       記録はコールバックではなくヘルパー内の"click"の処理の先頭に入れ、
+#       どちらの分岐でも実行されるようにする
+#       ヘルパー名は"right-click"の直前の呼び出しから解決する
+#       従来のTRAY.on("click",…)の形も引き続き扱う
+#       全てのアンカー (ゲート2箇所、クリック、right-click) を確認してから
+#       作業用のコピーへ書き込み、検証後に1回で置き換える
+#       失敗した場合は一時ファイルを消し、main_jsはバイト単位で変わらない
 #       grepとsedの-zはバンドル全体を1つのレコードとして読むため、
 #       整形されて改行を含むバンドルにも一致する
 #
@@ -759,9 +781,12 @@ patch_tray_linux_context_menu() {
 	local gate_func gate_re tray_var tray_re mark_call tray_var_count=0
 	local linux_off='process\.platform\s*!==\s*"linux"\s*&&\s*'
 	local call_shape='^[$[:alnum:]_]+\(\{[[:alnum:]_:!,]*\}\)$'
-	local clear_re clear_done_re attach_re attach_done_re click_re click_done_re
+	local clear_re clear_done_re attach_re attach_done_re
 	local clear_total clear_done attach_total attach_done
-	local click_total click_done
+	local helper_call_re helper_call_total helper_name='' helper_re
+	local helper_def_total click_form click_head_re click_done_re
+	local click_total click_done click_off inject
+	local work_js splice_js
 
 	# 使用量の行のフラグはサーバー側で決まるため、
 	# 書き換える対象は、メニューを外す処理と付け直す処理の2箇所
@@ -788,8 +813,8 @@ patch_tray_linux_context_menu() {
 	clear_done_re='if\s*\(\s*'"$linux_off$gate_re"'\s*\(\s*\)\s*\)\s*\{[^{}]{0,120}\.setContextMenu\s*\(\s*null\s*\)'
 	attach_re='(?<![$\w.])(?:'"$linux_off"')?'"$gate_re"'\s*\(\s*\)\s*\|\|\s*\(\s*'"$tray_re"'\s*\.\s*setContextMenu\s*\('
 	attach_done_re='(?<![$\w.])'"$linux_off$gate_re"'\s*\(\s*\)\s*\|\|\s*\(\s*'"$tray_re"'\s*\.\s*setContextMenu\s*\('
-	clear_total=$(grep -zoP "$clear_re" "$index_js" | tr -cd '\0' | wc -c)
-	attach_total=$(grep -zoP "$attach_re" "$index_js" | tr -cd '\0' | wc -c)
+	clear_total=$(_count_tray_matches "$clear_re" "$index_js")
+	attach_total=$(_count_tray_matches "$attach_re" "$index_js")
 	if [[ $clear_total -ne 1 || $attach_total -ne 1 ]]; then
 		echo "WARNING: expected exactly 1 gated menu clear and 1 gated" \
 			"${tray_var}.setContextMenu attach, found ${clear_total} and" \
@@ -797,69 +822,159 @@ patch_tray_linux_context_menu() {
 		echo '##############################################################'
 		return 1
 	fi
+	clear_done=$(_count_tray_matches "$clear_done_re" "$index_js")
+	attach_done=$(_count_tray_matches "$attach_done_re" "$index_js")
 
-	clear_done=$(grep -zoP "$clear_done_re" "$index_js" | tr -cd '\0' | wc -c)
-	attach_done=$(grep -zoP "$attach_done_re" "$index_js" | tr -cd '\0' | wc -c)
-	if [[ $clear_done -eq 1 && $attach_done -eq 1 ]]; then
-		echo '  Tray context menu already kept on Linux (idempotent)'
-	else
-		if [[ $clear_done -eq 0 ]]; then
-			sed -z -i -E \
-				"s/(if[[:space:]]*\([[:space:]]*)(${gate_re}[[:space:]]*\([[:space:]]*\)[[:space:]]*\)[[:space:]]*\{[^{}]{0,120}\.setContextMenu[[:space:]]*\([[:space:]]*null[[:space:]]*\))/\1process.platform!==\"linux\"\&\&\2/" \
-				"$index_js"
-		fi
-		if [[ $attach_done -eq 0 ]]; then
-			sed -z -i -E \
-				"s/(^|[^[:alnum:]_\$.])(${gate_re}[[:space:]]*\([[:space:]]*\)[[:space:]]*\|\|[[:space:]]*\([[:space:]]*${tray_re}[[:space:]]*\.[[:space:]]*setContextMenu[[:space:]]*\()/\1process.platform!==\"linux\"\&\&\2/" \
-				"$index_js"
-		fi
-		clear_done=$(grep -zoP "$clear_done_re" "$index_js" | tr -cd '\0' | wc -c)
-		attach_done=$(grep -zoP "$attach_done_re" "$index_js" | tr -cd '\0' | wc -c)
-		if [[ $clear_done -ne 1 || $attach_done -ne 1 ]]; then
-			echo "WARNING: rewrite of the gated ${tray_var}.setContextMenu" \
-				"sites did not apply — Linux tray context menu patch" \
-				"incomplete" >&2
-			echo '##############################################################'
-			return 1
-		fi
-		echo '  Kept tray context menu attached on Linux (usage gate skipped)'
-	fi
-
-	click_re='(?<![$\w.])'"$tray_re"'\s*\.\s*on\s*\(\s*"click"\s*,\s*\(?\s*\([^()]*\)\s*=>\s*\{'
-	click_done_re="${click_re}"'\s*process\.platform\s*===\s*"linux"\s*&&\s*'"$gate_re"'\s*\(\s*\)\s*&&\s*[$\w]+\s*\(\s*\{[^{}]*\binteraction\s*:\s*!0'
-	click_done=$(grep -zoP "$click_done_re" "$index_js" | tr -cd '\0' | wc -c)
-	if [[ $click_done -eq 1 ]]; then
-		echo '  Tray left-click already records tray open on Linux (idempotent)'
-		echo '##############################################################'
-		return 0
-	fi
-	click_total=$(grep -zoP "$click_re" "$index_js" | tr -cd '\0' | wc -c)
 	# NUL区切りで読む : 整形された呼び出しは行をまたぐことがある
 	mapfile -t -d '' mark_calls < <(grep -zoP \
 		'(?<![$\w.])'"$tray_re"'\s*\.\s*on\s*\(\s*"right-click"\s*,\s*\(?\s*\([^()]*\)\s*=>\s*\{\s*'"$gate_re"'\s*\(\s*\)\s*&&\s*\K[$\w]+\s*\(\s*\{[^{}]*\binteraction\s*:\s*!0[^{}]*\}\s*\)' \
 		"$index_js" | sort -zu)
-	mark_call=${mark_calls[0]:-}
-	mark_call=${mark_call//[[:space:]]/}
-	if [[ $click_total -ne 1 || ${#mark_calls[@]} -ne 1 ]] ||
-		! [[ $mark_call =~ $call_shape ]]; then
-		echo "WARNING: expected exactly 1 ${tray_var} 'click' handler and" \
-			"1 'right-click' tray-open call, found ${click_total} and" \
-			"${#mark_calls[@]} — Linux tray usage poll stays paused" >&2
+
+	# "click"の登録先を決める
+	# 18.xは"right-click"の直前にあるHELPER(TRAY,(()=>{…}))から
+	# ヘルパー名を解決し、ヘルパー内の登録を対象にする
+	# 呼び出しが無い場合は従来のTRAY.on("click",…)を対象にする
+	helper_call_re='(?<![$\w.])\K[$\w]+(?=\s*\(\s*'"$tray_re"'\s*,\s*\(?\s*\([^()]*\)\s*=>\s*\{[^{}]*\}\s*\)?\s*\)\s*,\s*'"$tray_re"'\s*\.\s*on\s*\(\s*"right-click")'
+	helper_call_total=$(_count_tray_matches "$helper_call_re" "$index_js")
+	click_form='legacy'
+	click_total=0
+	if [[ $helper_call_total -gt 0 ]]; then
+		click_form='helper'
+		if [[ $helper_call_total -eq 1 ]]; then
+			helper_name=$(grep -zoP "$helper_call_re" "$index_js" | tr -d '\0')
+			helper_re="${helper_name//\$/\\$}"
+			helper_def_total=$(_count_tray_matches \
+				'(?<![$\w.])function\s+'"$helper_re"'\s*\(' "$index_js")
+			click_head_re='(?<![$\w.])function\s+'"$helper_re"'\s*\(\s*([$\w]+)\s*,\s*[$\w]+\s*\)\s*\{(?:(?!function[\s(])[\s\S]){0,600}?(?<![$\w.])\1\s*\.\s*on\s*\(\s*"click"\s*,\s*\(?\s*\([^()]*\)\s*=>\s*'
+			if [[ $helper_def_total -eq 1 ]]; then
+				click_total=$(_count_tray_matches "${click_head_re}"'\{' "$index_js")
+			fi
+		fi
+	else
+		click_head_re='(?<![$\w.])'"$tray_re"'\s*\.\s*on\s*\(\s*"click"\s*,\s*\(?\s*\([^()]*\)\s*=>\s*'
+		click_total=$(_count_tray_matches "${click_head_re}"'\{' "$index_js")
+	fi
+	if [[ $helper_call_total -gt 1 || $click_total -ne 1 ]]; then
+		echo "WARNING: expected exactly 1 ${tray_var} 'click' handler" \
+			"(${click_form} form) and 1 'right-click' tray-open call," \
+			"found ${click_total} and ${#mark_calls[@]}" \
+			"(helper calls: ${helper_call_total}) —" \
+			"Linux tray usage poll stays paused" >&2
+		echo '##############################################################'
+		return 1
+	fi
+	click_done_re="${click_head_re}"'\{\s*process\.platform\s*===\s*"linux"\s*&&\s*'"$gate_re"'\s*\(\s*\)\s*&&\s*[$\w]+\s*\(\s*\{[^{}]*\binteraction\s*:\s*!0'
+	click_done=$(_count_tray_matches "$click_done_re" "$index_js")
+
+	if [[ $clear_done -eq 1 && $attach_done -eq 1 && $click_done -eq 1 ]]; then
+		echo '  Tray context menu already kept on Linux (idempotent)'
+		echo '  Tray left-click already records tray open on Linux (idempotent)'
+		echo '##############################################################'
+		return 0
+	fi
+
+	# 記録済みのときは"right-click"の呼び出しを必要としない
+	mark_call=''
+	if [[ $click_done -ne 1 ]]; then
+		mark_call=${mark_calls[0]:-}
+		mark_call=${mark_call//[[:space:]]/}
+		if [[ ${#mark_calls[@]} -ne 1 ]] ||
+			! [[ $mark_call =~ $call_shape ]]; then
+			echo "WARNING: expected exactly 1 ${tray_var} 'click' handler" \
+				"(${click_form} form) and 1 'right-click' tray-open call," \
+				"found ${click_total} and ${#mark_calls[@]} —" \
+				"Linux tray usage poll stays paused" >&2
+			echo '##############################################################'
+			return 1
+		fi
+	fi
+
+	# 全てのアンカーを確認できたので、作業用のコピーに書き込む
+	work_js=$(mktemp "${index_js}.XXXXXX") || {
+		echo 'WARNING: could not create a temp copy of the bundle —' \
+			'Linux tray context menu patch not applied' >&2
+		echo '##############################################################'
+		return 1
+	}
+	splice_js="${work_js}.splice"
+	if ! cat "$index_js" > "$work_js"; then
+		rm -f "$work_js" "$splice_js"
+		echo 'WARNING: could not copy the bundle —' \
+			'Linux tray context menu patch not applied' >&2
 		echo '##############################################################'
 		return 1
 	fi
 
-	sed -z -i -E \
-		"s/(^|[^[:alnum:]_\$.])(${tray_re}[[:space:]]*\.[[:space:]]*on[[:space:]]*\([[:space:]]*\"click\"[[:space:]]*,[[:space:]]*\(?[[:space:]]*\([^()]*\)[[:space:]]*=>[[:space:]]*\{)/\1\2process.platform===\"linux\"\&\&${gate_func}()\&\&${mark_call};/" \
-		"$index_js"
-	click_done=$(grep -zoP "$click_done_re" "$index_js" | tr -cd '\0' | wc -c)
+	if [[ $clear_done -eq 0 ]]; then
+		sed -z -i -E \
+			"s/(if[[:space:]]*\([[:space:]]*)(${gate_re}[[:space:]]*\([[:space:]]*\)[[:space:]]*\)[[:space:]]*\{[^{}]{0,120}\.setContextMenu[[:space:]]*\([[:space:]]*null[[:space:]]*\))/\1process.platform!==\"linux\"\&\&\2/" \
+			"$work_js"
+	fi
+	if [[ $attach_done -eq 0 ]]; then
+		sed -z -i -E \
+			"s/(^|[^[:alnum:]_\$.])(${gate_re}[[:space:]]*\([[:space:]]*\)[[:space:]]*\|\|[[:space:]]*\([[:space:]]*${tray_re}[[:space:]]*\.[[:space:]]*setContextMenu[[:space:]]*\()/\1process.platform!==\"linux\"\&\&\2/" \
+			"$work_js"
+	fi
+
+	# 記録は"click"の処理の先頭の{の直後に入れる
+	# 位置はgrepの-bで取り、書き換えは先頭と末尾をつなぎ直す
 	if [[ $click_done -ne 1 ]]; then
+		click_off=$(grep -zboP "${click_head_re}"'\K\{' "$work_js" | tr -d '\0')
+		click_off=${click_off%%:*}
+		inject="process.platform===\"linux\"&&${gate_func}()&&${mark_call};"
+		if ! [[ $click_off =~ ^[0-9]+$ ]] ||
+			! {
+				head -c $((click_off + 1)) "$work_js"
+				printf '%s' "$inject"
+				tail -c +$((click_off + 2)) "$work_js"
+			} > "$splice_js" ||
+			! cat "$splice_js" > "$work_js"; then
+			rm -f "$work_js" "$splice_js"
+			echo "WARNING: rewrite of the ${tray_var} 'click' handler did" \
+				"not apply — Linux tray usage poll stays paused" >&2
+			echo '##############################################################'
+			return 1
+		fi
+	fi
+	rm -f "$splice_js"
+
+	clear_done=$(_count_tray_matches "$clear_done_re" "$work_js")
+	attach_done=$(_count_tray_matches "$attach_done_re" "$work_js")
+	click_done=$(_count_tray_matches "$click_done_re" "$work_js")
+	if [[ $clear_done -ne 1 || $attach_done -ne 1 ]]; then
+		rm -f "$work_js"
+		echo "WARNING: rewrite of the gated ${tray_var}.setContextMenu" \
+			"sites did not apply — Linux tray context menu patch" \
+			"not applied" >&2
+		echo '##############################################################'
+		return 1
+	fi
+	if [[ $click_done -ne 1 ]]; then
+		rm -f "$work_js"
 		echo "WARNING: rewrite of the ${tray_var} 'click' handler did not" \
 			"apply — Linux tray usage poll stays paused" >&2
 		echo '##############################################################'
 		return 1
 	fi
-	echo "  Tray left-click records tray open on Linux (${mark_call})"
+	if ! cat "$work_js" > "$index_js"; then
+		rm -f "$work_js"
+		echo 'WARNING: could not write the patched bundle back —' \
+			'Linux tray context menu patch may be incomplete' >&2
+		echo '##############################################################'
+		return 1
+	fi
+	rm -f "$work_js"
+
+	echo '  Kept tray context menu attached on Linux (usage gate skipped)'
+	# クリック側が適用済みだった場合は記録呼び出しを取り出していないため、括弧を出さない
+	if [[ -z $mark_call ]]; then
+		echo '  Tray left-click already records tray open on Linux'
+	elif [[ $click_form == helper ]]; then
+		echo "  Tray left-click records tray open on Linux" \
+			"(${mark_call}, in click helper ${helper_name})"
+	else
+		echo "  Tray left-click records tray open on Linux (${mark_call})"
+	fi
 	echo 'Patched tray usage menu for the Linux context menu'
 	echo '##############################################################'
 }

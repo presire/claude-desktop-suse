@@ -622,24 +622,6 @@ _exit_menu_fixture() {
 	[[ $(sha256sum "$fixture") == "$before" ]]
 }
 
-@test "idempotency: patch_org_plugins_path applied twice yields same bytes" {
-	# shellcheck source-path=SCRIPTDIR/.. source=scripts/patches/org-plugins.sh
-	source "$PATCH_DIR/org-plugins.sh"
-	local fixture="$TEST_TMP/fixture.js"
-	local anchor='"org-plugins");default:return null}'
-	printf '%s' "$anchor" > "$fixture"
-	main_js="$fixture" patch_org_plugins_path >/dev/null 2>&1
-	local hash1
-	hash1=$(sha256sum "$fixture" | cut -d' ' -f1)
-	main_js="$fixture" patch_org_plugins_path >/dev/null 2>&1
-	local hash2
-	hash2=$(sha256sum "$fixture" | cut -d' ' -f1)
-	[[ "$hash1" == "$hash2" ]] || {
-		echo "idempotency failed: hash1=$hash1 hash2=$hash2"
-		return 1
-	}
-}
-
 # =============================================================================
 # patch_asar_argv_file_drop_guard : 非同期のargv収集処理
 # =============================================================================

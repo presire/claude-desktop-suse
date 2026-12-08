@@ -281,6 +281,125 @@ marker_pattern() {
 	}
 }
 
+#
+# @brief 本体チャンクと兄弟チャンクにマーカーを振り分けたコード分割の配置を作る
+# @param $1 配置先のbuildディレクトリ
+# @param $2 兄弟チャンクに置くマーカー名 (asar-adddir-filterなど)
+# @param $3 追加で作る空の兄弟チャンクの数 (省略時は0)
+# @note index.jsはindex.chunk-main.jsをrequireするだけのスタブ
+#
+write_split_layout() {
+	local layout="$1" sibling_marker="$2" extra="${3:-0}" i
+	mkdir -p "$layout"
+	printf '%s\n' 'require("./index.chunk-main.js");' > "$layout/index.js"
+	: > "$layout/index.chunk-main.js"
+	: > "$layout/index.chunk-secondary.js"
+	for i in "${!marker_names[@]}"; do
+		if [[ ${marker_names[$i]} == "$sibling_marker" ]]; then
+			printf '%s\n' "${marker_samples[$i]}" \
+				>> "$layout/index.chunk-secondary.js"
+		else
+			printf '%s\n' "${marker_samples[$i]}" \
+				>> "$layout/index.chunk-main.js"
+		fi
+	done
+	for ((i = 0; i < extra; i++)); do
+		: > "$layout/index.chunk-filler$i.js"
+	done
+}
+
+@test "verify: stub index.js input also searches sibling index.chunk-*.js" {
+	local layout="$TEST_TMP/staging/app.asar.contents/.vite/build"
+	write_split_layout "$layout" 'asar-adddir-filter'
+
+	run "$VERIFY_SH" "$layout/index.js"
+	[[ "$status" -eq 0 ]] || {
+		echo 'verify missed a marker that lives in a sibling chunk'
+		echo "$output"
+		return 1
+	}
+	[[ "$output" == *'OK   asar-adddir-filter (index.chunk-secondary.js)'* ]]
+}
+
+@test "verify: stub index.js input still reports a marker absent from every chunk" {
+	local layout="$TEST_TMP/staging/app.asar.contents/.vite/build"
+	write_split_layout "$layout" 'asar-adddir-filter'
+	: > "$layout/index.chunk-secondary.js"
+
+	run "$VERIFY_SH" "$layout/index.js"
+	[[ "$status" -eq 2 ]]
+	[[ "$output" == *'MISS asar-adddir-filter'* ]]
+	[[ "$output" == *'1/'*' markers missing: asar-adddir-filter'* ]]
+}
+
+@test "verify: direct main chunk input stays single-file (siblings not searched)" {
+	local layout="$TEST_TMP/staging/app.asar.contents/.vite/build"
+	write_split_layout "$layout" 'asar-adddir-filter'
+
+	run "$VERIFY_SH" "$layout/index.chunk-main.js"
+	[[ "$status" -eq 2 ]]
+	[[ "$output" == *'MISS asar-adddir-filter'* ]]
+	[[ "$output" == *'(1 file(s) searched)'* ]]
+}
+
+@test "verify: only index.chunk-*.js siblings are searched, not other build JS" {
+	local layout="$TEST_TMP/staging/app.asar.contents/.vite/build"
+	write_split_layout "$layout" 'asar-adddir-filter'
+	: > "$layout/index.chunk-secondary.js"
+	local i
+	for i in "${!marker_names[@]}"; do
+		if [[ ${marker_names[$i]} == 'asar-adddir-filter' ]]; then
+			printf '%s\n' "${marker_samples[$i]}" > "$layout/other-entry.js"
+		fi
+	done
+
+	run "$VERIFY_SH" "$layout/index.js"
+	[[ "$status" -eq 2 ]]
+	[[ "$output" == *'MISS asar-adddir-filter'* ]]
+}
+
+@test "verify: log summarizes a large chunk set by count instead of listing names" {
+	local layout="$TEST_TMP/staging/app.asar.contents/.vite/build"
+	write_split_layout "$layout" 'asar-adddir-filter' 300
+
+	run "$VERIFY_SH" "$layout/index.js"
+	[[ "$status" -eq 0 ]] || {
+		echo "$output"
+		return 1
+	}
+	# 本体 + 兄弟のsecondary + 空の300件
+	[[ "$output" == *'(302 file(s) searched)'* ]]
+	[[ "$output" != *'index.chunk-filler0.js'* ]]
+	[[ "$output" != *'index.chunk-filler299.js'* ]]
+	local lines
+	lines=$(wc -l <<< "$output")
+	(( lines < 40 ))
+}
+
+@test "verify: one marker grep call per marker over the whole chunk array" {
+	local layout="$TEST_TMP/staging/app.asar.contents/.vite/build"
+	write_split_layout "$layout" 'asar-adddir-filter' 5
+	local shim_dir="$TEST_TMP/shim" count_file="$TEST_TMP/grep-calls"
+	local real_grep
+	real_grep="$(command -v grep)"
+	mkdir -p "$shim_dir"
+	: > "$count_file"
+	{
+		printf '%s\n' '#!/usr/bin/env bash'
+		# shellcheck disable=SC2016 # スタブスクリプトの文字列をそのまま扱う
+		printf 'if [[ "${1:-}" == -lP ]]; then echo x >> %q; fi\n' "$count_file"
+		# shellcheck disable=SC2016 # スタブスクリプトの文字列をそのまま扱う
+		printf 'exec %q "$@"\n' "$real_grep"
+	} > "$shim_dir/grep"
+	chmod +x "$shim_dir/grep"
+
+	PATH="$shim_dir:$PATH" run "$VERIFY_SH" "$layout/index.js"
+	[[ "$status" -eq 0 ]]
+	local calls
+	calls=$(wc -l < "$count_file")
+	(( calls == ${#marker_names[@]} ))
+}
+
 @test "verify: rejects missing path with exit 1" {
 	run "$VERIFY_SH" "$TEST_TMP/does-not-exist.js"
 	[[ "$status" -eq 1 ]]

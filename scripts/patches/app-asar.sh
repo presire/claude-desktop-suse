@@ -200,10 +200,6 @@ _run_suse_patch_stage() {
 	# 同梱のvirtiofsdを代替として使えるよう、探索の条件を外す
 	_run_suse_patch_function patch_virtiofsd_probe "$mode" || _suse_patch_stage_fail
 
-	# MDMで管理するプラグインのマーケットプレイス用に、
-	# Linuxのorg-pluginsのパスを追加する
-	_run_suse_patch_function patch_org_plugins_path "$mode" || _suse_patch_stage_fail
-
 	# claude.aiのデスクトップ用トップバーがLinuxで描画されるよう、
 	# WCO(Window Controls Overlay、ウィンドウ枠のボタン領域) の互換処理を
 	# BrowserViewのプリロードに差し込む
@@ -358,6 +354,16 @@ console.log('Updated package.json: main entry, desktopName=' + process.argv[1] +
 		exit 1
 	}
 	echo 'Upstream tripwire clear (file-manager entry writer unchanged)'
+
+	# org-pluginsの検知用の仕掛け (tripwire)
+	# 上流がLinux分岐を自前で持つため、SUSEはorg-pluginsのパッチを持たない
+	# 上流がその分岐を外すか別のパスに変えた場合は、ビルドを止めて見直させる
+	_check_org_plugins_tripwire "$main_js" || {
+		cd "$project_root" || exit 1
+		exit 1
+	}
+	echo 'Upstream tripwire clear (org-plugins Linux path' \
+		'/etc/claude-desktop/org-plugins present)'
 
 	# ネイティブモジュールの代わりにスタブを置く
 	echo 'Creating stub native module...'

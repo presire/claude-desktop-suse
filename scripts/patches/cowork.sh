@@ -1255,6 +1255,12 @@ if (serviceErrorIdx !== -1) {
 //     origin:`.${e.name}.origin`})));
 //     return(process.platform==="darwin"||
 //       process.platform==="linux")&&e.push({file:CYr}),e}
+// 18.35363.2 appends further platform-guarded pushes after the
+// efivars one (`,process.platform==="win32"&&e.push({file:dyc})`);
+// the trailing-push group of dynListRe accepts optional
+// `process.platform==="x"&&` / `(a||b)&&` guards in front of
+// `LIST.push(...)` and injects our two entries just before the final
+// `,LIST}` (the guarded win32 push stays untouched).
 // (aJ()=manifest files for the platform, CYr="efivars.fd"; fXr()
 // deletes each entry's file+origin but still preserves
 // sessiondata.img and the per-file compressed cache `${name}.zst`).
@@ -1297,7 +1303,7 @@ if (serviceErrorIdx !== -1) {
             alreadyCount++;
         }
     } else {
-        const dynListRe = /function\s+([\w$]+)\s*\(\s*\)\s*\{\s*let\s+([\w$]+)\s*=\s*([\w$]+)\s*\(\s*\)\s*\.\s*map\s*\(\s*\(\s*([\w$]+)\s*=>\s*\(\s*\{\s*file\s*:\s*\4\s*\.\s*name\s*,\s*origin\s*:\s*`\.\$\{\s*\4\s*\.\s*name\s*\}\.origin`\s*\}\s*\)\s*\)\s*\)\s*;\s*return\s*\(\s*process\.platform\s*===\s*"darwin"\s*\|\|\s*process\.platform\s*===\s*"linux"\s*\)\s*&&\s*\2\s*\.\s*push\s*\(\s*\{\s*file\s*:\s*([\w$]+)\s*\}\s*\)((?:\s*,\s*\2\s*\.\s*push\s*\([^)]*\))*)\s*,\s*\2\s*\}/;
+        const dynListRe = /function\s+([\w$]+)\s*\(\s*\)\s*\{\s*let\s+([\w$]+)\s*=\s*([\w$]+)\s*\(\s*\)\s*\.\s*map\s*\(\s*\(\s*([\w$]+)\s*=>\s*\(\s*\{\s*file\s*:\s*\4\s*\.\s*name\s*,\s*origin\s*:\s*`\.\$\{\s*\4\s*\.\s*name\s*\}\.origin`\s*\}\s*\)\s*\)\s*\)\s*;\s*return\s*\(\s*process\.platform\s*===\s*"darwin"\s*\|\|\s*process\.platform\s*===\s*"linux"\s*\)\s*&&\s*\2\s*\.\s*push\s*\(\s*\{\s*file\s*:\s*([\w$]+)\s*\}\s*\)((?:\s*,\s*(?:(?:process\s*\.\s*platform\s*===\s*"[\w]+"|\(\s*process\s*\.\s*platform\s*===\s*"[\w]+"(?:\s*\|\|\s*process\s*\.\s*platform\s*===\s*"[\w]+")*\s*\))\s*&&\s*)?\2\s*\.\s*push\s*\([^)]*\))*)\s*,\s*\2\s*\}/;
         const dynMatch = code.match(dynListRe);
         if (!dynMatch) {
             console.log('  WARNING: Could not find reinstall file list array');
@@ -1650,13 +1656,73 @@ if (serviceErrorIdx !== -1) {
                 const configureStart = configureMatch
                     ? copyOffset + configureMatch.index
                     : -1;
-                if (declStart !== -1 && configureStart > declStart &&
-                    winBlock.substring(declStart, configureStart)
+                // The copy statement ends where the smol-bin if/else
+                // ends, NOT at the first `X.configure&&`: 18.35363.2
+                // puts `D6="post_download_setup",await C,` between the
+                // `else Q.warn(...not found at ...);` tail and
+                // `S.configure&&(...)`, and copying that comma
+                // expression into the Linux block yields `await C,}`
+                // (SyntaxError).
+                //   legacy : let ..;if(COND){...}                (no else)
+                //   18.x   : let ..;if(COND){...}else Q.warn(`..`);
+                let copyEnd = -1;
+                const ifStart = winBlock.lastIndexOf('if(', copyOffset);
+                if (declStart !== -1 && ifStart > declStart) {
+                    const cond = extractBlock(winBlock, ifStart, '(');
+                    const condEnd = cond === null
+                        ? -1
+                        : winBlock.indexOf(cond, ifStart) + cond.length;
+                    if (condEnd !== -1 && winBlock[condEnd] === '{') {
+                        const ifBody = extractBlock(winBlock, condEnd, '{');
+                        copyEnd = ifBody === null
+                            ? -1
+                            : condEnd + ifBody.length;
+                        const elseMatch = copyEnd === -1
+                            ? null
+                            : winBlock.substring(copyEnd)
+                                .match(/^\s*else\b\s*/);
+                        if (elseMatch) {
+                            const elseStart = copyEnd + elseMatch[0].length;
+                            // else-branch is either a { } block or a
+                            // single call statement `f(...)` ended by ';'
+                            const elseOpen = winBlock[elseStart] === '{'
+                                ? '{'
+                                : '(';
+                            const elseBody = extractBlock(
+                                winBlock, elseStart, elseOpen);
+                            if (elseBody === null) {
+                                copyEnd = -1;
+                            } else {
+                                const bodyStart = winBlock.indexOf(
+                                    elseBody, elseStart);
+                                copyEnd = bodyStart + elseBody.length;
+                                // A single-call else must start with a plain
+                                // callee chain (`Q.warn`); otherwise the
+                                // search for '(' could skip over `;` into
+                                // later statements, so fail closed.
+                                const callee = winBlock.substring(
+                                    elseStart, bodyStart);
+                                if (elseOpen === '(' &&
+                                    !/^[$\w]+(?:\s*\.\s*[$\w]+)*\s*$/
+                                        .test(callee)) {
+                                    copyEnd = -1;
+                                } else if (winBlock[copyEnd] === ';') {
+                                    copyEnd++;
+                                } else if (elseOpen === '(' &&
+                                    winBlock[copyEnd] !== '}') {
+                                    copyEnd = -1;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (declStart !== -1 && copyEnd !== -1 &&
+                    copyEnd <= configureStart &&
+                    winBlock.substring(declStart, copyEnd)
                         .includes('(0,')) {
-                    let copyCode = winBlock.substring(
-                        declStart, configureStart);
+                    let copyCode = winBlock.substring(declStart, copyEnd);
                     copyCode = copyCode.replace(
-                        '.vhdx to bundle:',
+                        /\.vhdx to bundle(?: if it differs)?:/,
                         '.vhdx to bundle (Linux):');
                     const linuxBlock =
                         'if(process.platform==="linux"){' + copyCode + '}';

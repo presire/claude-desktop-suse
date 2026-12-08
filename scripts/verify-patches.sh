@@ -19,6 +19,10 @@
 # コード分割されたバンドル (上流1.19367.0以降) は自動で解決する
 # index.jsがスタブでindex.chunk-<hash>.jsをrequire()している場合は、
 # チャンク側を検索対象にして、チャンクにあるマーカーを取りこぼさない
+# ディレクトリ、.asar、index.jsのスタブ単体のいずれでも、本体チャンクに加えて
+# 同じ階層のindex.chunk-*.jsも検索する (パッチが別チャンクに当たる場合があるため)
+# チャンクは900を超えることがあるため、マーカーごとにgrepを1回だけ呼び、
+# ログにはファイル名を並べず検索したファイル数だけを出す
 #
 # 終了コード :
 #   0 = すべてのマーカーが見つかった
@@ -321,7 +325,12 @@ resolve_index_js() {
 	fi
 	resolved_main_js="$chunk_resolved"
 	marker_files=("$resolved_main_js")
-	if [[ -d $input || $input == *.asar ]]; then
+	# ディレクトリと.asarの入力に加え、index.jsのスタブ単体を渡された場合
+	# (解決後の本体チャンクがスタブと異なる場合) も、兄弟のチャンクを探す
+	# マーカーのパッチは本体以外のindex.chunk-*.jsに当たることがあるため
+	# 解決後の本体チャンクそのものを渡された場合は、旧来どおりそのファイルだけを調べる
+	# 探すのはindex.chunk-*.jsだけで、.vite/build配下のその他のJSは対象外
+	if [[ -d $input || $input == *.asar || $resolved_main_js != "$raw_index_js" ]]; then
 		local marker_dir candidate
 		marker_dir="$(dirname "$resolved_main_js")"
 		for candidate in "$marker_dir"/index.chunk-*.js; do
@@ -370,20 +379,21 @@ main() {
 		return 1
 	fi
 
-	echo "Verifying patch markers in: ${marker_files[*]}"
+	# 分割されたバンドルは900を超えるチャンクを持つため、
+	# ファイル名を並べず、本体のパスと検索したファイル数だけを出す
+	echo "Verifying patch markers in: $resolved_main_js" \
+		"(${#marker_files[@]} file(s) searched)"
 	echo "Marker source: $markers_tsv"
 
-	local i marker_file found missing_names=()
+	# マーカーごとにgrepを1回だけ呼び、全チャンクをまとめて検索する
+	# -lで最初に一致したファイルを取り、OK行に添える
+	local i found_in missing_names=()
 	for i in "${!marker_names[@]}"; do
-		found=false
-		for marker_file in "${marker_files[@]}"; do
-			if grep -qP -- "${marker_patterns[$i]}" "$marker_file"; then
-				found=true
-				break
-			fi
-			done
-		if [[ $found == true ]]; then
-			printf '  OK   %s\n' "${marker_names[$i]}"
+		found_in="$(grep -lP -- "${marker_patterns[$i]}" \
+			"${marker_files[@]}" 2> /dev/null | head -n 1)"
+		if [[ -n $found_in ]]; then
+			printf '  OK   %s (%s)\n' "${marker_names[$i]}" \
+				"${found_in##*/}"
 		else
 			printf '  MISS %s\n' "${marker_names[$i]}" >&2
 			missing_names+=("${marker_names[$i]}")

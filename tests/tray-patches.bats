@@ -121,6 +121,22 @@ write_7_37095_0_tray_fixture() {
 }
 
 #
+# @brief 18.35363.2の形 (clickをヘルパーへ移した形) の固定データを書く
+# @global main_js 書き出し先のindex.js (参照のみ)
+# @note 上流のdjlをそのまま写した形のヘルパーと、その呼び出しを持つ
+#       ヘルパーの判定が真ならr()、偽ならコールバックt()が呼ばれる
+#       判定はTRAY_CLICK_BRANCH=rで真にする
+#
+write_helper_click_fixture() {
+	local fixture helper='function djl(e,t){let n=-1/0,r=()=>{n=performance.now(),qQa(),Ola("tray_click")};e.on("click",(()=>{(kZa()||performance.now()-n<5)&&j7c()?r():t()})),e.on("double-click",(()=>{j7c()&&r()}))}function j7c(){return!0}function Ola(){}'
+	write_usage_gate_fixture
+	fixture=$(<"$main_js")
+	fixture=${fixture/'function kZa(){return!1}'/'function kZa(){return globalThis.__r===!0}'}
+	fixture=${fixture/'Y9.on("click",(()=>{kZa()||qQa()})),'/'djl(Y9,(()=>{qQa()})),'}
+	printf '%s%s' "$fixture" "$helper" > "$main_js"
+}
+
+#
 # @brief トレイを作り、利用状況の変化のあとで更新し、左クリックする
 # @param $1 判定させるプラットフォーム
 # @param $2 利用メニューの制御 (onなら有効、offなら無効、既定はon)
@@ -129,6 +145,7 @@ write_7_37095_0_tray_fixture() {
 run_usage_gate_fixture() {
 	node -e '
 globalThis.__gates = { "1109029378": process.argv[3] !== "off" };
+globalThis.__r = process.env.TRAY_CLICK_BRANCH === "r";
 Object.defineProperty(process, "platform", { value: process.argv[2] });
 console.log(JSON.stringify(require(process.argv[1]).run()));
 ' "$main_js" "$1" "${2:-on}"
@@ -281,17 +298,173 @@ console.log(JSON.stringify(require(process.argv[1]).run()));
 	[[ $before == "$after" ]]
 }
 
-@test "linux tray menu: unknown click handler keeps the menu but warns" {
+@test "linux tray menu: unknown click handler fails atomically without half-applying" {
 	write_usage_gate_fixture
 	sed -i 's/Y9\.on("click",(()=>{kZa()||qQa()})),//' "$main_js"
 	sed -i 's/Y9\.h\.click()/0/' "$main_js"
+	local before after
+	before=$(sha256sum "$main_js" | cut -d' ' -f1)
 	run patch_tray_linux_context_menu
 	[[ $status -eq 1 ]]
-	[[ $output == *'Kept tray context menu attached on Linux'* ]]
+	[[ $output != *'Kept tray context menu attached on Linux'* ]]
+	[[ $output != *'Patched tray usage menu'* ]]
 	[[ $output == *'WARNING'*"found 0 and 1"*'usage poll stays paused'* ]]
+	after=$(sha256sum "$main_js" | cut -d' ' -f1)
+	[[ $before == "$after" ]]
+	[[ $(ls -A "$TEST_TMP") == 'index.js' ]]
 	run run_usage_gate_fixture linux
 	[[ $status -eq 0 ]]
-	[[ $output == '{"menus":["usage0","usage1"],"trayOpened":false,"activated":0}' ]]
+	[[ $output == '{"menus":["null"],"trayOpened":false,"activated":0}' ]]
+}
+
+@test "18.x click helper: unpatched helper never records tray open" {
+	write_helper_click_fixture
+	run run_usage_gate_fixture linux
+	[[ $status -eq 0 ]]
+	[[ $output == '{"menus":["null"],"trayOpened":false,"activated":1}' ]]
+	TRAY_CLICK_BRANCH=r run run_usage_gate_fixture linux
+	[[ $status -eq 0 ]]
+	[[ $output == '{"menus":["null"],"trayOpened":false,"activated":1}' ]]
+}
+
+@test "18.x click helper: recording lands at the start of the helper click handler" {
+	write_helper_click_fixture
+	run patch_tray_linux_context_menu
+	[[ $status -eq 0 ]]
+	[[ $output == *'Found tray usage-menu gate: B$ (tray: Y9)'* ]]
+	[[ $output == *'Kept tray context menu attached on Linux'* ]]
+	[[ $output == *'Tray left-click records tray open on Linux'*'in click helper djl'* ]]
+	[[ $output == *'Patched tray usage menu for the Linux context menu'* ]]
+	grep -qF 'e.on("click",(()=>{process.platform==="linux"&&B$()&&WAi({invalidateInFlight:!1,interaction:!0});(kZa()||performance.now()-n<5)&&j7c()?r():t()}))' \
+		"$main_js"
+	grep -qF 'djl(Y9,(()=>{qQa()})),Y9.on("right-click",' "$main_js"
+	grep -qF 'e.on("double-click",(()=>{j7c()&&r()}))' "$main_js"
+	[[ $(grep -oF 'interaction:!0' "$main_js" | wc -l) -eq 2 ]]
+}
+
+@test "18.x click helper: both helper branches record on Linux only" {
+	write_helper_click_fixture
+	patch_tray_linux_context_menu >/dev/null
+	run run_usage_gate_fixture linux
+	[[ $status -eq 0 ]]
+	[[ $output == '{"menus":["usage0","usage1"],"trayOpened":true,"activated":1}' ]]
+	TRAY_CLICK_BRANCH=r run run_usage_gate_fixture linux
+	[[ $status -eq 0 ]]
+	[[ $output == '{"menus":["usage0","usage1"],"trayOpened":true,"activated":1}' ]]
+	run run_usage_gate_fixture linux off
+	[[ $status -eq 0 ]]
+	[[ $output == '{"menus":["menu"],"trayOpened":false,"activated":1}' ]]
+	run run_usage_gate_fixture win32
+	[[ $status -eq 0 ]]
+	[[ $output == '{"menus":["null"],"trayOpened":false,"activated":1}' ]]
+}
+
+@test "18.x click helper: rerun is idempotent" {
+	write_helper_click_fixture
+	patch_tray_linux_context_menu >/dev/null
+	local before after
+	before=$(sha256sum "$main_js" | cut -d' ' -f1)
+	run patch_tray_linux_context_menu
+	[[ $status -eq 0 ]]
+	[[ $output == *'context menu already kept on Linux (idempotent)'* ]]
+	[[ $output == *'already records tray open on Linux (idempotent)'* ]]
+	[[ $output != *'Patched tray usage menu'* ]]
+	after=$(sha256sum "$main_js" | cut -d' ' -f1)
+	[[ $before == "$after" ]]
+}
+
+@test "18.x click helper: spaced, multi-line helper is patched once" {
+	write_helper_click_fixture
+	sed -i \
+		-e 's/djl(Y9,(()=>{qQa()})),/djl (Y9,\n\t(() => {\n\t\tqQa ()\n\t})),\n\t/' \
+		-e 's/function djl(e,t){let n=-1\/0,/function djl (e, t)\n{\n\tlet n = -1\/0,/' \
+		-e 's/;e\.on("click",(()=>{/;\n\te\n\t.on ("click", (() => {\n\t\t/' \
+		"$main_js"
+	[[ $(grep -c . "$main_js") -gt 8 ]]
+	run patch_tray_linux_context_menu
+	[[ $status -eq 0 ]]
+	[[ $output == *'in click helper djl'* ]]
+	TRAY_CLICK_BRANCH=r run run_usage_gate_fixture linux
+	[[ $output == '{"menus":["usage0","usage1"],"trayOpened":true,"activated":1}' ]]
+	local before after
+	before=$(sha256sum "$main_js" | cut -d' ' -f1)
+	run patch_tray_linux_context_menu
+	[[ $status -eq 0 ]]
+	[[ $output == *'(idempotent)'*'(idempotent)'* ]]
+	after=$(sha256sum "$main_js" | cut -d' ' -f1)
+	[[ $before == "$after" ]]
+}
+
+@test "18.x click helper: menu part applied earlier, only the click is added" {
+	write_helper_click_fixture
+	patch_tray_linux_context_menu >/dev/null
+	sed -i 's/process\.platform==="linux"&&B\$()&&WAi({invalidateInFlight:!1,interaction:!0});//' "$main_js"
+	[[ $(grep -oF 'interaction:!0' "$main_js" | wc -l) -eq 1 ]]
+	run patch_tray_linux_context_menu
+	[[ $status -eq 0 ]]
+	[[ $output == *'Tray left-click records tray open on Linux'* ]]
+	[[ $(grep -oF 'process.platform!=="linux"&&B$()' "$main_js" | wc -l) -eq 2 ]]
+	[[ $(grep -oF 'interaction:!0' "$main_js" | wc -l) -eq 2 ]]
+	run run_usage_gate_fixture linux
+	[[ $output == '{"menus":["usage0","usage1"],"trayOpened":true,"activated":1}' ]]
+}
+
+@test "18.x click helper: missing helper definition fails atomically" {
+	write_helper_click_fixture
+	local fixture
+	fixture=$(<"$main_js")
+	fixture=${fixture/'function djl(e,t){'/'function djl_gone(e,t){'}
+	printf '%s' "$fixture" > "$main_js"
+	local before after
+	before=$(sha256sum "$main_js" | cut -d' ' -f1)
+	run patch_tray_linux_context_menu
+	[[ $status -eq 1 ]]
+	[[ $output == *'WARNING'*'(helper form)'*'found 0 and 1'*'usage poll stays paused'* ]]
+	[[ $output != *'Kept tray context menu attached on Linux'* ]]
+	[[ $output != *'Patched tray usage menu'* ]]
+	after=$(sha256sum "$main_js" | cut -d' ' -f1)
+	[[ $before == "$after" ]]
+	[[ $(ls -A "$TEST_TMP") == 'index.js' ]]
+}
+
+@test "18.x click helper: helper without a click registration fails atomically" {
+	write_helper_click_fixture
+	local fixture
+	fixture=$(<"$main_js")
+	fixture=${fixture/'e.on("click",'/'e.on("tap",'}
+	printf '%s' "$fixture" > "$main_js"
+	local before after
+	before=$(sha256sum "$main_js" | cut -d' ' -f1)
+	run patch_tray_linux_context_menu
+	[[ $status -eq 1 ]]
+	[[ $output == *'WARNING'*'(helper form)'*'found 0 and 1'* ]]
+	after=$(sha256sum "$main_js" | cut -d' ' -f1)
+	[[ $before == "$after" ]]
+	[[ $(ls -A "$TEST_TMP") == 'index.js' ]]
+}
+
+@test "18.x click helper: duplicate helper definition fails atomically" {
+	write_helper_click_fixture
+	printf '%s' 'function djl(a,b){a.on("click",(()=>{b()}))}' >> "$main_js"
+	local before after
+	before=$(sha256sum "$main_js" | cut -d' ' -f1)
+	run patch_tray_linux_context_menu
+	[[ $status -eq 1 ]]
+	[[ $output == *'WARNING'*'(helper form)'*'found 0 and 1'* ]]
+	after=$(sha256sum "$main_js" | cut -d' ' -f1)
+	[[ $before == "$after" ]]
+}
+
+@test "18.x click helper: missing right-click tray-open call fails atomically" {
+	write_helper_click_fixture
+	sed -i 's/B\$()&&WAi({invalidateInFlight:!1,interaction:!0}),//' "$main_js"
+	local before after
+	before=$(sha256sum "$main_js" | cut -d' ' -f1)
+	run patch_tray_linux_context_menu
+	[[ $status -eq 1 ]]
+	[[ $output == *'WARNING'*'found 1 and 0'*'usage poll stays paused'* ]]
+	after=$(sha256sum "$main_js" | cut -d' ' -f1)
+	[[ $before == "$after" ]]
 }
 
 @test "latest tray: wrapped settings callback is resolved" {

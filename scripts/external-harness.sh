@@ -545,46 +545,70 @@ launch_l2() {
 		skip_probe tray_sni tray_sni 'optional StatusNotifierItem is queryable with dbus-send' \
 			'dbus-1-tools missing; install with zypper'
 	else
-		if dbus-send --session --print-reply --dest=org.kde.StatusNotifierWatcher \
-			/StatusNotifierWatcher org.freedesktop.DBus.Properties.Get \
-			string:org.kde.StatusNotifierWatcher \
-			string:RegisteredStatusNotifierItems > "$log_dir/tray.log" 2>&1; then
-			local sni_pid tray_pid='' sni_name
-			while read -r sni_pid; do
-				if pid_in_launch_group "$sni_pid"; then
-					tray_pid=$sni_pid
-					break
-				fi
-			done < <(grep -oE 'StatusNotifierItem-[0-9]+-' "$log_dir/tray.log" \
-				| grep -oE '[0-9]+' | sort -u)
-			# Electron 45 (Chromium 156) は項目を一意バス名 (:1.N) で登録するため、
-			# 所有PIDはバスデーモンへ問い合わせて照合する
-			if [[ -z $tray_pid ]]; then
-				while read -r sni_name; do
-					sni_pid=$(dbus-send --session --print-reply --dest=org.freedesktop.DBus \
-						/org/freedesktop/DBus org.freedesktop.DBus.GetConnectionUnixProcessID \
-						"string:$sni_name" 2>/dev/null | awk '/uint32/ { print $2 }')
-					printf 'owner %s pid=%s\n' "$sni_name" "${sni_pid:-unknown}" \
-						>> "$log_dir/tray.log"
-					if [[ $sni_pid =~ ^[0-9]+$ ]] && pid_in_launch_group "$sni_pid"; then
-						tray_pid=$sni_pid
-						break
-					fi
-				done < <(grep -oE '"(:[0-9]+\.[0-9]+)/StatusNotifierItem"' "$log_dir/tray.log" \
-					| grep -oE ':[0-9]+\.[0-9]+' | sort -u)
+		# 18.x以降の上流は、トレイの作成を準備完了から約15秒遅らせるため、
+		# 項目が現れるまで[HARNESS_TRAY_TIMEOUT]秒 (既定30秒) 問い合わせを繰り返す
+		local tray_pid='' tray_rc
+		local tray_deadline=$((SECONDS + ${HARNESS_TRAY_TIMEOUT:-30}))
+		while :; do
+			tray_pid=$(find_tray_pid)
+			tray_rc=$?
+			if ((tray_rc != 1)); then
+				break
 			fi
-			if [[ -n $tray_pid ]]; then
-				record tray_sni tray_sni 'optional StatusNotifierItem is queryable with dbus-send' \
-					"StatusNotifierItem owned by PID $tray_pid is registered" 0 PASS '' "$log_dir/tray.log" 0
-			else
-				skip_probe tray_sni tray_sni 'optional StatusNotifierItem is queryable with dbus-send' \
-					'Watcher replied but no PID-owned StatusNotifierItem was observed'
+			if ((SECONDS >= tray_deadline)) || ! kill -0 "$app_pid" 2>/dev/null; then
+				break
 			fi
+			sleep 1
+		done
+		if ((tray_rc == 0)); then
+			record tray_sni tray_sni 'optional StatusNotifierItem is queryable with dbus-send' \
+				"StatusNotifierItem owned by PID $tray_pid is registered" 0 PASS '' "$log_dir/tray.log" 0
+		elif ((tray_rc == 1)); then
+			skip_probe tray_sni tray_sni 'optional StatusNotifierItem is queryable with dbus-send' \
+				'Watcher replied but no PID-owned StatusNotifierItem was observed'
 		else
 			skip_probe tray_sni tray_sni 'optional StatusNotifierItem is queryable with dbus-send' \
 				'StatusNotifierWatcher unavailable on the session bus'
 		fi
 	fi
+}
+
+#
+# @brief 起動したプロセスグループが所有するStatusNotifierItemのPIDを1回だけ探す
+# @global log_dir (参照のみ) 問い合わせ結果を[tray.log]へ上書きで残す
+# @stdout 見つかった項目の所有PID
+# @return 0 見つかった、1 Watcherは応答したが該当項目がない、2 Watcherが使えない
+#
+find_tray_pid() {
+	if ! dbus-send --session --print-reply --dest=org.kde.StatusNotifierWatcher \
+		/StatusNotifierWatcher org.freedesktop.DBus.Properties.Get \
+		string:org.kde.StatusNotifierWatcher \
+		string:RegisteredStatusNotifierItems > "$log_dir/tray.log" 2>&1; then
+		return 2
+	fi
+	local sni_pid sni_name
+	while read -r sni_pid; do
+		if pid_in_launch_group "$sni_pid"; then
+			printf '%s\n' "$sni_pid"
+			return 0
+		fi
+	done < <(grep -oE 'StatusNotifierItem-[0-9]+-' "$log_dir/tray.log" \
+		| grep -oE '[0-9]+' | sort -u)
+	# Electron 45 (Chromium 156) は項目を一意バス名 (:1.N) で登録するため、
+	# 所有PIDはバスデーモンへ問い合わせて照合する
+	while read -r sni_name; do
+		sni_pid=$(dbus-send --session --print-reply --dest=org.freedesktop.DBus \
+			/org/freedesktop/DBus org.freedesktop.DBus.GetConnectionUnixProcessID \
+			"string:$sni_name" 2>/dev/null | awk '/uint32/ { print $2 }')
+		printf 'owner %s pid=%s\n' "$sni_name" "${sni_pid:-unknown}" \
+			>> "$log_dir/tray.log"
+		if [[ $sni_pid =~ ^[0-9]+$ ]] && pid_in_launch_group "$sni_pid"; then
+			printf '%s\n' "$sni_pid"
+			return 0
+		fi
+	done < <(grep -oE '"(:[0-9]+\.[0-9]+)/StatusNotifierItem"' "$log_dir/tray.log" \
+		| grep -oE ':[0-9]+\.[0-9]+' | sort -u)
+	return 1
 }
 
 #

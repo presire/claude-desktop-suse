@@ -541,6 +541,154 @@ write_51231_cowork_fixture() {
 	[[ $output == *'Could not find mkdtemp'* ]]
 }
 
+# 18.35363.2では、上流が2つの文を変えた
+# 再インストール用の一覧の末尾に `process.platform==="win32"&&e.push({file:dyc})` が増え、
+# win32側のsmol-binコピーは `to bundle if it differs:` と t_c()/kept_stale の経路に変わり、
+# コピー文のあとに `D6="post_download_setup",await C,` が続く
+# (コピー終端を最初の `X.configure&&` に取ると `await C,}` の構文エラーになる)
+#
+# @brief 2.37337.1の固定データを、18.35363.2系のminify済み形状へ書き換える
+# @global main_js 書き換え対象のindex.js (更新する)
+# @note 書き換え元の文字列が見つからなければ失敗させ、固定データのずれを黙って通さない
+#
+write_18_cowork_fixture() {
+	write_237337_cowork_fixture
+	MAIN_JS="$main_js" node <<-'NODE' || return 1
+		const fs = require('fs');
+		const file = process.env.MAIN_JS;
+		let code = fs.readFileSync(file, 'utf8');
+		const swap = (from, to) => {
+			if (!code.includes(from)) {
+				console.error('fixture anchor missing: ' + from);
+				process.exit(1);
+			}
+			code = code.replace(from, () => to);
+		};
+		swap('e.push({file:CYr}),e}',
+			'e.push({file:CYr}),process.platform==="win32"&&e.push({file:dyc}),e}');
+		swap('if((0,u.existsSync)(t)){J.info(`[VM:start] Copying smol-bin.${e}.vhdx to bundle: ${t} -> ${r}`);' +
+			'try{await(0,ne.pipeline)((0,u.createReadStream)(t),Kr(r)),' +
+			'J.info(`[VM:start] smol-bin.${e}.vhdx copied successfully`)}catch(e){throw e}}g.configure&&(',
+			'if((0,u.existsSync)(t)){J.info(`[VM:start] Copying smol-bin.${e}.vhdx to bundle if it differs: ${t} -> ${r}`),' +
+			'D6="copy_smol_bin";let i=await t_c(t,r,void 0);' +
+			'J.info(`[VM:start] smol-bin.${e}.vhdx: ${i}`),i==="kept_stale"&&(E6.smol_bin_stale=!0)}' +
+			'else J.warn(`[VM:start] smol-bin.${e}.vhdx not found at ${t}`);' +
+			'D6="post_download_setup",await C,g.configure&&(');
+		swap('process.platform==="linux"&&g.configure&&await g.configure()}',
+			'await C,process.platform==="linux"&&g.configure&&' +
+			'(D6="configure",J.info("[VM:start] Configuring Linux VM helper..."),' +
+			'await g.configure(),J.info("[VM:start] Linux VM helper configured"))}');
+		fs.writeFileSync(file, code);
+	NODE
+}
+
+@test "18.35363.2 shapes: win32-guarded trailing push keeps the reinstall list patched" {
+	write_18_cowork_fixture
+	run patch_cowork_linux
+	[[ $status -eq 0 ]]
+	[[ $output == *'dynamic manifest shape'* ]]
+	[[ $output != *'Could not find reinstall file list array'* ]]
+	# 上流のwin32 pushは残り、復旧用の2つはその後ろ、末尾の `,e}` の前に入る
+	grep -qF 'process.platform==="win32"&&e.push({file:dyc}),e.push({file:"sessiondata.img"}),e.push({file:"rootfs.img.zst",origin:".rootfs.img.zst.origin"}),e}' "$main_js"
+	node --check "$main_js"
+}
+
+@test "18.35363.2 shapes: whitespace and parenthesised platform guards on trailing pushes are accepted" {
+	write_18_cowork_fixture
+	sed -i 's/process.platform==="win32"&&e.push({file:dyc})/( process.platform === "win32" || process.platform === "darwin" ) \&\& e . push ( {file:dyc} ), process.platform === "freebsd" \&\& e.push({file:zzz})/' "$main_js"
+	grep -qF 'process.platform === "freebsd"' "$main_js"
+	run patch_cowork_linux
+	[[ $status -eq 0 ]]
+	[[ $output == *'dynamic manifest shape'* ]]
+	grep -qF '.push({file:"sessiondata.img"})' "$main_js"
+	grep -qF '.push({file:"rootfs.img.zst",origin:".rootfs.img.zst.origin"})' "$main_js"
+	node --check "$main_js"
+}
+
+@test "18.35363.2 shapes: an unguarded foreign trailing expression is still not parsed as the list" {
+	write_18_cowork_fixture
+	sed -i 's/process.platform==="win32"&&e.push({file:dyc}),e}/other(),e}/' "$main_js"
+	run patch_cowork_linux
+	[[ $output == *'Could not find reinstall file list array'* ]]
+	[[ $output != *'dynamic manifest shape'* ]]
+	[[ $(grep -cF '.push({file:"sessiondata.img"})' "$main_js") -eq 0 ]]
+}
+
+@test "18.35363.2 shapes: smol-bin copy ends at the if/else statement, not at D6/await C" {
+	write_18_cowork_fixture
+	run patch_cowork_linux
+	[[ $status -eq 0 ]]
+	[[ $output == *'Reused upstream smol-bin copy block on Linux'* ]]
+	[[ $output != *'Could not find'* ]]
+	# 新しい上流文言は (Linux) 版へ書き換えられ、旧文言は win32側にだけ残る
+	[[ $(grep -oF 'to bundle (Linux):' "$main_js" | wc -l) -eq 1 ]]
+	[[ $(grep -oF 'to bundle if it differs:' "$main_js" | wc -l) -eq 1 ]]
+	# t_c()/kept_stale経路とelse側の警告は複製され、直後で閉じる
+	grep -qF 'if(process.platform==="linux"){let e=nU(),t=(0,n.join)(process.resourcesPath,`smol-bin.${e}.vhdx`),r=(0,n.join)(i,QAn);if((0,u.existsSync)(t)){J.info(`[VM:start] Copying smol-bin.${e}.vhdx to bundle (Linux): ${t} -> ${r}`),D6="copy_smol_bin";let i=await t_c(t,r,void 0);J.info(`[VM:start] smol-bin.${e}.vhdx: ${i}`),i==="kept_stale"&&(E6.smol_bin_stale=!0)}else J.warn(`[VM:start] smol-bin.${e}.vhdx not found at ${t}`);}await C,process.platform==="linux"&&g.configure&&(' "$main_js"
+	# 複製側に、win32の後続文 (`D6="post_download_setup",await C,`) は入らない
+	[[ $(grep -cF 'not found at ${t}`);D6="post_download_setup",await C,}' "$main_js") -eq 0 ]]
+	[[ $(grep -cF 'await C,}' "$main_js") -eq 0 ]]
+	node --check "$main_js"
+}
+
+@test "18.35363.2 shapes: patching twice is byte-idempotent and strict mode passes" {
+	write_18_cowork_fixture
+	export COWORK_STRICT=1
+	run patch_cowork_linux
+	[[ $status -eq 0 ]]
+	[[ $output == *'Applied 13 cowork patches'* ]]
+	[[ $output != *'missing required sub-patch'* ]]
+	local before
+	before=$(sha256sum "$main_js" | cut -d' ' -f1)
+	run patch_cowork_linux
+	[[ $status -eq 0 ]]
+	[[ $output == *'Reinstall delete list already includes VM images'* ]]
+	[[ $output == *'Linux smol-bin copy block already present'* ]]
+	[[ $(sha256sum "$main_js" | cut -d' ' -f1) == "$before" ]]
+
+	local name pattern _sample
+	while IFS=$'\t' read -r name pattern _sample; do
+		[[ -z $name || $name == '#'* ]] && continue
+		case "$name" in
+			asar-adddir-filter | asar-file-drop-guard)
+				continue
+				;;
+		esac
+		grep -qP -- "$pattern" "$main_js" || {
+			echo "missing marker: $name"
+			return 1
+		}
+	done < "$MARKERS_TSV"
+	node --check "$main_js"
+}
+
+@test "18.35363.2 shapes: an if/else copy whose else is not a plain call fails closed in strict mode" {
+	write_18_cowork_fixture
+	# else側が `(0,J.warn)(...)` 形の呼び出しだと終端を証明できないため、書き込まずに失敗する
+	sed -i 's/else J.warn(`\[VM:start\] smol-bin/else (0,J.warn)(`[VM:start] smol-bin/' "$main_js"
+	local before
+	before=$(sha256sum "$main_js" | cut -d' ' -f1)
+	export COWORK_STRICT=1
+	run patch_cowork_linux
+	[[ $status -ne 0 ]]
+	[[ $output == *'Patch 9 (smol-bin Linux copy)'* ]]
+	[[ $(sha256sum "$main_js" | cut -d' ' -f1) == "$before" ]]
+}
+
+@test "18.35363.2 shapes: an else statement without a call does not swallow later statements" {
+	write_18_cowork_fixture
+	# else側が `(` を持たない文だと、最初の `(` を探して `;` を越え、後続文まで複製してしまう
+	sed -i 's/else J.warn(`\[VM:start\] smol-bin.${e}.vhdx not found at ${t}`);/else E6.smol_bin_missing=!0;Q9();/' "$main_js"
+	grep -qF 'else E6.smol_bin_missing=!0;Q9();D6="post_download_setup"' "$main_js"
+	local before
+	before=$(sha256sum "$main_js" | cut -d' ' -f1)
+	export COWORK_STRICT=1
+	run patch_cowork_linux
+	[[ $status -ne 0 ]]
+	[[ $output == *'Patch 9 (smol-bin Linux copy)'* ]]
+	[[ $(sha256sum "$main_js" | cut -d' ' -f1) == "$before" ]]
+}
+
 @test "strict mode: a complete synthetic bundle passes every required sub-patch" {
 	write_237337_cowork_fixture
 	export COWORK_STRICT=1

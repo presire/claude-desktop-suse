@@ -1405,6 +1405,31 @@ _doctor_check_cowork_daemon() {
 }
 
 #
+# @brief 旧パスだけに置かれた組織プラグインを検出して移行を案内する
+# @note 上流18.xのDesktopはLinuxでは/etc/claude-desktop/org-pluginsだけを読む
+#       旧ビルドが読んでいた/etc/claude/org-pluginsは参照されなくなった
+#       RPMは/etc/claude-desktopを所有せず、自動では移行しない
+#       旧パスだけが存在する場合に限りWARNを出し、診断の失敗数には数えない
+#       検査するルートは_DOCTOR_ETC_ROOT (テスト用、既定は/etc) で差し替えられる
+#
+_doctor_check_org_plugins_migration() {
+	local etc_root="${_DOCTOR_ETC_ROOT:-/etc}"
+	local legacy_dir="$etc_root/claude/org-plugins"
+	local current_dir="$etc_root/claude-desktop/org-plugins"
+
+	[[ -d $legacy_dir ]] || return 0
+	if [[ -d $current_dir ]]; then
+		_info "Org plugins: using $current_dir" \
+			"(legacy $legacy_dir is ignored and can be removed)"
+		return 0
+	fi
+	_warn "Org plugins: found legacy $legacy_dir" \
+		'but upstream 18.x reads only /etc/claude-desktop/org-plugins'
+	_info "Fix: sudo mkdir -p $(dirname "$current_dir") &&" \
+		"sudo mv $legacy_dir $current_dir"
+}
+
+#
 # @brief すべての診断を順に実行して結果を表示する
 # @param $1 Electronバイナリのパス (省略可、パッケージ固有の確認に使う)
 # @param $2 パッケージの種類 (rpmまたはappimage、省略時はrpm)
@@ -1681,6 +1706,9 @@ print(len(servers))
 
 	# -- ファイルマネージャー統合 --
 	_doctor_check_file_manager_entries
+
+	# -- 組織プラグインの旧パス --
+	_doctor_check_org_plugins_migration
 
 	# -- ディスクの空き容量 --
 	_doctor_check_disk_space "$config_dir"

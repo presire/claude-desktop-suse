@@ -1149,8 +1149,157 @@ async function hostMemorySuite() {
 	}
 }
 
+// Upstream 18.x calls configure on Linux at every VM start (the patched
+// bundle awaits `configure()` before startVM), then probes getNetworkDrives
+// and getCpuInfo. configure() fire-and-forgets KvmBackend.init(); the init
+// must be safe to repeat, must not block the reply, and a failing init must
+// not take the daemon down. getCpuInfo is intentionally not implemented:
+// upstream wraps it in .catch(() => "refused"), so the dispatcher's
+// `unknown method:` reply is the correct answer.
+async function configureSequenceSuite() {
+	const home = fs.mkdtempSync(path.join(ROOT, 'home-'));
+	const binDir = path.join(ROOT, 'bin');
+	const bundleDir = path.join(ROOT, 'bundle');
+	const imgLog = path.join(ROOT, 'qemu-img.log');
+	const vmBase = path.join(home, '.local/share/claude-desktop/vm');
+	fs.mkdirSync(binDir);
+	fs.mkdirSync(bundleDir);
+	fs.mkdirSync(vmBase, { recursive: true });
+	// Manual-placement VHDX: the only input KvmBackend.init() converts.
+	fs.writeFileSync(path.join(vmBase, 'rootfs.vhdx'), '');
+	// The fake converter records its arguments and, for `convert` only,
+	// creates the output file like the real qemu-img (the last argument is
+	// the destination). `create … 2G` must not touch "2G" in the cwd.
+	fs.writeFileSync(path.join(binDir, 'qemu-img'),
+		'#!/bin/sh\nprintf "%s\\n" "$*" >> "$FAKE_QEMU_IMG_LOG"\n'
+		+ 'if [ "$1" = convert ]; then for last; do :; done; : > "$last"; fi\n'
+		+ 'exit 0\n', { mode: 0o755 });
+	fs.writeFileSync(path.join(binDir, 'qemu-system-x86_64'),
+		'#!/bin/sh\nexec tail -f /dev/null\n', { mode: 0o755 });
+	fs.writeFileSync(path.join(bundleDir, 'rootfs.qcow2'), '');
+
+	const daemon = startDaemon('kvm', {
+		HOME: home,
+		PATH: binDir + ':' + process.env.PATH,
+		FAKE_QEMU_IMG_LOG: imgLog,
+	});
+	try {
+		const socketPath = await daemon.socketPath;
+		const socket = await connect(socketPath);
+		const reader = makeReader(socket);
+		const convertCalls = () => (fs.existsSync(imgLog)
+			? fs.readFileSync(imgLog, 'utf8').trim().split('\n')
+				.filter((line) => line.startsWith('convert ')) : []);
+
+		let reply = await rpc(socket, reader, 'configure',
+			{ memoryMB: 1024, cpuCount: 1 });
+		assertEqual(reply.success, true, 'configure: success');
+		assertDeepEqual(reply.result, {}, 'configure: empty result');
+
+		// init is fire-and-forget: wait for the one VHDX conversion.
+		const deadline = Date.now() + 3000;
+		while (convertCalls().length < 1 && Date.now() < deadline) {
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		}
+		assertEqual(convertCalls().length, 1,
+			'configure: manual VHDX converted once');
+		assert(fs.existsSync(path.join(vmBase, 'rootfs.qcow2')),
+			'configure: qcow2 produced');
+
+		// A second configure (the next VM start) must not convert again.
+		reply = await rpc(socket, reader, 'configure',
+			{ memoryMB: 2048, cpuCount: 2 });
+		assertEqual(reply.success, true, 'configure again: success');
+		await flush();
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		assertEqual(convertCalls().length, 1,
+			'configure again: repeated init does not reconvert');
+
+		reply = await rpc(socket, reader, 'getNetworkDrives');
+		assertEqual(reply.success, true, 'sequence: network drives success');
+		assertDeepEqual(reply.result, { drives: [] },
+			'sequence: network drives result');
+
+		// New upstream probe: unimplemented, rejected with the exact text
+		// the client classifies as unsupported (it then maps to "refused").
+		reply = await rpc(socket, reader, 'getCpuInfo');
+		assertEqual(reply.success, false, 'getCpuInfo: not implemented');
+		assertEqual(reply.error, 'unknown method: getCpuInfo',
+			'getCpuInfo: explicit unknown-method error');
+		assertEqual(classifyClientError(reply.error), 'unsupported',
+			'getCpuInfo: client classifies as unsupported');
+		assert(!Object.prototype.hasOwnProperty.call(reply, 'result'),
+			'getCpuInfo: no fabricated result');
+
+		// startVM replies only after the guest comes up (no guest here), so
+		// pair it with isRunning in one write like the concurrency suite.
+		socket.write(Buffer.concat([
+			frame({
+				id: 900,
+				method: 'startVM',
+				params: { bundlePath: bundleDir, memoryGB: 1 },
+			}),
+			frame({ id: 901, method: 'isRunning', params: {} }),
+		]));
+		reply = await reader.next(5000);
+		assertEqual(reply.id, 901, 'sequence: isRunning replies first');
+		assertEqual(reply.success, true, 'sequence: isRunning success');
+		assertEqual(reply.result.running, true,
+			'sequence: VM running after configure -> startVM');
+
+		socket.end();
+	} finally {
+		stopDaemon(daemon.child);
+	}
+}
+
+// A failing init (conversion error) must be logged, not crash the daemon,
+// and configure must still reply {} so the client proceeds to startVM.
+async function configureFailureSuite() {
+	const home = fs.mkdtempSync(path.join(ROOT, 'home-'));
+	const binDir = path.join(ROOT, 'bin');
+	const vmBase = path.join(home, '.local/share/claude-desktop/vm');
+	fs.mkdirSync(binDir);
+	fs.mkdirSync(vmBase, { recursive: true });
+	fs.writeFileSync(path.join(vmBase, 'rootfs.vhdx'), '');
+	fs.writeFileSync(path.join(binDir, 'qemu-img'),
+		'#!/bin/sh\nexit 1\n', { mode: 0o755 });
+
+	const daemon = startDaemon('kvm', {
+		HOME: home,
+		PATH: binDir + ':' + process.env.PATH,
+	});
+	try {
+		const socketPath = await daemon.socketPath;
+		const socket = await connect(socketPath);
+		const reader = makeReader(socket);
+
+		let reply = await rpc(socket, reader, 'configure',
+			{ memoryMB: 1024, cpuCount: 1 });
+		assertEqual(reply.success, true,
+			'configure failure: reply is still success');
+		assertDeepEqual(reply.result, {}, 'configure failure: empty result');
+		await new Promise((resolve) => setTimeout(resolve, 200));
+		reply = await rpc(socket, reader, 'getNetworkDrives');
+		assertEqual(reply.success, true,
+			'configure failure: daemon still serves requests');
+		assertEqual(fs.existsSync(path.join(vmBase, 'rootfs.qcow2')), false,
+			'configure failure: no partial qcow2 claimed');
+
+		socket.end();
+	} finally {
+		stopDaemon(daemon.child);
+	}
+}
+
 (async () => {
 	switch (MODE) {
+	case 'configure':
+		await configureSequenceSuite();
+		break;
+	case 'configurefail':
+		await configureFailureSuite();
+		break;
 	case 'host':
 		await localBackendSuite('host');
 		break;
@@ -1269,6 +1418,18 @@ NODE
 @test "force cleanup: reclaims owned processes and session" {
 	run env TEST_ROOT="$TEST_ROOT" SERVICE_PATH="$SERVICE_PATH" \
 		HARNESS="$HARNESS" node "$HARNESS" forcecleanup
+	[[ "$status" -eq 0 ]]
+}
+
+@test "configure sequence: repeated configure, getNetworkDrives, getCpuInfo, startVM" {
+	run env TEST_ROOT="$TEST_ROOT" SERVICE_PATH="$SERVICE_PATH" \
+		HARNESS="$HARNESS" node "$HARNESS" configure
+	[[ "$status" -eq 0 ]]
+}
+
+@test "configure failure: a failing init is logged and the daemon keeps serving" {
+	run env TEST_ROOT="$TEST_ROOT" SERVICE_PATH="$SERVICE_PATH" \
+		HARNESS="$HARNESS" node "$HARNESS" configurefail
 	[[ "$status" -eq 0 ]]
 }
 

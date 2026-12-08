@@ -4,7 +4,7 @@
 # @file patch-anchors.bats
 # @brief パッチのアンカーがバンドルの表記揺れに耐えることを検証する
 #
-# patch_quick_window、patch_org_plugins_path、patch_virtiofsd_probe、
+# patch_quick_window、patch_virtiofsd_probe、
 # patch_file_manager_entries_linuxを対象に、バンドルの書き方が変わっても
 # 正しい位置にだけパッチが当たることを確認する
 # 対象の修正は上流のclaude-desktop-debian #820、#821、#919から移植した
@@ -33,7 +33,6 @@
 SCRIPT_DIR="$(cd "$(dirname "${BATS_TEST_FILENAME}")" && pwd)"
 COMMON_SH="$SCRIPT_DIR/../scripts/patches/_common.sh"
 QW_SH="$SCRIPT_DIR/../scripts/patches/quick-window.sh"
-ORG_SH="$SCRIPT_DIR/../scripts/patches/org-plugins.sh"
 VFSD_SH="$SCRIPT_DIR/../scripts/patches/virtiofsd-probe.sh"
 APP_ASAR_SH="$SCRIPT_DIR/../scripts/patches/app-asar.sh"
 FM_SH="$SCRIPT_DIR/../scripts/patches/file-manager-entries.sh"
@@ -50,8 +49,6 @@ setup() {
 	source "$COMMON_SH"
 	# shellcheck source-path=SCRIPTDIR/.. source=scripts/patches/quick-window.sh
 	source "$QW_SH"
-	# shellcheck source-path=SCRIPTDIR/.. source=scripts/patches/org-plugins.sh
-	source "$ORG_SH"
 	# shellcheck source-path=SCRIPTDIR/.. source=scripts/patches/virtiofsd-probe.sh
 	source "$VFSD_SH"
 	# shellcheck source-path=SCRIPTDIR/.. source=scripts/patches/app-asar.sh
@@ -273,71 +270,6 @@ QW_GATED='((process.env.XDG_CURRENT_DESKTOP||"").toLowerCase().includes("kde")?(
 	[[ $output == *'1 raw and 1 patched show() sites near'* ]]
 	[[ $output == *'[FAIL] Quick window Part 2 could not be proven'* ]]
 	grep -qF "${QW_GATED};a()||b.show()" "$main_js"
-}
-
-# =============================================================================
-# org-plugins : 引用符の種類、空白の許容、一致件数がちょうど1件であること
-# =============================================================================
-
-@test "org-plugins: injects the linux case on the double-quoted shape" {
-	write_fixture 'return"/Library/Application Support/Claude/org-plugins";case"win32":return C.join("C:\\Program Files","Claude","org-plugins");default:return null}}'
-	run patch_org_plugins_path
-	[[ $status -eq 0 ]]
-	grep -qF 'case"linux":return"/etc/claude/org-plugins";default:return null' \
-		"$main_js"
-}
-
-@test "org-plugins: injects the linux case on the backticked shape" {
-	write_fixture 'return`/Library/Application Support/Claude/org-plugins`;case`win32`:return j(`C:\\Program Files`,`Claude`,`org-plugins`);default:return null}}'
-	run patch_org_plugins_path
-	[[ $status -eq 0 ]]
-	grep -qF 'case"linux":return"/etc/claude/org-plugins";default:return null' \
-		"$main_js"
-}
-
-@test "org-plugins: injects the linux case on the single-quoted shape" {
-	write_fixture "return'/Library/Application Support/Claude/org-plugins';case'win32':return j('C:\\\\Program Files','Claude','org-plugins');default:return null}}"
-	run patch_org_plugins_path
-	[[ $status -eq 0 ]]
-	grep -qF 'case"linux":return"/etc/claude/org-plugins";default:return null' \
-		"$main_js"
-}
-
-@test "org-plugins: whitespace around the switch arm is tolerated" {
-	write_fixture 'return"/Library/Application Support/Claude/org-plugins";case"win32":return C.join("C:\\Program Files","Claude","org-plugins") ; default : return null}}'
-	run patch_org_plugins_path
-	[[ $status -eq 0 ]]
-	grep -qF '/etc/claude/org-plugins' "$main_js"
-}
-
-@test "org-plugins: duplicate switch sites warn and skip" {
-	write_fixture 'return"/Library/Application Support/Claude/org-plugins";case"win32":return"x","org-plugins");default:return null};"org-plugins");default:return null}'
-	run patch_org_plugins_path
-	[[ $status -eq 0 ]]
-	[[ $output == *'WARNING'* ]]
-	[[ $output == *'matched 2 sites'* ]]
-	run grep -qF '/etc/claude/org-plugins' "$main_js"
-	[[ $status -ne 0 ]]
-}
-
-@test "org-plugins: second run is byte-identical" {
-	write_fixture 'return"/Library/Application Support/Claude/org-plugins";case"win32":return"x","org-plugins");default:return null}'
-	patch_org_plugins_path >/dev/null
-	local before
-	before=$(sha_of "$main_js")
-	run patch_org_plugins_path
-	[[ $status -eq 0 ]]
-	[[ $output == *'already present'* ]]
-	local after
-	after=$(sha_of "$main_js")
-	[[ $before == "$after" ]]
-}
-
-@test "org-plugins: missing resolver warns and skips" {
-	write_fixture 'var unrelated=true;'
-	run patch_org_plugins_path
-	[[ $status -eq 0 ]]
-	[[ $output == *'Warning'* ]]
 }
 
 # =============================================================================
