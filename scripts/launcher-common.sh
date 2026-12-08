@@ -60,15 +60,19 @@ setup_logging() {
 # @brief ランチャーのログに1行追記する
 # @param $1... 追記するメッセージ
 # @global log_file 追記先のログファイル (参照のみ)
-# @note OAuthのトークンがURLに載るため、claude://loginのクエリは伏せる
+# @note OAuthのトークンやメールのマジックリンクのトークンはclaude://のURLの
+#       クエリにもフラグメントにも載る (claude://claude.ai/magic-link?anon_id=..#<token>)
+#       ため、全てのclaude:// URLのクエリとフラグメントを伏せる
+#       (スキーム、ホスト、パスと、伏せる部分を開いた?か#は残す。GHSA-v8w2-684j-rjqh)
+# @note URLスキームは大文字小文字を区別しないため、判定もsedも区別せず一致させる
 # @note setup_loggingが未実行でlog_fileが空の場合は何もしない
 #
 log_message() {
 	[[ -n ${log_file:-} ]] || return 0
 	local msg="$*"
-	if [[ "$msg" == *claude://login* ]]; then
+	if [[ "${msg,,}" == *claude://* ]]; then
 		msg=$(printf '%s' "$msg" \
-			| sed -E 's#(claude://login[^ ?]*)\?[^ ]*#\1?<redacted>#g')
+			| sed -E 's#(claude://[^ ?#]*)([?#])[^ ]*#\1\2<redacted>#gI')
 	fi
 	echo "$msg" >> "$log_file"
 }

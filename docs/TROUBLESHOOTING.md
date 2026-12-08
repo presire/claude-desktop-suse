@@ -62,6 +62,14 @@ Runtime logs are available at:
 ~/.cache/claude-desktop-suse/launcher.log
 ```
 
+Before attaching a log to an issue, note what is already hidden: the query
+and fragment of every `claude://` URL (sign-in and magic-link tokens) appear
+as `<redacted>`, and credential-named Cowork request parameters appear as
+`[redacted]` in `~/.config/Claude/logs/cowork_vm_daemon.log`
+(see [Application Logs](CONFIGURATION.md#application-logs)). Logs from builds
+before this change may still contain `claude://...?...` tokens: review or
+delete `launcher.log` and `launcher.log.1` before sharing them.
+
 ## Common Issues
 
 ### External harness shows FAIL or SKIP for a probe

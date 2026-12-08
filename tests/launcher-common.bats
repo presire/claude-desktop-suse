@@ -1853,6 +1853,57 @@ STUB
 	[[ ${lines[1]} == *'claude://login/google-auth?<redacted>' ]]
 }
 
+@test "log_message: redacts the magic-link query and fragment (GHSA-v8w2-684j-rjqh)" {
+	setup_logging
+	log_message 'Arguments: claude://claude.ai/magic-link?anon_id=ANON123#TOKEN456:QkFTRTY0=='
+	log_message 'Executing: /usr/lib/claude-desktop/claude-desktop --class=com.anthropic.Claude claude://claude.ai/magic-link?anon_id=ANON789#TOKEN012:QkFTRTY0=='
+	run cat "$log_file"
+	[[ $output != *ANON123* ]]
+	[[ $output != *TOKEN456* ]]
+	[[ $output != *ANON789* ]]
+	[[ $output != *TOKEN012* ]]
+	[[ $output != *QkFTRTY0* ]]
+	# ホストとパスは文脈のために残る
+	[[ ${lines[0]} == 'Arguments: claude://claude.ai/magic-link?<redacted>' ]]
+	[[ ${lines[1]} == *'--class=com.anthropic.Claude claude://claude.ai/magic-link?<redacted>' ]]
+}
+
+@test "log_message: redacts a claude:// fragment with no query" {
+	setup_logging
+	log_message 'Arguments: claude://claude.ai/magic-link#TOKEN345:QkFTRTY0== --flag'
+	run cat "$log_file"
+	[[ $output != *TOKEN345* ]]
+	[[ ${lines[0]} == 'Arguments: claude://claude.ai/magic-link#<redacted> --flag' ]]
+}
+
+@test "log_message: redacts every claude:// URL in one message" {
+	setup_logging
+	log_message 'Arguments: claude://claude.ai/magic-link?anon_id=ANON111#TOKEN222 claude://login/google-auth?code=SECRET333'
+	run cat "$log_file"
+	[[ $output != *ANON111* ]]
+	[[ $output != *TOKEN222* ]]
+	[[ $output != *SECRET333* ]]
+	[[ ${lines[0]} == 'Arguments: claude://claude.ai/magic-link?<redacted> claude://login/google-auth?<redacted>' ]]
+}
+
+@test "log_message: redacts an upper-case CLAUDE:// scheme" {
+	setup_logging
+	log_message 'Arguments: CLAUDE://claude.ai/magic-link?anon_id=ANON444#TOKEN555'
+	run cat "$log_file"
+	[[ $output != *ANON444* ]]
+	[[ $output != *TOKEN555* ]]
+	[[ ${lines[0]} == 'Arguments: CLAUDE://claude.ai/magic-link?<redacted>' ]]
+}
+
+@test "log_message: leaves a bare claude:// URL and ordinary arguments untouched" {
+	setup_logging
+	log_message 'Arguments: claude://claude.ai/new --flag'
+	log_message 'Executing: /usr/lib/claude-desktop/claude-desktop --class=com.anthropic.Claude --flag=a?b#c'
+	run cat "$log_file"
+	[[ ${lines[0]} == 'Arguments: claude://claude.ai/new --flag' ]]
+	[[ ${lines[1]} == 'Executing: /usr/lib/claude-desktop/claude-desktop --class=com.anthropic.Claude --flag=a?b#c' ]]
+}
+
 # =============================================================================
 # backup_user_config : 起動前に設定とCoworkストアの控えを世代管理する
 # (Debianのテスト群から移植、SUSEは5世代を保持する)

@@ -3452,7 +3452,7 @@ class VMManager {
         this.backend.init(config).catch((e) => {
             logError('Backend init error:', e.message);
         });
-        log('Configured:', params);
+        log('Configured:', redactSecrets(params));
         return {};
     }
 
@@ -3634,12 +3634,40 @@ const METHODS = {
 // `unknown method: getHostMemory` reply is the correct answer here. Deriving
 // a value from os.totalmem()/os.freemem() would report host memory as guest
 // memory; getMemoryInfo already exposes the host figures separately.
+// Keys whose values are credentials. Upstream 18.x sends
+// addApprovedOauthToken {token} and spawn {oauthToken}; the match is
+// substring-based so renamed variants (accessToken, apiKey, ...) stay hidden.
+const SECRET_KEY_PATTERN =
+    /token|secret|passw(?:or)?d|api[-_]?key|authorization|credential|cookie/i;
+const REDACT_MAX_DEPTH = 8;
+
+/**
+ * Return a copy of `value` that is safe to write to the daemon log: the
+ * value of every secret-looking key is replaced with '[redacted]' at any
+ * nesting depth. Logging only; the request itself is never modified.
+ */
+function redactSecrets(value, depth = 0) {
+    if (value === null || typeof value !== 'object') return value;
+    if (depth >= REDACT_MAX_DEPTH) return '[truncated]';
+    if (Array.isArray(value)) {
+        return value.map((item) => redactSecrets(item, depth + 1));
+    }
+    const out = {};
+    for (const [key, item] of Object.entries(value)) {
+        out[key] = SECRET_KEY_PATTERN.test(key)
+            ? '[redacted]'
+            : redactSecrets(item, depth + 1);
+    }
+    return out;
+}
+
 async function handleRequest(request, socket) {
     const { method, params } = request;
-    // Redact env block (may contain API keys/tokens)
+    // Redact env block (may contain API keys/tokens) and secret-bearing
+    // params (token, oauthToken, ...) before they reach the log.
     if (params) {
         const { env, ...rest } = params;
-        const summary = JSON.stringify(rest).substring(0, 2000)
+        const summary = JSON.stringify(redactSecrets(rest)).substring(0, 2000)
             + (env ? ' [env: redacted]' : '');
         log(`Request: ${method}`, summary);
     } else {
@@ -3846,4 +3874,6 @@ module.exports = {
     BwrapBackend,
     KvmBackend,
     VMManager,
+    redactSecrets,
+    handleRequest,
 };

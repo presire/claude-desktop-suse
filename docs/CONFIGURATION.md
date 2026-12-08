@@ -329,6 +329,18 @@ writing after `ELECTRON_LOG_CAP_BYTES` bytes (default 20 MiB) with a
 `[launcher] output cap ... reached` marker, so a renderer stuck in an error
 loop cannot fill the disk. The launcher's own lines are not capped.
 
+Sign-in and email magic links carry tokens in the URL, so the launcher hides
+the query and fragment of every `claude://` URL it logs (matched without
+regard to case, GHSA-v8w2-684j-rjqh): `claude://claude.ai/magic-link?anon_id=…#…`
+is recorded as `claude://claude.ai/magic-link?<redacted>`, while the scheme,
+host and path stay readable. The Cowork daemon log
+(`~/.config/Claude/logs/cowork_vm_daemon.log`, request lines only with
+`COWORK_VM_DEBUG=1` or `CLAUDE_LINUX_DEBUG=1`) likewise writes
+`[redacted]` for request parameters whose key names a credential (`token`,
+`oauthToken`, `apiKey`, `password`, `secret`, `authorization`, `cookie`, …)
+and omits the `env` block. Logs written by older builds are not rewritten;
+delete them if they may contain such links.
+
 > **Note:** Quit Claude Desktop (tray menu, **Quit**) before hand-editing
 > `~/.config/Claude/claude_desktop_config.json`. The running app rewrites the
 > file from its in-memory state, so edits made while it runs can be lost. The
