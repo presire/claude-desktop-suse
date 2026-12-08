@@ -1278,6 +1278,18 @@ if (serviceErrorIdx !== -1) {
 // on the auto-reinstall path (already in a failed state), so biasing
 // toward recovery over re-download avoidance is correct.
 // ============================================================
+// The dynamic list function and its pushes are shared with the strict
+// check below. An entry counts only as an unguarded `,LIST.push(...)`:
+// a platform-guarded push (e.g. `process.platform==="win32"&&`) never
+// runs on Linux, so it must not be taken as "already deletes it".
+const reinstallDynListRe = /function\s+([\w$]+)\s*\(\s*\)\s*\{\s*let\s+([\w$]+)\s*=\s*([\w$]+)\s*\(\s*\)\s*\.\s*map\s*\(\s*\(\s*([\w$]+)\s*=>\s*\(\s*\{\s*file\s*:\s*\4\s*\.\s*name\s*,\s*origin\s*:\s*`\.\$\{\s*\4\s*\.\s*name\s*\}\.origin`\s*\}\s*\)\s*\)\s*\)\s*;\s*return\s*\(\s*process\.platform\s*===\s*"darwin"\s*\|\|\s*process\.platform\s*===\s*"linux"\s*\)\s*&&\s*\2\s*\.\s*push\s*\(\s*\{\s*file\s*:\s*([\w$]+)\s*\}\s*\)((?:\s*,\s*(?:(?:process\s*\.\s*platform\s*===\s*"[\w]+"|\(\s*process\s*\.\s*platform\s*===\s*"[\w]+"(?:\s*\|\|\s*process\s*\.\s*platform\s*===\s*"[\w]+")*\s*\))\s*&&\s*)?\2\s*\.\s*push\s*\([^)]*\))*)\s*,\s*\2\s*\}/;
+const reinstallSessionPush = 'file\\s*:\\s*"sessiondata\\.img"';
+const reinstallZstPush = 'file\\s*:\\s*"rootfs\\.img\\.zst"\\s*,\\s*' +
+    'origin\\s*:\\s*"\\.rootfs\\.img\\.zst\\.origin"';
+function reinstallPushRe(listVar, entry) {
+    return new RegExp('[,;{]\\s*' + escapeRegExp(listVar) +
+        '\\s*\\.\\s*push\\s*\\(\\s*\\{\\s*' + entry + '\\s*\\}\\s*\\)');
+}
 {
     const reinstallArrRe = /const ([\w$]+)=\[("rootfs\.img"[^\]]*)\];/;
     const arrMatch = code.match(reinstallArrRe);
@@ -1303,7 +1315,7 @@ if (serviceErrorIdx !== -1) {
             alreadyCount++;
         }
     } else {
-        const dynListRe = /function\s+([\w$]+)\s*\(\s*\)\s*\{\s*let\s+([\w$]+)\s*=\s*([\w$]+)\s*\(\s*\)\s*\.\s*map\s*\(\s*\(\s*([\w$]+)\s*=>\s*\(\s*\{\s*file\s*:\s*\4\s*\.\s*name\s*,\s*origin\s*:\s*`\.\$\{\s*\4\s*\.\s*name\s*\}\.origin`\s*\}\s*\)\s*\)\s*\)\s*;\s*return\s*\(\s*process\.platform\s*===\s*"darwin"\s*\|\|\s*process\.platform\s*===\s*"linux"\s*\)\s*&&\s*\2\s*\.\s*push\s*\(\s*\{\s*file\s*:\s*([\w$]+)\s*\}\s*\)((?:\s*,\s*(?:(?:process\s*\.\s*platform\s*===\s*"[\w]+"|\(\s*process\s*\.\s*platform\s*===\s*"[\w]+"(?:\s*\|\|\s*process\s*\.\s*platform\s*===\s*"[\w]+")*\s*\))\s*&&\s*)?\2\s*\.\s*push\s*\([^)]*\))*)\s*,\s*\2\s*\}/;
+        const dynListRe = reinstallDynListRe;
         const dynMatch = code.match(dynListRe);
         if (!dynMatch) {
             console.log('  WARNING: Could not find reinstall file list array');
@@ -1316,9 +1328,8 @@ if (serviceErrorIdx !== -1) {
             const listVar = dynMatch[2];
             const absStart = dynMatch.index;
             const sessionPushRe =
-                /\.push\(\{\s*file\s*:\s*"sessiondata\.img"\s*\}\s*\)/;
-            const zstPushRe =
-                /\.push\(\{\s*file\s*:\s*"rootfs\.img\.zst"\s*,\s*origin\s*:\s*"\.rootfs\.img\.zst\.origin"\s*\}\s*\)/;
+                reinstallPushRe(listVar, reinstallSessionPush);
+            const zstPushRe = reinstallPushRe(listVar, reinstallZstPush);
             const hasSession = sessionPushRe.test(fnText);
             const hasZst = zstPushRe.test(fnText);
             if (!hasSession && fnText.includes('"sessiondata.img"')) {
@@ -1976,9 +1987,12 @@ if (strict) {
         /process\.platform==="linux"&&(?:[\w$]+\.code|\([\w$]+ instanceof Error&&"code"in [\w$]+\?[\w$]+\.code:void 0\))==="ECONNREFUSED"/.test(code));
     const legacyReinstall =
         /const [\w$]+=\[("rootfs\.img"[^\]]*"sessiondata\.img"[^\]]*"rootfs\.img\.zst"|"rootfs\.img"[^\]]*"rootfs\.img\.zst"[^\]]*"sessiondata\.img")[^\]]*\];/.test(code);
-    const dynamicReinstall =
-        /\.push\(\{\s*file\s*:\s*"sessiondata\.img"\s*\}\s*\)/.test(code) &&
-        /\.push\(\{\s*file\s*:\s*"rootfs\.img\.zst"\s*,\s*origin\s*:\s*"\.rootfs\.img\.zst\.origin"\s*\}\s*\)/.test(code);
+    const reinstallFn = code.match(reinstallDynListRe);
+    const dynamicReinstall = reinstallFn !== null &&
+        reinstallPushRe(reinstallFn[2], reinstallSessionPush)
+            .test(reinstallFn[0]) &&
+        reinstallPushRe(reinstallFn[2], reinstallZstPush)
+            .test(reinstallFn[0]);
     requirePatch('Patch 6b (reinstall list)',
         legacyReinstall || dynamicReinstall);
     requirePatch('Patch 9 (smol-bin Linux copy)',

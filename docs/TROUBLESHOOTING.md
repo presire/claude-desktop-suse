@@ -232,7 +232,9 @@ and the launcher heal against the new bundle, then update the tripwire.
 
 `Tripwire (ORG-1): upstream's Linux org-plugins case ... is gone from the
 bundle` means the pinned release no longer contains
-`case "linux": return "/etc/claude-desktop/org-plugins"`. Claude 18.35363.2
+`case "linux": return "/etc/claude-desktop/org-plugins"` inside a
+`switch (process.platform) { ... }` body (the same text in a comment or in
+settings metadata does not count). Claude 18.35363.2
 ships that case itself, so the SUSE org-plugins patch was retired. Before
 shipping, check whether upstream moved the path or dropped Linux support,
 then restore a patch or update the tripwire and

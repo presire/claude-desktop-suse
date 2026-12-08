@@ -455,6 +455,48 @@ console.log(JSON.stringify(require(process.argv[1]).run()));
 	[[ $before == "$after" ]]
 }
 
+@test "18.x click helper: two click registrations in the helper fail atomically" {
+	write_helper_click_fixture
+	local fixture
+	fixture=$(<"$main_js")
+	fixture=${fixture/'e.on("double-click",'/'e.on("click",(()=>{t()})),e.on("double-click",'}
+	printf '%s' "$fixture" > "$main_js"
+	local before after
+	before=$(sha256sum "$main_js" | cut -d' ' -f1)
+	run patch_tray_linux_context_menu
+	[[ $status -eq 1 ]]
+	[[ $output == *'WARNING'*'(helper form)'*'found 2 and 1'* ]]
+	after=$(sha256sum "$main_js" | cut -d' ' -f1)
+	[[ $before == "$after" ]]
+	[[ $(ls -A "$TEST_TMP") == 'index.js' ]]
+}
+
+@test "18.x click helper: a click registration after the helper body is not used" {
+	write_helper_click_fixture
+	local fixture
+	fixture=$(<"$main_js")
+	fixture=${fixture/'e.on("click",'/'e.on("tap",'}
+	fixture=${fixture/'}function j7c(){'/'}var zz=e=>{e.on("click",(()=>{Ola()}))};function j7c(){'}
+	printf '%s' "$fixture" > "$main_js"
+	local before after
+	before=$(sha256sum "$main_js" | cut -d' ' -f1)
+	run patch_tray_linux_context_menu
+	[[ $status -eq 1 ]]
+	[[ $output == *'WARNING'*'(helper form)'*'found 0 and 1'* ]]
+	after=$(sha256sum "$main_js" | cut -d' ' -f1)
+	[[ $before == "$after" ]]
+	[[ $(ls -A "$TEST_TMP") == 'index.js' ]]
+}
+
+@test "18.x click helper: the patched bundle keeps its file mode" {
+	write_helper_click_fixture
+	chmod 0644 "$main_js"
+	run patch_tray_linux_context_menu
+	[[ $status -eq 0 ]]
+	[[ $(stat -c %a "$main_js") == 644 ]]
+	[[ $(ls -A "$TEST_TMP") == 'index.js' ]]
+}
+
 @test "18.x click helper: missing right-click tray-open call fails atomically" {
 	write_helper_click_fixture
 	sed -i 's/B\$()&&WAi({invalidateInFlight:!1,interaction:!0}),//' "$main_js"

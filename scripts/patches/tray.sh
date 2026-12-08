@@ -741,6 +741,27 @@ _count_tray_matches() {
 }
 
 #
+# @brief クリック用ヘルパーの本体にある"click"の登録の数を数える
+# @param $1 ヘルパー名 (PCRE用にエスケープ済み)
+# @param $2 対象のファイル
+# @stdout 本体内の"click"の登録の数 (入れ子の位置も含む)
+# @note 本体は再帰パターンで対応する}までを取り出すため、
+#       ヘルパーの後ろに続くコードの登録は数えない
+#
+_count_helper_clicks() {
+	local fn_text param
+	fn_text=$(grep -zoP '(?<![$\w.])function\s+'"$1"'\s*\(\s*[$\w]+\s*,\s*[$\w]+\s*\)\s*(\{(?:[^{}]++|(?1))*\})' \
+		"$2" | tr -d '\0')
+	param=$(grep -zoP '^function\s+[$\w]+\s*\(\s*\K[$\w]+' <<< "$fn_text" | tr -d '\0')
+	if [[ -z $param ]]; then
+		echo 0
+		return
+	fi
+	grep -zoP '(?<![$\w.])'"${param//\$/\\$}"'\s*\.\s*on\s*\(\s*"click"\s*,' <<< "$fn_text" \
+		| tr -cd '\0' | wc -c
+}
+
+#
 # @brief Linuxでトレイのコンテキストメニューを残し、使用量の取得を再開させる
 # @global main_js (参照のみ)
 # @global project_root (参照のみ)
@@ -845,9 +866,14 @@ patch_tray_linux_context_menu() {
 			helper_re="${helper_name//\$/\\$}"
 			helper_def_total=$(_count_tray_matches \
 				'(?<![$\w.])function\s+'"$helper_re"'\s*\(' "$index_js")
-			click_head_re='(?<![$\w.])function\s+'"$helper_re"'\s*\(\s*([$\w]+)\s*,\s*[$\w]+\s*\)\s*\{(?:(?!function[\s(])[\s\S]){0,600}?(?<![$\w.])\1\s*\.\s*on\s*\(\s*"click"\s*,\s*\(?\s*\([^()]*\)\s*=>\s*'
+			# ヘルパー本体の外へ探索が出ないよう、入れ子の{…}は
+			# 再帰パターンで丸ごと読み飛ばし、本体直下の登録だけを探す
+			click_head_re='(?<![$\w.])function\s+'"$helper_re"'\s*\(\s*([$\w]+)\s*,\s*[$\w]+\s*\)\s*\{(?:[^{}]|(\{(?:[^{}]++|(?2))*\}))*?(?<![$\w.])\1\s*\.\s*on\s*\(\s*"click"\s*,\s*\(?\s*\([^()]*\)\s*=>\s*'
 			if [[ $helper_def_total -eq 1 ]]; then
-				click_total=$(_count_tray_matches "${click_head_re}"'\{' "$index_js")
+				click_total=$(_count_helper_clicks "$helper_re" "$index_js")
+				if [[ $click_total -eq 1 ]]; then
+					click_total=$(_count_tray_matches "${click_head_re}"'\{' "$index_js")
+				fi
 			fi
 		fi
 	else
@@ -956,14 +982,15 @@ patch_tray_linux_context_menu() {
 		echo '##############################################################'
 		return 1
 	fi
-	if ! cat "$work_js" > "$index_js"; then
+	# 同じディレクトリ内のrenameで置き換え、途中で失敗しても元のファイルを壊さない
+	if ! chmod --reference="$index_js" "$work_js" ||
+		! mv -f "$work_js" "$index_js"; then
 		rm -f "$work_js"
 		echo 'WARNING: could not write the patched bundle back —' \
-			'Linux tray context menu patch may be incomplete' >&2
+			'Linux tray context menu patch not applied' >&2
 		echo '##############################################################'
 		return 1
 	fi
-	rm -f "$work_js"
 
 	echo '  Kept tray context menu attached on Linux (usage gate skipped)'
 	# クリック側が適用済みだった場合は記録呼び出しを取り出していないため、括弧を出さない

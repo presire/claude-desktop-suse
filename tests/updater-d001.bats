@@ -44,10 +44,34 @@ setup() {
 	source "$APP_ASAR_SH"
 	# shellcheck source-path=SCRIPTDIR/.. source=scripts/patches/updater.sh
 	source "$UPDATER_SH"
-	# 標準入力から読むnodeはカレントディレクトリ基準でacornを探す
-	# リポジトリ直下のnode_modules/acornを拾うと、NODE_PATH=''でも
-	# トークン経路を検証できないため、一時ディレクトリへ移る
+	# 標準入力から読むnodeはカレントディレクトリ基準でacornを探すため、
+	# リポジトリ直下のnode_modules/acornを拾わないよう一時ディレクトリへ移る
 	cd "$TEST_TMP" || return 1
+	# トークン経路の検証用に、acornの解決だけを失敗させる前処理を置く
+	cat > "$TEST_TMP/no-acorn.cjs" <<-'EOF'
+		const Module = require('module');
+		const resolve = Module._resolveFilename;
+		Module._resolveFilename = function (request, ...rest) {
+			if (request === 'acorn' || request.startsWith('acorn/')) {
+				const err = new Error("Cannot find module 'acorn'");
+				err.code = 'MODULE_NOT_FOUND';
+				throw err;
+			}
+			return resolve.call(this, request, ...rest);
+		};
+	EOF
+}
+
+#
+# @brief Acornを読めない状態でコマンドを実行し、トークン経路を検証する
+# @param $@ bats の run に渡すコマンドと引数
+# @note Debian/Ubuntuのnpmはnode-acornを大域の検索パスに入れるため、
+#       NODE_PATHを空にしてカレントディレクトリを移すだけでは
+#       require('acorn')が成功し、Acorn経路が走ってしまう
+#
+run_without_acorn() {
+	NODE_OPTIONS="--require $TEST_TMP/no-acorn.cjs" NODE_PATH='' PATCH_WORK_DIR='' \
+		run "$@"
 }
 
 #
@@ -161,7 +185,7 @@ FIXTURE
 	# トークン走査へ落ちる。同じ入力から同じガード位置にする。
 	write_updater_fixture
 	sed -i 's|async function Wq(){|/* N.info("[updater] Skipping update check: auto-updates disabled by enterprise policy") *//* async function fake() { */async function Wq(){|' "$main_js"
-	NODE_PATH='' PATCH_WORK_DIR='' run patch_disable_auto_updater
+	run_without_acorn patch_disable_auto_updater
 	[[ $status -eq 0 ]]
 	grep -qF 'async function Wq(){if(process.platform==="linux")return"skipped";' "$main_js"
 	[[ $(grep -o 'process.platform==="linux"' "$main_js" | wc -l) -eq 3 ]]
@@ -339,7 +363,7 @@ require_acorn_path() {
 @test "18.x two-arg msix builder is patched on the Acorn-less token path" {
 	write_updater_fixture
 	use_two_arg_msix_fixture
-	NODE_PATH='' PATCH_WORK_DIR='' run patch_disable_auto_updater
+	run_without_acorn patch_disable_auto_updater
 	[[ $status -eq 0 ]]
 	[[ $output == *'gki(): Linux returns {status:204,ok:false}'* ]]
 	grep -qF 'async function Vk(e){if(process.platform==="linux")return{status:204,ok:!1};return u.net.fetch(dki(e,"msix"))}' "$main_js"
@@ -356,7 +380,7 @@ require_acorn_path() {
 	grep -qF 'async function Vk(e){if(process.platform==="linux")return{status:204,ok:!1};return u.net.fetch(dki(qOi,"msix",e))}' "$main_js"
 
 	write_updater_fixture
-	NODE_PATH='' PATCH_WORK_DIR='' run patch_disable_auto_updater
+	run_without_acorn patch_disable_auto_updater
 	[[ $status -eq 0 ]]
 	grep -qF 'async function Vk(e){if(process.platform==="linux")return{status:204,ok:!1};return u.net.fetch(dki(qOi,"msix",e))}' "$main_js"
 }
@@ -377,14 +401,14 @@ require_acorn_path() {
 	[[ $output == *'gki(): Linux 204 short-circuit already present'* ]]
 	cmp "$main_js" "$TEST_TMP/once.js"
 
-	NODE_PATH='' PATCH_WORK_DIR='' run patch_disable_auto_updater
+	run_without_acorn patch_disable_auto_updater
 	[[ $status -eq 0 ]]
 	[[ $output == *'gki(): Linux 204 short-circuit already present'* ]]
 	cmp "$main_js" "$TEST_TMP/once.js"
 
 	write_updater_fixture
 	use_two_arg_msix_fixture
-	NODE_PATH='' PATCH_WORK_DIR='' run patch_disable_auto_updater
+	run_without_acorn patch_disable_auto_updater
 	[[ $status -eq 0 ]]
 	cp "$main_js" "$TEST_TMP/once.js"
 	NODE_PATH="$acorn_path" PATCH_WORK_DIR='' run patch_disable_auto_updater
@@ -426,7 +450,7 @@ require_acorn_path() {
 			if [[ $env_mode == ast ]]; then
 				NODE_PATH="$acorn_path" PATCH_WORK_DIR='' run patch_disable_auto_updater
 			else
-				NODE_PATH='' PATCH_WORK_DIR='' run patch_disable_auto_updater
+				run_without_acorn patch_disable_auto_updater
 			fi
 			if [[ $status -eq 0 || $output != *'gki() update-metadata fetch'* ]]; then
 				echo "variant accepted ($env_mode): $variant" >&2
@@ -444,7 +468,7 @@ require_acorn_path() {
 	write_updater_fixture
 	use_two_arg_msix_fixture
 	printf '%s\n' 'async function Other(e){return u.net.fetch(dki(e,"squirrel"))}' >> "$main_js"
-	NODE_PATH='' PATCH_WORK_DIR='' run patch_disable_auto_updater
+	run_without_acorn patch_disable_auto_updater
 	[[ $status -eq 0 ]]
 	grep -qF 'async function Other(e){return u.net.fetch(dki(e,"squirrel"))}' "$main_js"
 	[[ $(grep -o 'process.platform==="linux"' "$main_js" | wc -l) -eq 3 ]]
@@ -455,7 +479,7 @@ require_acorn_path() {
 	use_two_arg_msix_fixture
 	printf '%s\n' 'async function Dup(e){return u.net.fetch(dki(e,"msix"))}' >> "$main_js"
 	cp "$main_js" "$TEST_TMP/before.js"
-	NODE_PATH='' PATCH_WORK_DIR='' run patch_disable_auto_updater
+	run_without_acorn patch_disable_auto_updater
 	[[ $status -ne 0 ]]
 	[[ $output == *'gki() update-metadata fetch (ambiguous: 2 sites)'* ]]
 	cmp "$main_js" "$TEST_TMP/before.js"

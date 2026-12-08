@@ -3452,7 +3452,9 @@ class VMManager {
         this.backend.init(config).catch((e) => {
             logError('Backend init error:', e.message);
         });
-        log('Configured:', redactSecrets(params));
+        // Log only the applied settings: params may also carry env-like
+        // values (proxy URLs with credentials) whose keys look harmless.
+        log('Configured:', config);
         return {};
     }
 

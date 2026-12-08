@@ -82,6 +82,16 @@ svc.handleRequest(JSON.parse(process.argv[1]), null).then((response) => {
 	[[ $output != *SECRETPASS* ]]
 }
 
+@test "configure: the Configured line records only applied settings, not env values" {
+	run _handle '{"method":"configure","params":{"memoryMB":2048,"env":{"HTTPS_PROXY":"http://user:PROXYPASS@proxy.example:3128"}}}'
+	[[ $status -eq 0 ]]
+	run cat "$DAEMON_LOG"
+	[[ $output == *'Configured:'* ]]
+	[[ $output == *2048* ]]
+	[[ $output == *'[env: redacted]'* ]]
+	[[ $output != *PROXYPASS* ]]
+}
+
 @test "unknown method with a token param still logs only the method name" {
 	run _handle '{"method":"noSuchMethod","params":{"token":"SECRETUNKNOWN"}}'
 	[[ $status -eq 0 ]]

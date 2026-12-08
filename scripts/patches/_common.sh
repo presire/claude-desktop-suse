@@ -258,7 +258,11 @@ _check_file_manager_tripwire() {
 #       マーケットプレイス機能が黙って無効になる、または文書と食い違うため、
 #       ビルドを止めて見直させる
 #       引用符はバッククォートやシングルクォートの再出力にも一致させ、
-#       トークン間の空白を許す
+#       トークン間の空白と改行を許す (grep -zでファイル全体を1件として扱う)
+#       文字列の有無ではなく分岐として確かめるため、
+#       switch(process.platform){...}の本体の中にあるcaseだけを数える
+#       (入れ子の波括弧は再帰パターンで読み飛ばす)
+#       コメントや設定画面の説明文に同じ文字列があっても通さない
 #
 _check_org_plugins_tripwire() {
 	local main_js_path="${1:-}"
@@ -269,9 +273,11 @@ _check_org_plugins_tripwire() {
 		return 1
 	fi
 
-	local re="case\\s*${_ANCHOR_Q}linux${_ANCHOR_Q}\\s*:\\s*return\\s*"
-	re+="${_ANCHOR_Q}/etc/claude-desktop/org-plugins${_ANCHOR_Q}"
-	if ! LC_ALL=C grep -aqP -- "$re" "$main_js_path"; then
+	local re='switch\s*\(\s*process\s*\.\s*platform\s*\)\s*\{'
+	re+='(?:[^{}]|(\{(?:[^{}]++|(?1))*\}))*?'
+	re+="(?<![\\w\$.])case\\s*${_ANCHOR_Q}linux${_ANCHOR_Q}\\s*:\\s*"
+	re+="return\\s*${_ANCHOR_Q}/etc/claude-desktop/org-plugins${_ANCHOR_Q}"
+	if ! LC_ALL=C grep -azqP -- "$re" "$main_js_path"; then
 		echo 'Tripwire (ORG-1): upstream'"'"'s Linux org-plugins case' \
 			'(case"linux":return"/etc/claude-desktop/org-plugins")' \
 			'is gone from the bundle — upstream may have removed or' \

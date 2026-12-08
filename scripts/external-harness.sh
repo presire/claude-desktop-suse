@@ -547,15 +547,20 @@ launch_l2() {
 	else
 		# 18.x以降の上流は、トレイの作成を準備完了から約15秒遅らせるため、
 		# 項目が現れるまで[HARNESS_TRAY_TIMEOUT]秒 (既定30秒) 問い合わせを繰り返す
-		local tray_pid='' tray_rc
+		# 各D-Busの応答待ちも残り時間で打ち切り、応答しないバスで期限を越えない
+		local tray_pid='' tray_rc tray_left
 		local tray_deadline=$((SECONDS + ${HARNESS_TRAY_TIMEOUT:-30}))
 		while :; do
-			tray_pid=$(find_tray_pid)
+			tray_left=$((tray_deadline - SECONDS))
+			if ((tray_left < 1)); then
+				tray_left=1
+			fi
+			tray_pid=$(find_tray_pid "$((tray_left * 1000))")
 			tray_rc=$?
 			if ((tray_rc != 1)); then
 				break
 			fi
-			if ((SECONDS >= tray_deadline)) || ! kill -0 "$app_pid" 2>/dev/null; then
+			if ((SECONDS + 1 > tray_deadline)) || ! kill -0 "$app_pid" 2>/dev/null; then
 				break
 			fi
 			sleep 1
@@ -575,12 +580,15 @@ launch_l2() {
 
 #
 # @brief 起動したプロセスグループが所有するStatusNotifierItemのPIDを1回だけ探す
+# @param $1 D-Busの応答を待つ上限 (ミリ秒、既定25000)
 # @global log_dir (参照のみ) 問い合わせ結果を[tray.log]へ上書きで残す
 # @stdout 見つかった項目の所有PID
 # @return 0 見つかった、1 Watcherは応答したが該当項目がない、2 Watcherが使えない
 #
 find_tray_pid() {
-	if ! dbus-send --session --print-reply --dest=org.kde.StatusNotifierWatcher \
+	local reply_ms="${1:-25000}"
+	if ! dbus-send --session --print-reply --reply-timeout="$reply_ms" \
+		--dest=org.kde.StatusNotifierWatcher \
 		/StatusNotifierWatcher org.freedesktop.DBus.Properties.Get \
 		string:org.kde.StatusNotifierWatcher \
 		string:RegisteredStatusNotifierItems > "$log_dir/tray.log" 2>&1; then
@@ -597,7 +605,8 @@ find_tray_pid() {
 	# Electron 45 (Chromium 156) は項目を一意バス名 (:1.N) で登録するため、
 	# 所有PIDはバスデーモンへ問い合わせて照合する
 	while read -r sni_name; do
-		sni_pid=$(dbus-send --session --print-reply --dest=org.freedesktop.DBus \
+		sni_pid=$(dbus-send --session --print-reply --reply-timeout="$reply_ms" \
+			--dest=org.freedesktop.DBus \
 			/org/freedesktop/DBus org.freedesktop.DBus.GetConnectionUnixProcessID \
 			"string:$sni_name" 2>/dev/null | awk '/uint32/ { print $2 }')
 		printf 'owner %s pid=%s\n' "$sni_name" "${sni_pid:-unknown}" \

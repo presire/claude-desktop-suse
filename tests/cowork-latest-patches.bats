@@ -689,6 +689,21 @@ write_18_cowork_fixture() {
 	[[ $(sha256sum "$main_js" | cut -d' ' -f1) == "$before" ]]
 }
 
+@test "18.35363.2 shapes: win32-guarded VM image pushes are not taken as the Linux reinstall entries" {
+	write_18_cowork_fixture
+	# win32限定のpushはLinuxで実行されないため、適用済みと見なさず、strictでは書き込まずに失敗する
+	sed -i 's/process.platform==="win32"&&e.push({file:dyc}),e}/process.platform==="win32"\&\&e.push({file:"sessiondata.img"}),process.platform==="win32"\&\&e.push({file:"rootfs.img.zst",origin:".rootfs.img.zst.origin"}),e}/' "$main_js"
+	grep -qF 'process.platform==="win32"&&e.push({file:"sessiondata.img"})' "$main_js"
+	local before
+	before=$(sha256sum "$main_js" | cut -d' ' -f1)
+	export COWORK_STRICT=1
+	run patch_cowork_linux
+	[[ $status -ne 0 ]]
+	[[ $output != *'Reinstall delete list already includes VM images'* ]]
+	[[ $output == *'Patch 6b (reinstall list)'* ]]
+	[[ $(sha256sum "$main_js" | cut -d' ' -f1) == "$before" ]]
+}
+
 @test "strict mode: a complete synthetic bundle passes every required sub-patch" {
 	write_237337_cowork_fixture
 	export COWORK_STRICT=1

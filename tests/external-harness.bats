@@ -326,10 +326,11 @@ case "\$*" in
 	*) exit 1 ;;
 esac
 EOF2
-	cat > "$TEST_TMP/bin/dbus-send" <<'EOF2'
+	cat > "$TEST_TMP/bin/dbus-send" <<EOF2
 #!/usr/bin/env bash
-case "$*" in
-	*RegisteredStatusNotifierItems*) printf '   variant       array [\n      ]\n' ;;
+printf '%s\\n' "\$*" >> '$TEST_TMP/dbus-send.args'
+case "\$*" in
+	*RegisteredStatusNotifierItems*) printf '   variant       array [\\n      ]\\n' ;;
 	*) exit 1 ;;
 esac
 EOF2
@@ -339,6 +340,16 @@ EOF2
 		HARNESS_TRAY_TIMEOUT=2 \
 		"$HARNESS" --artifact "$FAKE_APPIMAGE" --results "$RESULTS"
 	(( SECONDS - start < 20 ))
+	# 応答しないバスでも期限を越えないよう、各問い合わせの応答待ちは残り時間以下に抑える
+	local line ms queries=0
+	while IFS= read -r line; do
+		[[ $line == *RegisteredStatusNotifierItems* ]] || continue
+		[[ $line =~ --reply-timeout=([0-9]+) ]] || return 1
+		ms=${BASH_REMATCH[1]}
+		(( ms >= 1000 && ms <= 2000 )) || return 1
+		queries=$((queries + 1))
+	done < "$TEST_TMP/dbus-send.args"
+	(( queries >= 1 ))
 	python3 - "$RESULTS" <<'PY'
 import json
 import sys
