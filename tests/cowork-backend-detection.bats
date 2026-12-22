@@ -37,53 +37,39 @@ function mkErr(stderr, message) {
         stdout: Buffer.from(""),
     };
 }
+
+// 表形式のテスト用。例外で落ちてもケース名が分かるようにする
+function forCases(cases, check) {
+    for (const row of cases) {
+        try {
+            check(...row);
+        } catch (e) {
+            process.stderr.write("case: " + row[0] + "\n");
+            throw e;
+        }
+    }
+}
 '
 
 # usernsと判定すべき入力
 # AppArmorによる拒否や、ユーザー名前空間の作成失敗を含む
 
-@test "classifyBwrapProbeError: bwrap EPERM on user namespace" {
+@test "classifyBwrapProbeError: user namespace denials classify as userns" {
 	run node -e "${NODE_PREAMBLE}
-const e = mkErr('bwrap: Creating new user namespace: Operation not permitted');
-const r = classifyBwrapProbeError(e);
-assertEqual(r.kind, 'userns', 'EPERM on userns should classify as userns');
-assert(r.stderr.includes('user namespace'), 'stderr is preserved');
-"
-	[[ "$status" -eq 0 ]]
-}
-
-@test "classifyBwrapProbeError: AppArmor denial message" {
-	run node -e "${NODE_PREAMBLE}
-const e = mkErr('bwrap: setting up uid map: Permission denied');
-const r = classifyBwrapProbeError(e);
-assertEqual(r.kind, 'userns', 'uid map denial should classify as userns');
-"
-	[[ "$status" -eq 0 ]]
-}
-
-@test "classifyBwrapProbeError: explicit apparmor keyword" {
-	run node -e "${NODE_PREAMBLE}
-const e = mkErr('denied by AppArmor policy');
-const r = classifyBwrapProbeError(e);
-assertEqual(r.kind, 'userns', 'apparmor keyword should classify as userns');
-"
-	[[ "$status" -eq 0 ]]
-}
-
-@test "classifyBwrapProbeError: CLONE_NEWUSER keyword in kernel log" {
-	run node -e "${NODE_PREAMBLE}
-const e = mkErr('bwrap: unshare: CLONE_NEWUSER failed: EPERM');
-const r = classifyBwrapProbeError(e);
-assertEqual(r.kind, 'userns', 'CLONE_NEW* should classify as userns');
-"
-	[[ "$status" -eq 0 ]]
-}
-
-@test "classifyBwrapProbeError: CAP_SYS_ADMIN hint" {
-	run node -e "${NODE_PREAMBLE}
-const e = mkErr('need CAP_SYS_ADMIN to create user namespace');
-const r = classifyBwrapProbeError(e);
-assertEqual(r.kind, 'userns', 'CAP_SYS_ADMIN hint should classify as userns');
+forCases([
+    ['EPERM on user namespace',
+        'bwrap: Creating new user namespace: Operation not permitted'],
+    ['uid map denial', 'bwrap: setting up uid map: Permission denied'],
+    ['apparmor keyword', 'denied by AppArmor policy'],
+    ['CLONE_NEW*', 'bwrap: unshare: CLONE_NEWUSER failed: EPERM'],
+    ['CAP_SYS_ADMIN hint', 'need CAP_SYS_ADMIN to create user namespace'],
+    // 上の行はuser namespaceの語だけでも通るので、単独の行も置く
+    ['CAP_SYS_ADMIN alone', 'bwrap: need CAP_SYS_ADMIN'],
+], (label, stderr) => {
+    const r = classifyBwrapProbeError(mkErr(stderr));
+    assertEqual(r.kind, 'userns', label);
+    assertEqual(r.stderr, stderr, label + ': stderr is preserved');
+});
 "
 	[[ "$status" -eq 0 ]]
 }
@@ -91,38 +77,20 @@ assertEqual(r.kind, 'userns', 'CAP_SYS_ADMIN hint should classify as userns');
 # unknownと判定すべき入力
 # usernsに無関係な失敗や、標準エラーを持たないエラーを含む
 
-@test "classifyBwrapProbeError: unrelated bwrap failure" {
+@test "classifyBwrapProbeError: unrelated, stderr-less, empty and null errors are unknown" {
 	run node -e "${NODE_PREAMBLE}
-const e = mkErr('bwrap: No such file or directory: /does-not-exist');
-const r = classifyBwrapProbeError(e);
-assertEqual(r.kind, 'unknown', 'unrelated errors should classify as unknown');
-"
-	[[ "$status" -eq 0 ]]
-}
-
-@test "classifyBwrapProbeError: spawn ENOENT has no stderr" {
-	run node -e "${NODE_PREAMBLE}
-const e = { message: 'spawn bwrap ENOENT', code: 'ENOENT' };
-const r = classifyBwrapProbeError(e);
-assertEqual(r.kind, 'unknown', 'ENOENT without userns text is unknown');
-assertEqual(r.stderr, '', 'missing stderr normalized to empty string');
-"
-	[[ "$status" -eq 0 ]]
-}
-
-@test "classifyBwrapProbeError: empty error object" {
-	run node -e "${NODE_PREAMBLE}
-const r = classifyBwrapProbeError({});
-assertEqual(r.kind, 'unknown', 'empty error is unknown, not a crash');
-assertEqual(r.stderr, '', 'missing stderr normalized to empty string');
-"
-	[[ "$status" -eq 0 ]]
-}
-
-@test "classifyBwrapProbeError: null-safe" {
-	run node -e "${NODE_PREAMBLE}
-const r = classifyBwrapProbeError(null);
-assertEqual(r.kind, 'unknown', 'null error does not crash');
+const missing = 'bwrap: No such file or directory: /does-not-exist';
+forCases([
+    ['unrelated bwrap failure', mkErr(missing), missing],
+    ['spawn ENOENT without stderr',
+        { message: 'spawn bwrap ENOENT', code: 'ENOENT' }, ''],
+    ['empty error object', {}, ''],
+    ['null error', null, ''],
+], (label, err, stderr) => {
+    const r = classifyBwrapProbeError(err);
+    assertEqual(r.kind, 'unknown', label);
+    assertEqual(r.stderr, stderr, label + ': stderr');
+});
 "
 	[[ "$status" -eq 0 ]]
 }

@@ -151,13 +151,6 @@ console.log(JSON.stringify(require(process.argv[1]).run()));
 ' "$main_js" "$1" "${2:-on}"
 }
 
-@test "linux tray menu: unpatched usage gate leaves Linux without a menu" {
-	write_usage_gate_fixture
-	run run_usage_gate_fixture linux
-	[[ $status -eq 0 ]]
-	[[ $output == '{"menus":["null"],"trayOpened":false,"activated":1}' ]]
-}
-
 @test "linux tray menu: gated menu sites and click handler are patched" {
 	write_usage_gate_fixture
 	run patch_tray_linux_context_menu
@@ -177,6 +170,10 @@ console.log(JSON.stringify(require(process.argv[1]).run()));
 
 @test "linux tray menu: Linux keeps usage rows and left-click records tray open" {
 	write_usage_gate_fixture
+	# パッチ前は、制御が有効だとLinuxにメニューが残らない
+	run run_usage_gate_fixture linux
+	[[ $status -eq 0 ]]
+	[[ $output == '{"menus":["null"],"trayOpened":false,"activated":1}' ]]
 	patch_tray_linux_context_menu >/dev/null
 	run run_usage_gate_fixture linux
 	[[ $status -eq 0 ]]
@@ -232,31 +229,28 @@ console.log(JSON.stringify(require(process.argv[1]).run()));
 	[[ $before == "$after" ]]
 }
 
-@test "linux tray menu: missing gated clear warns and leaves bytes unchanged" {
-	write_latest_tray_fixture
-	local before
-	before=$(sha256sum "$main_js" | cut -d' ' -f1)
-	run patch_tray_linux_context_menu
-	[[ $status -eq 1 ]]
-	[[ $output == *'WARNING'*'found 0 and 1'*'patch not applied'* ]]
-	[[ $output != *'Patched tray usage menu'* ]]
-	local after
-	after=$(sha256sum "$main_js" | cut -d' ' -f1)
-	[[ $before == "$after" ]]
-}
-
-@test "linux tray menu: missing gated attach warns and leaves bytes unchanged" {
-	write_usage_gate_fixture
-	sed -i 's/B\$()||(Y9\.setContextMenu(Z9),\$9=!0)/Y9.setContextMenu(Z9)/' \
-		"$main_js"
-	local before
-	before=$(sha256sum "$main_js" | cut -d' ' -f1)
-	run patch_tray_linux_context_menu
-	[[ $status -eq 1 ]]
-	[[ $output == *'WARNING'*'found 1 and 0'*'patch not applied'* ]]
-	local after
-	after=$(sha256sum "$main_js" | cut -d' ' -f1)
-	[[ $before == "$after" ]]
+@test "linux tray menu: missing gated clear or attach warns and leaves bytes unchanged" {
+	local label found before
+	for label in clear attach; do
+		if [[ $label == clear ]]; then
+			write_latest_tray_fixture
+			found='found 0 and 1'
+		else
+			write_usage_gate_fixture
+			sed -i 's/B\$()||(Y9\.setContextMenu(Z9),\$9=!0)/Y9.setContextMenu(Z9)/' \
+				"$main_js"
+			found='found 1 and 0'
+		fi
+		before=$(sha256sum "$main_js" | cut -d' ' -f1)
+		run patch_tray_linux_context_menu
+		if [[ $status -ne 1 ||
+			$output != *'WARNING'*"$found"*'patch not applied'* ||
+			$output == *'Patched tray usage menu'* ||
+			$(sha256sum "$main_js" | cut -d' ' -f1) != "$before" ]]; then
+			echo "case: missing gated $label: $output"
+			return 1
+		fi
+	done
 }
 
 @test "linux tray menu: unrelated Linux check in click handler is not taken as patched" {
@@ -317,16 +311,6 @@ console.log(JSON.stringify(require(process.argv[1]).run()));
 	[[ $output == '{"menus":["null"],"trayOpened":false,"activated":0}' ]]
 }
 
-@test "18.x click helper: unpatched helper never records tray open" {
-	write_helper_click_fixture
-	run run_usage_gate_fixture linux
-	[[ $status -eq 0 ]]
-	[[ $output == '{"menus":["null"],"trayOpened":false,"activated":1}' ]]
-	TRAY_CLICK_BRANCH=r run run_usage_gate_fixture linux
-	[[ $status -eq 0 ]]
-	[[ $output == '{"menus":["null"],"trayOpened":false,"activated":1}' ]]
-}
-
 @test "18.x click helper: recording lands at the start of the helper click handler" {
 	write_helper_click_fixture
 	run patch_tray_linux_context_menu
@@ -344,6 +328,13 @@ console.log(JSON.stringify(require(process.argv[1]).run()));
 
 @test "18.x click helper: both helper branches record on Linux only" {
 	write_helper_click_fixture
+	# パッチ前は、どちらの分岐もトレイを開いたことを記録しない
+	run run_usage_gate_fixture linux
+	[[ $status -eq 0 ]]
+	[[ $output == '{"menus":["null"],"trayOpened":false,"activated":1}' ]]
+	TRAY_CLICK_BRANCH=r run run_usage_gate_fixture linux
+	[[ $status -eq 0 ]]
+	[[ $output == '{"menus":["null"],"trayOpened":false,"activated":1}' ]]
 	patch_tray_linux_context_menu >/dev/null
 	run run_usage_gate_fixture linux
 	[[ $status -eq 0 ]]
@@ -409,83 +400,51 @@ console.log(JSON.stringify(require(process.argv[1]).run()));
 	[[ $output == '{"menus":["usage0","usage1"],"trayOpened":true,"activated":1}' ]]
 }
 
-@test "18.x click helper: missing helper definition fails atomically" {
-	write_helper_click_fixture
-	local fixture
-	fixture=$(<"$main_js")
-	fixture=${fixture/'function djl(e,t){'/'function djl_gone(e,t){'}
-	printf '%s' "$fixture" > "$main_js"
-	local before after
-	before=$(sha256sum "$main_js" | cut -d' ' -f1)
-	run patch_tray_linux_context_menu
-	[[ $status -eq 1 ]]
-	[[ $output == *'WARNING'*'(helper form)'*'found 0 and 1'*'usage poll stays paused'* ]]
-	[[ $output != *'Kept tray context menu attached on Linux'* ]]
-	[[ $output != *'Patched tray usage menu'* ]]
-	after=$(sha256sum "$main_js" | cut -d' ' -f1)
-	[[ $before == "$after" ]]
-	[[ $(ls -A "$TEST_TMP") == 'index.js' ]]
-}
-
-@test "18.x click helper: helper without a click registration fails atomically" {
-	write_helper_click_fixture
-	local fixture
-	fixture=$(<"$main_js")
-	fixture=${fixture/'e.on("click",'/'e.on("tap",'}
-	printf '%s' "$fixture" > "$main_js"
-	local before after
-	before=$(sha256sum "$main_js" | cut -d' ' -f1)
-	run patch_tray_linux_context_menu
-	[[ $status -eq 1 ]]
-	[[ $output == *'WARNING'*'(helper form)'*'found 0 and 1'* ]]
-	after=$(sha256sum "$main_js" | cut -d' ' -f1)
-	[[ $before == "$after" ]]
-	[[ $(ls -A "$TEST_TMP") == 'index.js' ]]
-}
-
-@test "18.x click helper: duplicate helper definition fails atomically" {
-	write_helper_click_fixture
-	printf '%s' 'function djl(a,b){a.on("click",(()=>{b()}))}' >> "$main_js"
-	local before after
-	before=$(sha256sum "$main_js" | cut -d' ' -f1)
-	run patch_tray_linux_context_menu
-	[[ $status -eq 1 ]]
-	[[ $output == *'WARNING'*'(helper form)'*'found 0 and 1'* ]]
-	after=$(sha256sum "$main_js" | cut -d' ' -f1)
-	[[ $before == "$after" ]]
-}
-
-@test "18.x click helper: two click registrations in the helper fail atomically" {
-	write_helper_click_fixture
-	local fixture
-	fixture=$(<"$main_js")
-	fixture=${fixture/'e.on("double-click",'/'e.on("click",(()=>{t()})),e.on("double-click",'}
-	printf '%s' "$fixture" > "$main_js"
-	local before after
-	before=$(sha256sum "$main_js" | cut -d' ' -f1)
-	run patch_tray_linux_context_menu
-	[[ $status -eq 1 ]]
-	[[ $output == *'WARNING'*'(helper form)'*'found 2 and 1'* ]]
-	after=$(sha256sum "$main_js" | cut -d' ' -f1)
-	[[ $before == "$after" ]]
-	[[ $(ls -A "$TEST_TMP") == 'index.js' ]]
-}
-
-@test "18.x click helper: a click registration after the helper body is not used" {
-	write_helper_click_fixture
-	local fixture
-	fixture=$(<"$main_js")
-	fixture=${fixture/'e.on("click",'/'e.on("tap",'}
-	fixture=${fixture/'}function j7c(){'/'}var zz=e=>{e.on("click",(()=>{Ola()}))};function j7c(){'}
-	printf '%s' "$fixture" > "$main_js"
-	local before after
-	before=$(sha256sum "$main_js" | cut -d' ' -f1)
-	run patch_tray_linux_context_menu
-	[[ $status -eq 1 ]]
-	[[ $output == *'WARNING'*'(helper form)'*'found 0 and 1'* ]]
-	after=$(sha256sum "$main_js" | cut -d' ' -f1)
-	[[ $before == "$after" ]]
-	[[ $(ls -A "$TEST_TMP") == 'index.js' ]]
+@test "18.x click helper: an unresolvable helper click handler fails atomically" {
+	local label found fixture before
+	local -a cases=(
+		'missing helper definition'
+		'helper without a click registration'
+		'duplicate helper definition'
+		'two click registrations in the helper'
+		'click registration after the helper body'
+	)
+	for label in "${cases[@]}"; do
+		write_helper_click_fixture
+		fixture=$(<"$main_js")
+		found='found 0 and 1'
+		case $label in
+		'missing helper definition')
+			fixture=${fixture/'function djl(e,t){'/'function djl_gone(e,t){'}
+			;;
+		'helper without a click registration')
+			fixture=${fixture/'e.on("click",'/'e.on("tap",'}
+			;;
+		'duplicate helper definition')
+			fixture+='function djl(a,b){a.on("click",(()=>{b()}))}'
+			;;
+		'two click registrations in the helper')
+			fixture=${fixture/'e.on("double-click",'/'e.on("click",(()=>{t()})),e.on("double-click",'}
+			found='found 2 and 1'
+			;;
+		'click registration after the helper body')
+			fixture=${fixture/'e.on("click",'/'e.on("tap",'}
+			fixture=${fixture/'}function j7c(){'/'}var zz=e=>{e.on("click",(()=>{Ola()}))};function j7c(){'}
+			;;
+		esac
+		printf '%s' "$fixture" > "$main_js"
+		before=$(sha256sum "$main_js" | cut -d' ' -f1)
+		run patch_tray_linux_context_menu
+		if [[ $status -ne 1 ||
+			$output != *'WARNING'*'(helper form)'*"$found"*'usage poll stays paused'* ||
+			$output == *'Kept tray context menu attached on Linux'* ||
+			$output == *'Patched tray usage menu'* ||
+			$(sha256sum "$main_js" | cut -d' ' -f1) != "$before" ||
+			$(ls -A "$TEST_TMP") != 'index.js' ]]; then
+			echo "case: $label: $output"
+			return 1
+		fi
+	done
 }
 
 @test "18.x click helper: the patched bundle keeps its file mode" {
@@ -530,40 +489,28 @@ console.log(JSON.stringify(require(process.argv[1]).run()));
 	[[ $before == "$after" ]]
 }
 
-@test "latest tray: literal flavor switch selects PNG on Linux" {
+@test "latest tray: literal flavor switch selects PNG and the upstream theme ternary is recognised" {
 	write_latest_tray_fixture
-	patch_tray_icon_selection >/dev/null
+	run patch_tray_icon_selection
+	[[ $status -eq 0 ]]
 	grep -qF 'switch(process.platform==="win32"?"ico":"png")' "$main_js"
+	[[ $output == *'already handles Linux theme'* ]]
+	[[ $output != *'WARNING'* ]]
+	grep -qF '?"TrayIconLinux-Dark.png":"TrayIconLinux.png"' "$main_js"
 }
 
-@test "latest tray: icon switch patch is idempotent" {
+@test "latest tray: icon switch patch is idempotent and reports already patched" {
 	write_latest_tray_fixture
 	patch_tray_icon_selection >/dev/null
 	local before
 	before=$(sha256sum "$main_js" | cut -d' ' -f1)
-	patch_tray_icon_selection >/dev/null
-	local after
-	after=$(sha256sum "$main_js" | cut -d' ' -f1)
-	[[ $before == "$after" ]]
-}
-
-@test "current shape: upstream theme ternary is recognised, not warned" {
-	write_latest_tray_fixture
-	run patch_tray_icon_selection
-	[[ $status -eq 0 ]]
-	[[ $output == *'already handles Linux theme'* ]]
-	[[ $output != *'WARNING'* ]]
-	run grep -qF '?"TrayIconLinux-Dark.png":"TrayIconLinux.png"' "$main_js"
-	[[ $status -eq 0 ]]
-}
-
-@test "current shape: rerun reports switch already patched" {
-	write_latest_tray_fixture
-	patch_tray_icon_selection >/dev/null
 	run patch_tray_icon_selection
 	[[ $status -eq 0 ]]
 	[[ $output == *'already uses PNG on Linux'* ]]
 	[[ $output == *'already handles Linux theme'* ]]
+	local after
+	after=$(sha256sum "$main_js" | cut -d' ' -f1)
+	[[ $before == "$after" ]]
 }
 
 @test "legacy shape: TrayIconTemplate assignment gains dark variant" {
@@ -678,4 +625,71 @@ console.log(JSON.stringify(require(process.argv[1]).run()));
 	[[ $output == *'already records tray open on Linux (idempotent)'* ]]
 	after=$(sha256sum "$main_js" | cut -d' ' -f1)
 	[[ $before == "$after" ]]
+}
+
+# =============================================================================
+# patch_menu_bar_default : menuBarEnabledが未設定ならトレイを有効にする
+# =============================================================================
+
+@test "menu bar default: upstream defaults map is a declared no-op" {
+	# shellcheck source-path=SCRIPTDIR/.. source=scripts/patches/_common.sh
+	source "$SCRIPT_DIR/../scripts/patches/_common.sh"
+	local shape patch_noop_declared
+	for shape in 'menuBarEnabled:!0' 'menuBarEnabled: !0'; do
+		# 旧来の形が残っていても、既定値のマップがあれば書き換えない
+		printf '%s' "var d={$shape};const a=Y(\"menuBarEnabled\");f(x,!!a)" > "$main_js"
+		cp "$main_js" "$TEST_TMP/before.js"
+		patch_noop_declared=''
+		patch_menu_bar_default > "$TEST_TMP/out"
+		if [[ $patch_noop_declared != 1 ]] ||
+			! grep -qF 'already defaults to true upstream' "$TEST_TMP/out" ||
+			! cmp "$main_js" "$TEST_TMP/before.js"; then
+			echo "case: $shape: $(<"$TEST_TMP/out")"
+			return 1
+		fi
+	done
+}
+
+@test "menu bar default: legacy coercion treats only an explicit false as off" {
+	printf '%s' 'function run(Y){let r;const f=(x,v)=>{r=v};const a=Y("menuBarEnabled"),b=1;f(b, !!a );return r}' \
+		> "$main_js"
+	run patch_menu_bar_default
+	[[ $status -eq 0 ]]
+	[[ $output == *'Found menuBarEnabled variable: a'* ]]
+	[[ $output == *'Patched menuBarEnabled to default to true'* ]]
+	run node -e '
+const run = new Function(require("fs").readFileSync(process.argv[1], "utf8") + ";return run")();
+console.log([undefined, true, false].map((v) => run(() => v)).join());
+' "$main_js"
+	[[ $status -eq 0 ]]
+	[[ $output == 'true,true,false' ]]
+
+	# 再実行しても二重に書き換えない
+	cp "$main_js" "$TEST_TMP/once.js"
+	run patch_menu_bar_default
+	[[ $status -eq 0 ]]
+	cmp "$main_js" "$TEST_TMP/once.js"
+}
+
+@test "menu bar default: unknown shapes leave bytes unchanged and say so" {
+	# 3つ組 : ケース名、固定データ、期待する診断
+	local -a cases=(
+		'no local declaration' 'var a=1;f(x,!!a)'
+		'Could not extract menuBarEnabled variable name'
+		'declaration without the coercion' 'const a=Y("menuBarEnabled");f(x,a)'
+		'WARNING: menuBarEnabled neither carries the legacy'
+		'default flipped to off' 'var d={menuBarEnabled:!1};'
+		'Could not extract menuBarEnabled variable name'
+	)
+	local i
+	for (( i = 0; i < ${#cases[@]}; i += 3 )); do
+		printf '%s' "${cases[i + 1]}" > "$main_js"
+		cp "$main_js" "$TEST_TMP/before.js"
+		run patch_menu_bar_default
+		if [[ $status -ne 0 || $output != *"${cases[i + 2]}"* ]] ||
+			! cmp "$main_js" "$TEST_TMP/before.js"; then
+			echo "case: ${cases[i]}: $output"
+			return 1
+		fi
+	done
 }

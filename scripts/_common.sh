@@ -28,6 +28,19 @@ check_command() {
 }
 
 #
+# @brief 文字列をASCII規則だけで小文字にする
+# @param $1 変換する文字列
+# @stdout 小文字にした文字列
+# @note ${var,,}はロケールに従うため、tr_TRでは大文字のIが
+#       dotless i (ı)になり、ASCIIの識別子が一致しなくなる (#997)
+#       LC_ALL=Cを関数内だけに設定してASCIIの範囲だけで変換する
+#
+ascii_lower() {
+	local LC_ALL=C
+	printf '%s' "${1,,}"
+}
+
+#
 # @brief ビルドログの区切りとして、処理段階の見出しを色付きで表示する
 # @param $1 見出しに表示する処理段階の名前
 # @stdout シアン色の見出し行
@@ -77,7 +90,7 @@ verify_sha256() {
 	read -r actual_hash _ < <(sha256sum "$file_path")
 	actual_hash=$(printf '%s' "$actual_hash" | tr -cd '0-9a-fA-F')
 
-	if [[ ${actual_hash,,} != "${expected_hash,,}" ]]; then
+	if [[ $(ascii_lower "$actual_hash") != "$(ascii_lower "$expected_hash")" ]]; then
 		echo "SHA-256 mismatch for ${label}!" >&2
 		echo "  Expected: $expected_hash" >&2
 		echo "  Actual:   $actual_hash" >&2
@@ -119,7 +132,7 @@ verify_sha1() {
 	actual_hash=$(printf '%s' "$actual_hash" | tr -cd '0-9a-fA-F')
 
 	# RELEASESファイルのSHA-1は大文字で書かれているため、両方を小文字にそろえて比較する
-	if [[ ${actual_hash,,} != "${expected_hash,,}" ]]; then
+	if [[ $(ascii_lower "$actual_hash") != "$(ascii_lower "$expected_hash")" ]]; then
 		echo "SHA-1 mismatch for ${label}!" >&2
 		echo "  Expected: $expected_hash" >&2
 		echo "  Actual:   $actual_hash" >&2

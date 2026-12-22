@@ -167,6 +167,14 @@ function filterEnv(source, stripPrefixes = []) {
 }
 
 /**
+ * @brief 環境変数に入れられるOAuthトークンかを判定する
+ * @note NULを含む値はNodeのエラーメッセージに値ごと出るので除く
+ */
+function isUsableToken(token) {
+    return typeof token === 'string' && token !== '' && !token.includes('\0');
+}
+
+/**
  * Shared base env for HostBackend (buildSpawnEnv) and
  * BwrapBackend.spawn: strips the CLAUDE_CODE_ prefix from
  * process.env, overlays appEnv, forces TERM, then re-adds
@@ -235,21 +243,28 @@ function translateGuestPath(guestPath, mountMap) {
 }
 
 /**
- * Resolve a subpath that may be root-relative (e.g. "home/user/.config/...")
- * or home-relative (e.g. ".config/..."). app.asar generates root-relative
- * subpaths via path.relative('/', absolutePath), so path.join('/', subpath)
- * recovers the original absolute path. Falls back to home-relative for
- * legacy or genuinely relative subpaths.
+ * @brief アプリが送るsubpathをホストの絶対パスにする
  *
- * Fix for https://github.com/aaddrick/claude-desktop-debian/issues/373
+ * app.asarはpath.relative('/', 絶対パス)を送るので、'/'起点で戻す。
+ * $HOME外も指せるので、開いたり公開したりする前に
+ * validateSessionMount()を通すこと。
+ *
+ * @param {string} subpath '/'からの相対パス (空なら$HOME)
+ * @returns {string} 絶対パス
+ * @see https://github.com/aaddrick/claude-desktop-debian/issues/373
  */
-function resolveSubpath(subpath) {
+function resolveAppSubpath(subpath) {
     if (!subpath) return os.homedir();
-    const asRoot = path.resolve(path.join('/', subpath));
-    if (asRoot.startsWith(os.homedir() + path.sep) || asRoot === os.homedir()) {
-        return asRoot;
-    }
-    return path.resolve(path.join(os.homedir(), subpath));
+    return path.resolve(path.join('/', subpath));
+}
+
+/**
+ * @brief このデーモン側で決めた名前(.auto-memoryなど)を$HOME配下にする
+ * @param {string} name $HOMEからの相対名
+ * @returns {string} 絶対パス
+ */
+function resolveHomeSubpath(name) {
+    return path.resolve(path.join(os.homedir(), name));
 }
 
 // True when p is $HOME or under it, in either the configured form or
@@ -307,11 +322,8 @@ function resolveExistingPrefix(p, depth = 0) {
  * exist yet (the spawn creates it); off $HOME it must already be a
  * directory, since nothing is ever created outside $HOME.
  *
- * The app sends root-relative subpaths (path.relative('/', abs)), while
- * legacy internal names (".auto-memory") are home-relative: prefer the
- * root-relative read, fall back to the home-relative one only when the
- * former is neither under $HOME nor an existing directory. A forbidden
- * root-relative read is rejected before the fallback is tried.
+ * subpathはアプリの形式(path.relative('/', 絶対パス))として'/'起点で
+ * 読む。存在しないパスを$HOME配下へ読み替えることはしない。
  *
  * Returns { valid: true, hostPath, offHome } or { valid: false, reason }.
  */
@@ -322,31 +334,18 @@ function validateSessionMount(subpath) {
     if (subpath.split('/').includes('..')) {
         return { valid: false, reason: 'subpath must not contain ".." segments' };
     }
-    const asRoot = path.resolve(path.join('/', subpath));
+    const asRoot = resolveAppSubpath(subpath);
     for (const forbidden of FORBIDDEN_MOUNT_PATHS) {
         if (asRoot === forbidden ||
             (forbidden !== '/' && asRoot.startsWith(forbidden + '/'))) {
             return { valid: false, reason: `forbidden path: ${asRoot}` };
         }
     }
-    let normalized = asRoot;
-    if (!isUnderHome(asRoot)) {
-        let isDir = false;
-        try { isDir = fs.statSync(asRoot).isDirectory(); } catch (_) {}
-        if (!isDir) {
-            const viaHome = resolveSubpath(subpath);
-            if (viaHome !== asRoot) {
-                normalized = viaHome;
-            }
-        }
-    }
-    const hostPath = resolveExistingPrefix(normalized);
-    for (const p of new Set([normalized, hostPath])) {
-        for (const forbidden of FORBIDDEN_MOUNT_PATHS) {
-            if (p === forbidden ||
-                (forbidden !== '/' && p.startsWith(forbidden + '/'))) {
-                return { valid: false, reason: `forbidden path: ${p}` };
-            }
+    const hostPath = resolveExistingPrefix(asRoot);
+    for (const forbidden of FORBIDDEN_MOUNT_PATHS) {
+        if (hostPath === forbidden ||
+            (forbidden !== '/' && hostPath.startsWith(forbidden + '/'))) {
+            return { valid: false, reason: `forbidden path: ${hostPath}` };
         }
     }
     if (isUnderHome(hostPath)) {
@@ -463,7 +462,7 @@ function buildSpawnEnv(appEnv, mountMap) {
             const homeDir = os.homedir();
             if (mergedEnv.CLAUDE_CONFIG_DIR.startsWith(homeDir + path.sep)) {
                 const relative = mergedEnv.CLAUDE_CONFIG_DIR.slice(homeDir.length + 1);
-                const fixed = resolveSubpath(relative);
+                const fixed = resolveAppSubpath(relative);
                 const doubled = fixed === homeDir ||
                     fixed.startsWith(homeDir + path.sep);
                 if (doubled && fixed !== mergedEnv.CLAUDE_CONFIG_DIR) {
@@ -480,9 +479,9 @@ function buildSpawnEnv(appEnv, mountMap) {
     // regardless of backend, but on HostBackend the /sessions/ directory
     // does not exist. Try translateGuestPath first (works if .auto-memory
     // is in mountMap via additionalMounts), then fall back to resolving
-    // the mount-name portion the way HostBackend.mountPath() would —
-    // via resolveSubpath() — so the path resolves to a writable host
-    // location (typically ~/.auto-memory).
+    // the mount-name portion under $HOME via resolveHomeSubpath(), so the
+    // path resolves to a writable host location (typically
+    // ~/.auto-memory).
     if (mergedEnv.CLAUDE_COWORK_MEMORY_PATH_OVERRIDE) {
         const memPath = mergedEnv.CLAUDE_COWORK_MEMORY_PATH_OVERRIDE;
         if (memPath.startsWith('/sessions/')) {
@@ -493,14 +492,13 @@ function buildSpawnEnv(appEnv, mountMap) {
             } else {
                 // .auto-memory is an internal Cowork path typically not
                 // present in additionalMounts. Extract the mount-name
-                // (and any trailing subpath) and resolve via
-                // resolveSubpath, mirroring HostBackend.mountPath().
+                // (and any trailing subpath) and resolve under $HOME.
                 const match = memPath.match(
                     /^\/sessions\/[^/]+\/mnt\/([^/]+)(\/.*)?$/
                 );
                 if (match) {
                     const hostPath = path.join(
-                        resolveSubpath(match[1]),
+                        resolveHomeSubpath(match[1]),
                         match[2] || ''
                     );
                     log(`buildSpawnEnv: resolved CLAUDE_COWORK_MEMORY_PATH_OVERRIDE via fallback: ${memPath} -> ${hostPath}`);
@@ -673,7 +671,11 @@ function resolvePluginRoot(pluginPath, mountBase) {
 function resolveWorkDir(cwd, sharedCwdPath, mountMap) {
     let workDir = cwd || os.homedir();
     if (sharedCwdPath) {
-        workDir = resolveSubpath(sharedCwdPath);
+        const check = validateSessionMount(sharedCwdPath);
+        if (!check.valid) {
+            log(`resolveWorkDir: sharedCwdPath rejected: ${check.reason}`);
+        }
+        workDir = check.valid ? check.hostPath : os.homedir();
     } else if (cwd && cwd.startsWith('/sessions/')) {
         const translated = translateGuestPath(cwd, mountMap || {});
         if (translated) {
@@ -709,8 +711,13 @@ function resolveWorkDir(cwd, sharedCwdPath, mountMap) {
  */
 function resolveSdkBinary(sdkSubpath, version, label) {
     if (!sdkSubpath || !version) return null;
+    const check = validateSessionMount(sdkSubpath);
+    if (!check.valid) {
+        log(`${label}: SDK path rejected: ${check.reason}`);
+        return null;
+    }
     const candidatePath = path.join(
-        resolveSubpath(sdkSubpath), version, 'claude'
+        resolveAppSubpath(sdkSubpath), version, 'claude'
     );
     try {
         fs.accessSync(candidatePath, fs.constants.X_OK);
@@ -773,8 +780,8 @@ function isExecutableFile(p) {
  * On Debian/Ubuntu virtiofsd ships at /usr/libexec/virtiofsd, on
  * Arch/CachyOS/Manjaro at /usr/lib/virtiofsd — neither directory is
  * on the default PATH, so `spawn('virtiofsd', ...)` ENOENTs even
- * when the package is installed. KvmBackend silently falls back to
- * virtio-9p in that case (lower performance).
+ * when the package is installed. The guest mounts host folders over
+ * virtiofs only, so KvmBackend refuses to start without it.
  *
  * Search order (matches scripts/doctor.sh::_find_virtiofsd):
  *   1. COWORK_VM_VIRTIOFSD_BIN — explicit user override
@@ -1507,6 +1514,7 @@ class LocalBackend extends BackendBase {
         this.guestConnected = false;
         this.sdkBinaryPath = null;
         this.processes = new Map();
+        this.approvedOauthToken = null;
     }
 
     async init(config) {
@@ -1540,6 +1548,13 @@ class LocalBackend extends BackendBase {
         const stdio = Array.isArray(stdioExtra) && stdioExtra.length > 0
             ? ['pipe', 'pipe', 'pipe', ...stdioExtra]
             : ['pipe', 'pipe', 'pipe'];
+        // Nodeのエラー文は値ごと出すので、鍵やトークンがログに残る前に断る
+        for (const [name, value] of Object.entries(env)) {
+            if (`${name}${value}`.includes('\0')) {
+                throw new Error('Environment variable '
+                    + `${JSON.stringify(name)} contains a NUL byte`);
+            }
+        }
         const proc = spawnProcess(spawnCmd, spawnArgs, {
             cwd: workDir,
             env,
@@ -1568,6 +1583,25 @@ class LocalBackend extends BackendBase {
         });
 
         return proc;
+    }
+
+    /**
+     * @brief spawnする子プロセスの環境へOAuthトークンを入れる
+     *
+     * 優先順はアプリのenv(空文字を含む)、spawnのoauthToken、
+     * addApprovedOauthTokenで受けた値、デーモン起動時の環境。
+     * トークンはspawnのenvオプションだけで渡し、argvやログに載せない。
+     *
+     * @param {object} env 子プロセスの環境 (直接書き換える)
+     * @param {object} params spawnの引数
+     * @returns {object} env
+     */
+    _applyOauthToken(env, params) {
+        if (params.env?.CLAUDE_CODE_OAUTH_TOKEN !== undefined) return env;
+        const token = isUsableToken(params.oauthToken)
+            ? params.oauthToken : this.approvedOauthToken;
+        if (token) env.CLAUDE_CODE_OAUTH_TOKEN = token;
+        return env;
     }
 
     /**
@@ -1610,7 +1644,8 @@ class LocalBackend extends BackendBase {
             name,
             actualCommand: resolved.command,
             cleanArgs: cleanSpawnArgs(args || [], mountMap),
-            mergedEnv: buildSpawnEnv(env, mountMap),
+            mergedEnv: this._applyOauthToken(
+                buildSpawnEnv(env, mountMap), params),
             workDir,
             mountMap,
         };
@@ -1630,6 +1665,8 @@ class LocalBackend extends BackendBase {
     _setDisconnected() {
         this.running = false;
         this.guestConnected = false;
+        // クライアントはspawnのたびに承認し直すので、停止後は持ち越さない
+        this.approvedOauthToken = null;
         this.emitEvent({ type: 'networkStatus', status: 'disconnected' });
     }
 
@@ -1700,6 +1737,9 @@ class LocalBackend extends BackendBase {
 
     async addApprovedOauthToken(params) {
         log(`${this.backendName}: addApprovedOauthToken`);
+        if (isUsableToken(params?.token)) {
+            this.approvedOauthToken = params.token;
+        }
         return {};
     }
 
@@ -1793,8 +1833,12 @@ class HostBackend extends LocalBackend {
     async mountPath(params) {
         const { subpath } = params;
         log(`HostBackend mountPath: ${subpath}`);
-        const guestPath = resolveSubpath(subpath);
-        return { guestPath };
+        const check = validateSessionMount(subpath);
+        if (!check.valid) {
+            // throwした内容はアプリに{ success: false, error }で返る
+            throw new Error(`mountPath rejected: ${check.reason}`);
+        }
+        return { guestPath: check.hostPath };
     }
 }
 
@@ -1857,7 +1901,8 @@ class BwrapBackend extends LocalBackend {
         // Guest paths (/sessions/...) exist inside our bwrap sandbox,
         // so pass args and env through as-is (no guest->host translation).
         const rawArgs = params.args || [];
-        const mergedEnv = buildBaseSpawnEnv(params.env);
+        const mergedEnv = this._applyOauthToken(
+            buildBaseSpawnEnv(params.env), params);
         // In the VM, /sessions/<name> is the session user's home and the
         // app tells the model to reach connected folders at
         // $HOME/mnt/<folder>. The host HOME inherited from the daemon is
@@ -2009,8 +2054,7 @@ class BwrapBackend extends LocalBackend {
 const VM_BASE_DIR = path.join(os.homedir(), '.local/share/claude-desktop/vm');
 const VM_SESSION_DIR = path.join(VM_BASE_DIR, 'sessions');
 const VSOCK_GUEST_PORT = 51234;  // 0xC822 — matches guest sdk-daemon
-const HOME_SHARE_MOUNT_TAG = 'claudeshared';
-const HOME_SHARE_GUEST_MOUNT = '/mnt/.virtiofs-root';
+const HOST_SHARE_MOUNT_TAG = 'claudeshared';
 const QMP_CAPABILITIES = JSON.stringify({ execute: 'qmp_capabilities' });
 
 /** Event types forwarded from the guest sdk-daemon to subscribers. */
@@ -2028,6 +2072,36 @@ function unverifiedGuestRpcError(method) {
     );
 }
 
+/**
+ * @brief ゲストのイベントをアプリが読む形にそろえる
+ *
+ * ゲストの終了通知は終了コードをcodeで送るが、アプリはexitCodeだけを
+ * 読むため、そのままでは終了コードが失われる。
+ *
+ * @param {object} event ゲストから届いたイベント
+ * @returns {object} アプリへ送るイベント
+ */
+function normalizeGuestEvent(event) {
+    if (event.type !== 'exit' || event.exitCode !== undefined) return event;
+    const { code, ...rest } = event;
+    return { ...rest, exitCode: code };
+}
+
+/**
+ * @brief アプリのsubpathを検証し、ゲストに渡す'/'起点の相対パスにする
+ *
+ * ゲストは共有をnosymfollowでマウントするので、ホスト側でsymlinkを
+ * 解決したパスを渡す (/home -> /var/homeの環境でも開けるようにする)。
+ *
+ * @param {string} subpath '/'からの相対パス
+ * @returns {{subpath?: string, reason?: string}} 失敗時はreasonだけを持つ
+ */
+function guestShareSubpath(subpath) {
+    const check = validateSessionMount(subpath);
+    if (!check.valid) return { reason: check.reason };
+    return { subpath: path.relative('/', check.hostPath) };
+}
+
 class KvmBackend extends BackendBase {
     constructor(emitEvent) {
         super(emitEvent);
@@ -2036,13 +2110,13 @@ class KvmBackend extends BackendBase {
         this.guestConnected = false;
         this.qemuProcess = null;
         this.virtiofsdProcess = null;
-        this.homeShareType = null; // 'virtiofs', '9p', or null
         this.socatProcess = null;
         this.sessionDir = null;
         this.monitorSock = null;
         this.bridgeSock = null;
         this.guestCid = null;
-        this.sdkBinaryPath = null;
+        this.guestReady = false;
+        this.guestStarted = false; // startVMが完了したか
         this._qmpAvailable = true;
         this._qmpClient = null;
         this.processes = new Map(); // id -> bridge connection state
@@ -2055,10 +2129,11 @@ class KvmBackend extends BackendBase {
         this.qmpRetryDelay = 500;
         this.guestWaitTimeout = 90000;
         this.guestPollInterval = 1000;
+        this.guestReadyInterval = 250;
         this._startupAbort = null;
     }
 
-    _beginStartup() {
+    _cancelToken() {
         const token = { cancelled: false, cancelHandlers: new Set() };
         token.onCancel = (handler) => {
             if (token.cancelled) {
@@ -2075,8 +2150,12 @@ class KvmBackend extends BackendBase {
             token.cancelHandlers.clear();
             for (const handler of handlers) handler();
         };
-        this._startupAbort = token;
         return token;
+    }
+
+    _beginStartup() {
+        this._startupAbort = this._cancelToken();
+        return this._startupAbort;
     }
 
     _endStartup(token) {
@@ -2170,15 +2249,14 @@ class KvmBackend extends BackendBase {
         try {
             return await this._startVMWithToken(params, startup);
         } catch (e) {
-            if (startup.cancelled) {
-                // Reclaim QEMU/helpers/session immediately; the queued
-                // stop still runs afterwards and becomes a no-op.
-                try {
-                    this.forceCleanup();
-                } catch (cleanupError) {
-                    logError('KvmBackend: startup cleanup error:',
-                        cleanupError.message);
-                }
+            // Reclaim QEMU/helpers/session immediately, whether the start
+            // was cancelled or failed; a queued stop still runs afterwards
+            // and becomes a no-op.
+            try {
+                this.forceCleanup();
+            } catch (cleanupError) {
+                logError('KvmBackend: startup cleanup error:',
+                    cleanupError.message);
             }
             throw e;
         } finally {
@@ -2238,6 +2316,24 @@ class KvmBackend extends BackendBase {
                 `rootfs not found in ${bundleDir} or ${VM_BASE_DIR}`);
         }
 
+        // ゲストはvirtiofsとsmol-binがないと再起動を繰り返すだけなので、
+        // 何かを起動する前に確かめて理由を返す
+        const virtiofsdBin = findVirtiofsd();
+        if (!virtiofsdBin) {
+            throw new Error('virtiofsd not found: the KVM backend needs it '
+                + 'to share folders with the VM. Install the virtiofsd '
+                + 'package or set COWORK_VM_VIRTIOFSD_BIN.');
+        }
+        const smolDirs = [bundleDir, VM_BASE_DIR];
+        const findSmolBin = () => smolDirs
+            .map(d => path.join(d, 'smol-bin.qcow2'))
+            .find(p => fs.existsSync(p));
+        const smolVhdx = path.join(bundleDir, 'smol-bin.vhdx');
+        if (!findSmolBin() && !fs.existsSync(smolVhdx)) {
+            throw new Error('smol-bin not found in '
+                + `${smolDirs.join(' or ')}: the VM cannot start without it`);
+        }
+
         this._throwIfStartupCancelled(startup);
 
         // Create session directory
@@ -2268,95 +2364,19 @@ class KvmBackend extends BackendBase {
         const vmlinuzPath = path.join(bundleDir, 'vmlinuz');
         const initrdPath = path.join(bundleDir, 'initrd');
 
-        // Start home directory share for guest VM.
-        // Try virtiofsd first (best performance), fall back to virtio-9p
-        // (built into QEMU, no daemon needed, works unprivileged).
-        //
-        // On stock Debian/Ubuntu/Arch the virtiofsd binary lives outside
-        // the default PATH, so resolve it via findVirtiofsd() before
-        // spawning — otherwise `spawn('virtiofsd', ...)` ENOENTs and we
-        // silently drop to 9p even though the package is installed.
         const virtiofsSock = path.join(this.sessionDir, 'virtiofs.sock');
-        const virtiofsdBin = findVirtiofsd();
-        if (!virtiofsdBin) {
-            log('KvmBackend: virtiofsd binary not found on PATH or at '
-                + 'known install locations (/usr/libexec, /usr/lib/qemu, '
-                + '/usr/lib); using virtio-9p fallback. Install the '
-                + 'virtiofsd package or set COWORK_VM_VIRTIOFSD_BIN to '
-                + 'use virtiofs.');
-        } else {
-            log(`KvmBackend: virtiofsd resolved: ${virtiofsdBin}`);
-            // Local flag so the socket-wait loop can bail the moment
-            // the async 'error' event fires (e.g. binary removed between
-            // probe and exec) instead of stalling for the full 5s.
-            let spawnFailed = false;
-            this._throwIfStartupCancelled(startup);
-            try {
-                this.virtiofsdProcess = spawnProcess(virtiofsdBin, [
-                    `--socket-path=${virtiofsSock}`,
-                    '-o', `source=${os.homedir()}`,
-                    '-o', 'cache=auto',
-                ], {
-                    stdio: ['ignore', 'pipe', 'pipe'],
-                });
-                this.virtiofsdProcess.on('error', (err) => {
-                    log('KvmBackend: virtiofsd error:', err.message);
-                    spawnFailed = true;
-                    this.virtiofsdProcess = null;
-                });
-                log(`KvmBackend: virtiofsd started, ` +
-                    `socket=${virtiofsSock}`);
-
-                // Wait for virtiofsd to create its socket before
-                // starting QEMU. Bail early on async spawn failure.
-                const vfsWaitStart = Date.now();
-                while (!startup.cancelled && !spawnFailed &&
-                       !fs.existsSync(virtiofsSock) &&
-                       Date.now() - vfsWaitStart < 5000) {
-                    await this._waitStartupDelay(startup, 100);
-                }
-                if (!spawnFailed && fs.existsSync(virtiofsSock)) {
-                    log('KvmBackend: virtiofsd socket ready ' +
-                        `(${Date.now() - vfsWaitStart}ms)`);
-                    this.homeShareType = 'virtiofs';
-                } else {
-                    const reason = spawnFailed
-                        ? 'spawn failed'
-                        : 'socket not ready after 5s';
-                    log(`KvmBackend: virtiofsd ${reason}, ` +
-                        'will try virtio-9p fallback');
-                    if (this.virtiofsdProcess) {
-                        this.virtiofsdProcess.kill();
-                        this.virtiofsdProcess = null;
-                    }
-                }
-            } catch (e) {
-                log(`KvmBackend: virtiofsd not available: ${e.message}`);
-                this.virtiofsdProcess = null;
-            }
-        }
-
+        this._throwIfStartupCancelled(startup);
+        await this._startVirtiofsd(virtiofsdBin, virtiofsSock, startup);
         this._throwIfStartupCancelled(startup);
 
-        // Fallback: use virtio-9p if virtiofsd failed. virtio-9p is
-        // built into QEMU — no external daemon, no privileges needed.
-        // Lower performance than virtiofs but works everywhere.
-        if (!this.virtiofsdProcess) {
-            log('KvmBackend: using virtio-9p for home directory share');
-            this.homeShareType = '9p';
-        }
-
         // Build QEMU arguments
-        // When virtiofs is used, QEMU requires shared memory backend for
-        // vhost-user-fs-pci. Use memory-backend-memfd with share=on.
-        const useSharedMem = this.homeShareType === 'virtiofs';
+        // vhost-user-fs-pci requires a shared memory backend. Use
+        // memory-backend-memfd with share=on.
         const qemuArgs = [
             '-enable-kvm',
-            ...(useSharedMem
-                ? ['-object', `memory-backend-memfd,id=mem,size=${memoryGB}G,share=on`,
-                   '-numa', 'node,memdev=mem',
-                   '-m', `${memoryGB}G`]
-                : ['-m', `${memoryGB}G`]),
+            '-object', `memory-backend-memfd,id=mem,size=${memoryGB}G,share=on`,
+            '-numa', 'node,memdev=mem',
+            '-m', `${memoryGB}G`,
             '-cpu', 'host',
             '-smp', String(cpuCount),
             '-nographic',
@@ -2396,7 +2416,6 @@ class KvmBackend extends BackendBase {
         // smol-bin disk (contains SDK binaries → /dev/vdc, detected
         // by guest via blkid). The app copies smol-bin.vhdx from
         // resources to bundleDir at startup. Convert to qcow2 if needed.
-        const smolVhdx = path.join(bundleDir, 'smol-bin.vhdx');
         const smolQcow2 = path.join(bundleDir, 'smol-bin.qcow2');
         this._throwIfStartupCancelled(startup);
         if (fs.existsSync(smolVhdx) && !fs.existsSync(smolQcow2)) {
@@ -2408,25 +2427,18 @@ class KvmBackend extends BackendBase {
                 ], { stdio: 'pipe', timeout: 60000 });
                 log('KvmBackend: smol-bin conversion complete');
             } catch (e) {
-                log(`KvmBackend: smol-bin conversion failed: ${e.message}`);
+                logError('KvmBackend: smol-bin conversion failed:', e.message);
             }
         }
-        // Check bundle dir first, then VM_BASE_DIR.
-        // Not fatal if missing — SDK can be accessed via virtiofs.
-        const smolBinPath =
-            [bundleDir, VM_BASE_DIR]
-                .map(d => path.join(d, 'smol-bin.qcow2'))
-                .find(p => fs.existsSync(p));
-        if (smolBinPath) {
-            qemuArgs.push(
-                '-drive',
-                `file=${smolBinPath},format=qcow2,if=virtio,readonly=on`
-            );
-            log(`KvmBackend: smol-bin attached from ${smolBinPath}`);
-        } else {
-            log('KvmBackend: smol-bin.qcow2 not found — ' +
-                'SDK will be accessed via virtiofs if available');
+        const smolBinPath = findSmolBin();
+        if (!smolBinPath) {
+            throw new Error(`smol-bin conversion failed: ${smolVhdx}`);
         }
+        qemuArgs.push(
+            '-drive',
+            `file=${smolBinPath},format=qcow2,if=virtio,readonly=on`
+        );
+        log(`KvmBackend: smol-bin attached from ${smolBinPath}`);
 
         // vsock
         qemuArgs.push(
@@ -2444,24 +2456,12 @@ class KvmBackend extends BackendBase {
             '-device', 'virtio-net-pci,netdev=net0'
         );
 
-        // Home directory share device
-        if (this.homeShareType === 'virtiofs') {
-            // virtiofs: high performance, requires virtiofsd daemon
-            qemuArgs.push(
-                '-chardev', `socket,id=virtiofs,path=${virtiofsSock}`,
-                '-device',
-                `vhost-user-fs-pci,chardev=virtiofs,tag=${HOME_SHARE_MOUNT_TAG}`,
-            );
-        } else if (this.homeShareType === '9p') {
-            // virtio-9p: built into QEMU, no daemon, works unprivileged.
-            // security_model=none: like passthrough but ignores chown
-            // failures — designed for unprivileged QEMU operation.
-            qemuArgs.push(
-                '-virtfs',
-                `local,path=${os.homedir()},mount_tag=${HOME_SHARE_MOUNT_TAG}` +
-                ',security_model=none,id=hostshare',
-            );
-        }
+        // Host folder share device
+        qemuArgs.push(
+            '-chardev', `socket,id=virtiofs,path=${virtiofsSock}`,
+            '-device',
+            `vhost-user-fs-pci,chardev=virtiofs,tag=${HOST_SHARE_MOUNT_TAG}`,
+        );
 
         this._throwIfStartupCancelled(startup);
 
@@ -2507,18 +2507,103 @@ class KvmBackend extends BackendBase {
             type: 'startupStep',
             step: 'wait_for_guest', status: 'running',
         });
-        await this._waitForGuest(startup);
-        if (startup.cancelled) {
-            throw new Error('VM startup cancelled');
+        const guestDeadline = Date.now() + this.guestWaitTimeout;
+        try {
+            await this._waitForGuest(startup);
+            await this._waitForGuestReady(startup, guestDeadline);
+            this._throwIfStartupCancelled(startup);
+        } catch (e) {
+            this.emitEvent({
+                type: 'startupStep',
+                step: 'wait_for_guest', status: 'failed',
+            });
+            throw e;
         }
-
+        this.guestStarted = true;
         this.emitEvent({
             type: 'startupStep',
-            step: 'wait_for_guest',
-            status: this.guestConnected ? 'completed' : 'failed',
+            step: 'wait_for_guest', status: 'completed',
         });
 
         return {};
+    }
+
+    /**
+     * @brief ホストのフォルダをゲストへ共有するvirtiofsdを起動する
+     *
+     * ゲストはアプリのsubpathを共有の起点に連結するので、起点は$HOMEでは
+     * なく'/'にする。引数は公式のcowork-linux-helperと同じにしている。
+     * アクセスできる範囲は、このデーモンのユーザ権限に限られる。
+     *
+     * @param {string} bin virtiofsdの絶対パス
+     * @param {string} socketPath 作成させるソケットのパス
+     * @param {object} startup 起動トークン
+     */
+    async _startVirtiofsd(bin, socketPath, startup) {
+        let failure = null;
+        const child = spawnProcess(bin, [
+            `--socket-path=${socketPath}`,
+            '--shared-dir=/', '--sandbox=none', '--cache=auto',
+        ], { stdio: ['ignore', 'ignore', 'pipe'] });
+        this.virtiofsdProcess = child;
+        child.on('error', (err) => { failure = err.message; });
+        child.on('exit', (code, signal) => {
+            failure = `exited: code=${code}, signal=${signal}`;
+            log(`KvmBackend: virtiofsd ${failure}`);
+        });
+        child.stderr.on('data', (data) => {
+            log(`KvmBackend virtiofsd stderr: ${data.toString().trim()}`);
+        });
+        log(`KvmBackend: virtiofsd started: ${bin}, socket=${socketPath}`);
+
+        const waitStart = Date.now();
+        while (!startup.cancelled && !failure
+                && !fs.existsSync(socketPath)) {
+            if (Date.now() - waitStart >= 5000) {
+                failure = 'socket not ready after 5s';
+                break;
+            }
+            await this._waitStartupDelay(startup, 100);
+        }
+        if (failure && !startup.cancelled) {
+            throw new Error(`virtiofsd failed: ${failure}`);
+        }
+    }
+
+    /**
+     * @brief ゲストがセッションを受け付けるまで待つ
+     *
+     * ゲストのデーモンは最初の接続の後、smol-binの更新を当てて再起動し、
+     * それから共有と/sessionsをマウントする。その前のspawnは失敗するので、
+     * /sessionsを調べるRPCが成功するまで繰り返す。
+     * 取り消されたときは何もせずに戻り、期限を過ぎたときは例外を投げる。
+     *
+     * @param {object} token 取り消し用のトークン (_cancelToken)
+     * @param {number} deadline 打ち切る時刻 (ミリ秒)
+     */
+    async _waitForGuestReady(token, deadline) {
+        while (!token.cancelled && Date.now() < deadline) {
+            let off = () => {};
+            const cancelled = new Promise((resolve, reject) => {
+                off = token.onCancel(() => reject(new Error('cancelled')));
+            });
+            try {
+                await Promise.race([cancelled, this._forwardToGuest({
+                    method: 'getSessionsDiskInfo',
+                    params: { lowWaterBytes: 0 },
+                }, deadline - Date.now())]);
+                this.guestReady = true;
+                return;
+            } catch (e) {
+                log(`KvmBackend: guest not ready yet: ${e.message}`);
+            } finally {
+                off();
+            }
+            await this._waitStartupDelay(token, this.guestReadyInterval);
+        }
+        if (!token.cancelled) {
+            throw new Error('VM guest did not become ready in time');
+        }
     }
 
     _connectQmp(startup) {
@@ -2675,17 +2760,29 @@ class KvmBackend extends BackendBase {
                         this._handleGuestData(data);
                     });
 
+                    // errorの後には必ずcloseが来るので、状態はcloseで戻す
                     conn.on('error', (err) => {
                         logError('KvmBackend: guest connection error:', err.message);
-                        this.guestConnected = false;
-                        this._guestConn = null;
                     });
 
+                    const connection = this._cancelToken();
                     conn.on('close', () => {
                         log('KvmBackend: guest connection closed');
                         this.guestConnected = false;
+                        this.guestReady = false;
                         this._guestConn = null;
+                        connection.cancel();
+                        this._failPendingRequests('Guest connection closed');
                     });
+
+                    // 起動後につなぎ直したゲストは、準備ができたかを調べ直す
+                    if (this.guestStarted) {
+                        this._waitForGuestReady(connection,
+                            Date.now() + this.guestWaitTimeout
+                        ).catch((e) => {
+                            logError(`KvmBackend: reconnect: ${e.message}`);
+                        });
+                    }
 
                     this.emitEvent({
                         type: 'networkStatus',
@@ -2718,10 +2815,10 @@ class KvmBackend extends BackendBase {
             log('KvmBackend: guest message:', JSON.stringify(msg).substring(0, 500));
 
             if (FORWARDED_EVENTS.has(msg.type)) {
-                this.emitEvent(msg);
+                this._emitGuestEvent(msg);
             } else if (msg.type === 'event' && FORWARDED_EVENTS.has(msg.event)) {
                 // Guest sends {type:"event", event:"networkStatus", params:{...}}
-                this.emitEvent({ type: msg.event, ...msg.params });
+                this._emitGuestEvent({ type: msg.event, ...msg.params });
             } else if (msg.type === 'response' || msg.success !== undefined) {
                 // Response to a request we sent — route to pending callback
                 // Guest sends {type:"response", id:"1", result:{success:true}}
@@ -2732,13 +2829,26 @@ class KvmBackend extends BackendBase {
                     const cb = this._pendingCallbacks.get(String(msg.id));
                     if (cb) {
                         this._pendingCallbacks.delete(String(msg.id));
-                        cb(msg.result || msg);
+                        cb(msg);
                     }
                 }
             } else {
                 log('KvmBackend: unhandled guest message:', JSON.stringify(msg));
             }
         }
+    }
+
+    _emitGuestEvent(event) {
+        if (event.type === 'exit') this.processes.delete(event.id);
+        this.emitEvent(normalizeGuestEvent(event));
+    }
+
+    // 接続が切れた後に応答は届かないので、時間切れを待たずに失敗させる
+    _failPendingRequests(message) {
+        const pending = this._pendingCallbacks;
+        if (!pending) return;
+        this._pendingCallbacks = new Map();
+        for (const cb of pending.values()) cb({ error: { message } });
     }
 
     async _waitForGuest(startup) {
@@ -2834,21 +2944,22 @@ class KvmBackend extends BackendBase {
         });
     }
 
+    /**
+     * @brief 保留中のSDKをゲストに導入する
+     *
+     * 保留はゲストが成功を返したときだけ消す。失敗は例外で伝える。
+     */
     async _ensureSdkInstalled() {
-        if (!this._pendingSdkInstall || !this.guestConnected) return;
-        try {
-            log('KvmBackend: installing SDK in guest');
-            await this._forwardToGuest({
-                method: 'installSdk', params: this._pendingSdkInstall
-            });
-        } catch (e) {
-            log(`KvmBackend: installSdk forward failed: ${e.message}`);
+        const pending = this._pendingSdkInstall;
+        if (!pending) return;
+        log('KvmBackend: installing SDK in guest');
+        await this._forwardToGuest({ method: 'installSdk', params: pending });
+        if (this._pendingSdkInstall === pending) {
+            this._pendingSdkInstall = null;
         }
-        // Clear regardless of success/failure to avoid infinite retries
-        this._pendingSdkInstall = null;
     }
 
-    _forwardToGuest(request) {
+    _forwardToGuest(request, timeoutMs = 30000) {
         return new Promise((resolve, reject) => {
             if (!this._guestConn || !this.guestConnected) {
                 reject(new Error('Guest not connected'));
@@ -2868,17 +2979,27 @@ class KvmBackend extends BackendBase {
             const timer = setTimeout(() => {
                 this._pendingCallbacks.delete(request.id);
                 reject(new Error('Guest communication timeout'));
-            }, 30000);
+            }, timeoutMs);
 
             this._pendingCallbacks.set(request.id, (response) => {
                 clearTimeout(timer);
-                resolve(response);
+                if (response.error) {
+                    reject(new Error(
+                        response.error.message || String(response.error)));
+                    return;
+                }
+                resolve(response.result || response);
             });
 
             try {
                 // Guest expects {type:"request", method:..., params:..., id:...}
                 const wireMsg = { type: 'request', ...request };
-                log('KvmBackend: forwarding to guest:', JSON.stringify(wireMsg).substring(0, 200));
+                // paramsはトークンを含むので、ログには伏せた写しを出す
+                const { env: guestEnv, ...loggable } = wireMsg.params || {};
+                log('KvmBackend: forwarding to guest:',
+                    JSON.stringify(redactSecrets(
+                        { ...wireMsg, params: loggable })).substring(0, 200)
+                    + (guestEnv ? ' [env: redacted]' : ''));
                 writeMessage(this._guestConn, wireMsg);
             } catch (err) {
                 clearTimeout(timer);
@@ -2956,7 +3077,6 @@ class KvmBackend extends BackendBase {
         cleanup(this._guestConn, 'destroy');
         cleanup(this._bridgeServer, 'close');
         this.virtiofsdProcess = null;
-        this.homeShareType = null;
         this.socatProcess = null;
         this._qmpClient = null;
         this._guestConn = null;
@@ -2977,6 +3097,8 @@ class KvmBackend extends BackendBase {
 
         this.running = false;
         this.guestConnected = false;
+        this.guestReady = false;
+        this.guestStarted = false;
         this.qemuProcess = null;
         this.emitEvent({ type: 'networkStatus', status: 'disconnected' });
     }
@@ -2986,7 +3108,7 @@ class KvmBackend extends BackendBase {
     }
 
     isGuestConnected() {
-        return { connected: this.guestConnected };
+        return { connected: this.guestConnected && this.guestReady };
     }
 
     async spawn(params) {
@@ -2996,28 +3118,50 @@ class KvmBackend extends BackendBase {
         // Ensure SDK is installed in the guest before spawning
         await this._ensureSdkInstalled();
 
+        const { mounts, rejected } =
+            this._guestMounts(params.additionalMounts);
+        const guestParams = mounts
+            ? { ...params, additionalMounts: mounts } : params;
+        // Events (stdout/stderr/exit) flow back through the single guest
+        // connection -> _handleGuestData, possibly before the reply, so
+        // the process is registered first.
+        this.processes.set(id, { remote: true });
         try {
             const result = await this._forwardToGuest({
-                method: 'spawn', params
+                method: 'spawn', params: guestParams
             });
-            // Track that this process exists in the guest.
-            // Events (stdout/stderr/exit) flow back through the
-            // single guest connection → _handleGuestData → emitEvent.
-            this.processes.set(id, { remote: true });
-
-            return result.result || {};
+            if (rejected.length === 0) return result;
+            return {
+                ...result,
+                failedMounts: [...(result.failedMounts || []), ...rejected],
+            };
         } catch (e) {
-            logError(`KvmBackend: spawn forward failed: ${e.message}`);
-            this.emitEvent({
-                type: 'stderr', id,
-                data: `Error: Failed to spawn in VM: ${e.message}\n`,
-            });
-            this.emitEvent({
-                type: 'exit', id, exitCode: 1,
-                signal: null,
-            });
-            return {};
+            // アプリはエラー文で容量不足などを見分けるので、そのまま返す
+            this.processes.delete(id);
+            logError(`KvmBackend: spawn failed: ${e.message}`);
+            throw e;
         }
+    }
+
+    /**
+     * @brief spawnのマウント指定を検証し、ゲストに渡す形にする
+     * @param {object} [additionalMounts] マウント名からpathとmodeへの対応
+     * @returns {{mounts: ?object, rejected: string[]}} 拒否した名前も返す
+     */
+    _guestMounts(additionalMounts) {
+        if (!additionalMounts) return { mounts: null, rejected: [] };
+        const mounts = {};
+        const rejected = [];
+        for (const [name, info] of Object.entries(additionalMounts)) {
+            const { subpath, reason } = guestShareSubpath(info && info.path);
+            if (reason) {
+                log(`KvmBackend: rejecting mount "${name}": ${reason}`);
+                rejected.push(name);
+                continue;
+            }
+            mounts[name] = { ...info, path: subpath };
+        }
+        return { mounts, rejected };
     }
 
     async kill(params) {
@@ -3053,36 +3197,29 @@ class KvmBackend extends BackendBase {
     }
 
     async mountPath(params) {
-        const { subpath, mountName } = params;
-        log(`KvmBackend mountPath: ${mountName} -> ${subpath}`);
-
-        if (this.homeShareType) {
-            // Home share active (virtiofs or 9p) — guest accesses
-            // host files via the shared mount
-            const guestPath =
-                path.join(HOME_SHARE_GUEST_MOUNT, subpath || '');
-            return { guestPath };
-        }
-
-        // No home share — return host path with a warning
-        const hostPath = resolveSubpath(subpath);
-        log('KvmBackend: no home share, returning host path');
-        return { guestPath: hostPath };
+        const { mountName } = params;
+        log(`KvmBackend mountPath: ${mountName} -> ${params.subpath}`);
+        const { subpath, reason } = guestShareSubpath(params.subpath);
+        if (reason) throw new Error(`mountPath rejected: ${reason}`);
+        const result = await this._forwardToGuest({
+            method: 'mountPath', params: { ...params, subpath }
+        });
+        return { guestPath: result.mountPoint };
     }
 
     async readFile(params) {
         const { filePath } = params;
         log(`KvmBackend readFile: ${filePath}`);
 
-        // Try forwarding to guest first
+        // ゲストが拒否したパスをホスト側で読み直さない
         if (this.guestConnected) {
             try {
-                const result = await this._forwardToGuest({
+                return await this._forwardToGuest({
                     method: 'readFile', params
                 });
-                if (result.result) return result.result;
             } catch (e) {
-                log(`KvmBackend: guest readFile failed, trying host: ${e.message}`);
+                log(`KvmBackend: guest readFile failed: ${e.message}`);
+                return { error: e.message };
             }
         }
 
@@ -3103,31 +3240,26 @@ class KvmBackend extends BackendBase {
     async installSdk(params) {
         const { sdkSubpath, version } = params;
         log(`KvmBackend installSdk: ${sdkSubpath}@${version}`);
-        const resolved = resolveSdkBinary(
-            sdkSubpath, version, 'KvmBackend'
-        );
-        if (resolved) {
-            this.sdkBinaryPath = resolved;
-            // Compute the guest-side path via home share mount
-            const homeDir = os.homedir();
-            const relPath = path.relative(homeDir, resolved);
-            if (relPath.startsWith('..')) {
-                log('KvmBackend: SDK path is outside home dir,' +
-                    ` cannot map to guest: ${resolved}`);
-            } else {
-                this.guestSdkPath = path.join(
-                    HOME_SHARE_GUEST_MOUNT, relPath
-                );
-                log(`KvmBackend: guest SDK path: ${this.guestSdkPath}`);
-            }
+        const share = guestShareSubpath(sdkSubpath);
+        if (share.reason) {
+            throw new Error(`installSdk rejected: ${share.reason}`);
         }
         // Forward to guest so it can prepare the SDK (or defer until spawn)
-        this._pendingSdkInstall = params;
-        if (this.guestConnected) {
-            await this._ensureSdkInstalled();
-        } else {
-            log('KvmBackend: guest not connected yet, will install SDK before spawn');
+        this._pendingSdkInstall = { ...params, sdkSubpath: share.subpath };
+        if (this.guestConnected && this.guestReady) {
+            try {
+                await this._ensureSdkInstalled();
+                return {};
+            } catch (e) {
+                logError(`KvmBackend: installSdk failed: ${e.message}`);
+                // 接続が残っていれば拒否なので、呼び出し元に伝えて終える
+                if (this.guestConnected) {
+                    this._pendingSdkInstall = null;
+                    throw e;
+                }
+            }
         }
+        log('KvmBackend: guest not ready, will install SDK before spawn');
         return {};
     }
 
@@ -3847,7 +3979,8 @@ module.exports = {
     mergeBwrapArgs,
     classifyBwrapProbeError,
     detectBackend,
-    resolveSubpath,
+    resolveAppSubpath,
+    resolveHomeSubpath,
     translateGuestPath,
     resolvePluginRoot,
     splitToolList,
@@ -3873,6 +4006,7 @@ module.exports = {
     _setBwrapBindFdCache,
     buildSessionMountArgs,
     buildSpawnEnv,
+    HostBackend,
     BwrapBackend,
     KvmBackend,
     VMManager,

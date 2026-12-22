@@ -166,6 +166,15 @@ marker_pattern() {
 		echo "expected ${#marker_names[@]} OK lines, got: $output"
 		return 1
 	}
+
+	# チャンク名のファイルを直接渡しても受け付ける
+	cp "$fixture" "$TEST_TMP/index.chunk-direct.js"
+	run "$VERIFY_SH" "$TEST_TMP/index.chunk-direct.js"
+	[[ "$status" -eq 0 ]] || {
+		echo 'verify rejected direct chunk file input'
+		echo "$output"
+		return 1
+	}
 }
 
 # 異常系 : マーカーごとに1つだけ欠けた固定データ
@@ -191,6 +200,12 @@ marker_pattern() {
 }
 
 # 入力の形
+
+@test "sourcing: the caller's EXIT trap is kept" {
+	run bash -c 'trap "echo caller-trap" EXIT; source "$1"' _ "$VERIFY_SH"
+	[[ $status -eq 0 ]]
+	[[ $output == 'caller-trap' ]]
+}
 
 @test "verify: accepts a directory containing the asar layout" {
 	local layout="$TEST_TMP/staging/app.asar.contents/.vite/build"
@@ -233,27 +248,6 @@ marker_pattern() {
 		return 1
 	}
 	[[ "$output" == *'Using asar executable:'* ]]
-}
-
-@test "verify: accepts code-split directory layout (markers in chunk)" {
-	local layout="$TEST_TMP/staging/app.asar.contents/.vite/build"
-	mkdir -p "$layout"
-	# index.jsはチャンクをrequire()するだけのスタブ
-	printf '%s\n' 'require("./index.chunk-testHash.js");' \
-		> "$layout/index.js"
-	# マーカーはスタブではなくチャンク側にある
-	: > "$layout/index.chunk-testHash.js"
-	local sample
-	for sample in "${marker_samples[@]}"; do
-		printf '%s\n' "$sample" >> "$layout/index.chunk-testHash.js"
-	done
-
-	run "$VERIFY_SH" "$TEST_TMP/staging"
-	[[ "$status" -eq 0 ]] || {
-		echo 'verify rejected code-split directory input'
-		echo "$output"
-		return 1
-	}
 }
 
 @test "verify: finds markers in safe sibling chunks" {
@@ -321,17 +315,6 @@ write_split_layout() {
 	[[ "$output" == *'OK   asar-adddir-filter (index.chunk-secondary.js)'* ]]
 }
 
-@test "verify: stub index.js input still reports a marker absent from every chunk" {
-	local layout="$TEST_TMP/staging/app.asar.contents/.vite/build"
-	write_split_layout "$layout" 'asar-adddir-filter'
-	: > "$layout/index.chunk-secondary.js"
-
-	run "$VERIFY_SH" "$layout/index.js"
-	[[ "$status" -eq 2 ]]
-	[[ "$output" == *'MISS asar-adddir-filter'* ]]
-	[[ "$output" == *'1/'*' markers missing: asar-adddir-filter'* ]]
-}
-
 @test "verify: direct main chunk input stays single-file (siblings not searched)" {
 	local layout="$TEST_TMP/staging/app.asar.contents/.vite/build"
 	write_split_layout "$layout" 'asar-adddir-filter'
@@ -356,6 +339,7 @@ write_split_layout() {
 	run "$VERIFY_SH" "$layout/index.js"
 	[[ "$status" -eq 2 ]]
 	[[ "$output" == *'MISS asar-adddir-filter'* ]]
+	[[ "$output" == *'1/'*' markers missing: asar-adddir-filter'* ]]
 }
 
 @test "verify: log summarizes a large chunk set by count instead of listing names" {

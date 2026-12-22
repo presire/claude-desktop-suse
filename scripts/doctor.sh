@@ -309,11 +309,32 @@ _find_virtiofsd() {
 }
 
 #
+# @brief デーモンがKVMバックエンドを使うかを判定する
+# @global COWORK_VM_BACKEND (参照のみ) 利用者が指定したバックエンド
+# @return 0 = KVMを使う、1 = 使わない
+# @note デーモンのdetectBackend()と同じ順で判定する
+#       指定がないか解釈できない場合は、bwrapが未導入で
+#       KVMの条件が揃うときに自動で選ばれる
+#       デバイスの場所は_DOCTOR_DEV_ROOT (テスト用、既定は/dev) で差し替えられる
+#
+_doctor_kvm_selected() {
+	local dev_root="${_DOCTOR_DEV_ROOT:-/dev}"
+
+	case "$(_ascii_lower "${COWORK_VM_BACKEND:-}")" in
+		kvm) return 0 ;;
+		bwrap | host) return 1 ;;
+	esac
+	command -v bwrap &>/dev/null && return 1
+	[[ -r $dev_root/kvm && -w $dev_root/kvm && -r $dev_root/vhost-vsock ]] &&
+		command -v qemu-system-x86_64 &>/dev/null
+}
+
+#
 # @brief virtiofsdの有無と見つかったパスを表示する
 # @param $1 KVMバックエンドが有効か (true/false)
 # @param $2 パッケージ案内に使うディストリビューションID
 # @note デーモンは絶対パスで起動するため、PATHの外でも見つかればよい
-#       KVMを選んでいない場合は性能に影響しないため情報として伝える
+#       KVMを選んでいない場合は使わないため情報として伝える
 #
 _doctor_check_virtiofsd() {
 	local kvm_active="$1" distro_id="${2:-}"
@@ -331,10 +352,10 @@ _doctor_check_virtiofsd() {
 		"$issue" 'virtiofsd: not found'
 	fi
 	if [[ $kvm_active == true ]]; then
-		_info 'KvmBackend falls back to virtio-9p (lower performance) without it'
+		_info 'The KVM backend cannot start without it'
 		_info "Fix: $(_cowork_pkg_hint "$distro_id" virtiofsd)"
 	else
-		_info 'Only used when COWORK_VM_BACKEND=kvm'
+		_info 'Only used by the KVM backend, which is not selected'
 	fi
 	return 0
 }
@@ -1405,11 +1426,74 @@ _doctor_check_cowork_daemon() {
 }
 
 #
+# @brief 文字列をシェルで安全に扱える単一引用符付きの語にする
+# @param $1 引用する文字列
+# @stdout 単一引用符で囲んだ文字列
+#
+_doctor_shquote() {
+	local value="$1"
+	value="${value//\'/\'\\\'\'}"
+	printf "'%s'" "$value"
+}
+
+#
+# @brief 名前の一覧を、それぞれ引用符で囲んで空白区切りにする
+# @param $@ 名前
+# @stdout 引用した名前の並び (11件目からは件数だけを示す)
+#
+_doctor_shquote_list() {
+	local name listed=''
+	for name in "${@:1:10}"; do
+		listed+="${listed:+ }$(_doctor_shquote "$name")"
+	done
+	(($# > 10)) && listed+=" (and $(($# - 10)) more)"
+	printf '%s' "$listed"
+}
+
+#
+# @brief 旧側の1項目が新側に同じ内容であるかを調べる
+# @param $1 旧側のパス
+# @param $2 新側の対応するパス
+# @return 0 = 同じ、1 = 新側にない、2 = 内容か種類が違う、3 = 比較できない
+# @note ディレクトリは種類だけを比べる (中身は呼び出し側が1項目ずつ渡す)
+#
+_doctor_compare_org_entry() {
+	local old="$1" new="$2" old_target new_target
+
+	[[ -e $new || -L $new ]] || return 1
+	if [[ -L $old ]]; then
+		[[ -L $new ]] || return 2
+		old_target=$(readlink -- "$old") || return 3
+		new_target=$(readlink -- "$new") || return 3
+		[[ $old_target == "$new_target" ]] || return 2
+		return 0
+	fi
+	if [[ -d $old ]]; then
+		[[ -d $new ]] || return 2
+		return 0
+	fi
+	[[ -f $old && -f $new ]] || return 2
+	[[ -r $old && -r $new ]] || return 3
+	command -v cmp &>/dev/null || return 3
+	cmp -s -- "$old" "$new"
+	case $? in
+		0) return 0 ;;
+		1) return 2 ;;
+		*) return 3 ;;
+	esac
+}
+
+#
 # @brief 旧パスだけに置かれた組織プラグインを検出して移行を案内する
 # @note 上流18.xのDesktopはLinuxでは/etc/claude-desktop/org-pluginsだけを読む
 #       旧ビルドが読んでいた/etc/claude/org-pluginsは参照されなくなった
 #       RPMは/etc/claude-desktopを所有せず、自動では移行しない
-#       旧パスだけが存在する場合に限りWARNを出し、診断の失敗数には数えない
+#       両方のディレクトリがある場合は旧側を配下まで新側と比べ
+#       新側にない項目、内容が違う項目、比較できない項目を
+#       旧側からの相対パスでWARNに列挙する
+#       すべてが同じ内容で新側にあるときだけ旧側は削除できると案内する
+#       旧側を読めない場合は空とは扱わず読めないことをWARNで伝える
+#       警告は診断の失敗数には数えない
 #       検査するルートは_DOCTOR_ETC_ROOT (テスト用、既定は/etc) で差し替えられる
 #
 _doctor_check_org_plugins_migration() {
@@ -1418,15 +1502,103 @@ _doctor_check_org_plugins_migration() {
 	local current_dir="$etc_root/claude-desktop/org-plugins"
 
 	[[ -d $legacy_dir ]] || return 0
-	if [[ -d $current_dir ]]; then
-		_info "Org plugins: using $current_dir" \
-			"(legacy $legacy_dir is ignored and can be removed)"
+
+	local entry quoted_legacy quoted_current quoted_parent
+	if [[ ! -r $legacy_dir || ! -x $legacy_dir ]]; then
+		_warn "Org plugins: cannot read legacy $legacy_dir"
+		quoted_legacy=$(_doctor_shquote "$legacy_dir")
+		_info "Fix: sudo chmod a+rx $quoted_legacy"
 		return 0
 	fi
-	_warn "Org plugins: found legacy $legacy_dir" \
-		'but upstream 18.x reads only /etc/claude-desktop/org-plugins'
-	_info "Fix: sudo mkdir -p $(dirname "$current_dir") &&" \
-		"sudo mv $legacy_dir $current_dir"
+
+	# 末尾の/は、旧側がディレクトリへのシンボリックリンクでも中を調べるため
+	local -a entries=()
+	local scanned=true
+	mapfile -d '' -t entries < <(
+		set -o pipefail
+		find "$legacy_dir/" -mindepth 1 -print0 2>/dev/null \
+			| LC_ALL=C sort -z
+	)
+	wait $! || scanned=false
+
+	# 並べ替えで親が先に来るので、親を挙げた項目の配下は繰り返さない
+	local -a missing=() differing=() unknown=()
+	local -A seen=()
+	local rel state present=0
+	for entry in "${entries[@]}"; do
+		rel="${entry#"$legacy_dir/"}"
+		if [[ $rel != */* ]]; then
+			present=$((present + 1))
+		elif [[ -n ${seen[${rel%/*}]:-} ]]; then
+			seen[$rel]=1
+			continue
+		fi
+		_doctor_compare_org_entry "$entry" "$current_dir/$rel"
+		state=$?
+		[[ $state -eq 0 ]] && continue
+		seen[$rel]=1
+		case $state in
+			1) missing+=("$rel") ;;
+			2) differing+=("$rel") ;;
+			*) unknown+=("$rel") ;;
+		esac
+	done
+
+	if [[ ! -d $current_dir ]]; then
+		_warn "Org plugins: found legacy $legacy_dir" \
+			'but upstream 18.x reads only /etc/claude-desktop/org-plugins'
+		((${#missing[@]} > 0)) &&
+			_info "Not in $current_dir: $(_doctor_shquote_list "${missing[@]}")"
+		printf -v quoted_legacy '%q' "$legacy_dir"
+		printf -v quoted_parent '%q' "$(dirname "$current_dir")"
+		printf -v quoted_current '%q' "$current_dir"
+		_info "Fix: sudo mkdir -p $quoted_parent &&" \
+			"sudo mv $quoted_legacy $quoted_current"
+		return 0
+	fi
+
+	if [[ ! -r $current_dir || ! -x $current_dir ]]; then
+		_warn "Org plugins: cannot read $current_dir to compare" \
+			"with legacy $legacy_dir"
+		local quoted_current_dir
+		quoted_current_dir=$(_doctor_shquote "$current_dir")
+		_info "Fix: sudo chmod a+rx $quoted_current_dir"
+		return 0
+	fi
+
+	if [[ $scanned == true ]] &&
+		((${#missing[@]} + ${#differing[@]} + ${#unknown[@]} == 0)); then
+		if ((present == 0)); then
+			_info "Org plugins: using $current_dir" \
+				"(legacy $legacy_dir is empty and can be removed)"
+		else
+			_info "Org plugins: using $current_dir" \
+				"(all $present legacy entries are present;" \
+				"$legacy_dir can be removed)"
+		fi
+		return 0
+	fi
+
+	_warn "Org plugins: legacy $legacy_dir is not fully in $current_dir;" \
+		'do not remove it yet'
+	_info 'Since Claude Desktop 18.35363.2 the app reads' \
+		"$current_dir instead."
+	printf -v quoted_legacy '%q' "$legacy_dir"
+	printf -v quoted_current '%q' "$current_dir"
+	if ((${#missing[@]} > 0)); then
+		_info "Not in $current_dir: $(_doctor_shquote_list "${missing[@]}")"
+		_info "Fix: sudo cp -an -- $quoted_legacy/. $quoted_current/"
+		_info '     (entries already present in the new directory are kept)'
+	fi
+	if ((${#differing[@]} > 0)); then
+		_info "Different in $current_dir:" \
+			"$(_doctor_shquote_list "${differing[@]}")"
+		_info "Compare: sudo diff -r -- $quoted_legacy $quoted_current"
+	fi
+	if [[ $scanned != true ]] || ((${#unknown[@]} > 0)); then
+		_info 'Some legacy files could not be read or compared.' \
+			"Compare: sudo diff -r -- $quoted_legacy $quoted_current"
+	fi
 }
 
 #
@@ -1467,7 +1639,8 @@ run_doctor() {
 	# -- メニューバーの表示モード --
 	local menu_bar_mode="${CLAUDE_MENU_BAR:-}"
 	if [[ -n $menu_bar_mode ]]; then
-		local resolved_mode="${menu_bar_mode,,}"
+		local resolved_mode
+		resolved_mode=$(_ascii_lower "$menu_bar_mode")
 		# 1/true/yes/onなどの別名を実際の値に読み替える
 		case "$resolved_mode" in
 			# 表示する
@@ -1496,7 +1669,8 @@ run_doctor() {
 	# -- タイトルバーの表示方法 --
 	local titlebar_style="${CLAUDE_TITLEBAR_STYLE:-}"
 	if [[ -n $titlebar_style ]]; then
-		local resolved_style="${titlebar_style,,}"
+		local resolved_style
+		resolved_style=$(_ascii_lower "$titlebar_style")
 		case "$resolved_style" in
 			# 枠とアプリ内のトップバーを組み合わせる
 			hybrid|native)
@@ -1723,7 +1897,7 @@ print(len(servers))
 	# 自動判定はbwrapを優先するため
 	# KVMやhostを明示しない限りbwrapが有効になる
 	local _bwrap_active=true
-	case "${COWORK_VM_BACKEND,,}" in
+	case "$(_ascii_lower "${COWORK_VM_BACKEND:-}")" in
 		# KVMとhostが明示されたのでbwrapは使われない
 		kvm|host) _bwrap_active=false ;;
 		# 未設定かbwrapならbwrapが使われる
@@ -1776,14 +1950,14 @@ print(len(servers))
 			"Fix: $(_cowork_pkg_hint "$_distro_id" bubblewrap)"
 	fi
 
-	# KVMの不足は明示的に選ばれたときだけ警告する
-	# 既定はbwrapなので、それ以外では情報として伝える
+	# KVMの不足は、KVMが実際に使われるときだけ警告する
+	# それ以外では情報として伝える
 	local _kvm_active=false
-	[[ ${COWORK_VM_BACKEND-} == [Kk][Vv][Mm] ]] && _kvm_active=true
+	_doctor_kvm_selected && _kvm_active=true
 	local _kvm_issue=_info
 	$_kvm_active && _kvm_issue=_warn
 
-	# KVMバックエンド (COWORK_VM_BACKEND=kvmで明示的に選ぶ)
+	# KVMバックエンド (COWORK_VM_BACKEND=kvm、またはbwrapがない環境の自動判定)
 	if [[ -e /dev/kvm ]]; then
 		if [[ -r /dev/kvm && -w /dev/kvm ]]; then
 			_pass 'KVM: accessible'
@@ -1855,7 +2029,7 @@ print(len(servers))
 	# 実際に使われるバックエンドを求める (デーモンのdetectBackend()と同じ判定)
 	local cowork_backend='none (host-direct, no isolation)'
 	if [[ -n ${COWORK_VM_BACKEND-} ]]; then
-		case ${COWORK_VM_BACKEND,,} in
+		case "$(_ascii_lower "${COWORK_VM_BACKEND:-}")" in
 			# 明示されたバックエンドを優先する
 			kvm)  cowork_backend='KVM (full VM isolation, via override)' ;;
 			bwrap) cowork_backend='bubblewrap (namespace sandbox, via override)' ;;
@@ -1875,10 +2049,7 @@ print(len(servers))
 		else
 			cowork_backend='host-direct (bwrap probe failed — see above)'
 		fi
-	elif [[ -e /dev/kvm ]] \
-		&& [[ -r /dev/kvm && -w /dev/kvm ]] \
-		&& command -v qemu-system-x86_64 &>/dev/null \
-		&& [[ -e /dev/vhost-vsock ]]; then
+	elif [[ $_kvm_active == true ]]; then
 		cowork_backend='KVM (full VM isolation)'
 	fi
 	_info "Cowork isolation: $cowork_backend"

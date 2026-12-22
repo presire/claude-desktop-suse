@@ -123,7 +123,6 @@ cleanup_tmp() {
 		rm -rf "$tmp_extract_dir"
 	fi
 }
-trap cleanup_tmp EXIT
 
 # ---------------------------------------------------------------------
 # asarの解決
@@ -424,5 +423,8 @@ _is_sourced() {
 }
 
 if ! _is_sourced; then
+	# source元のEXITトラップを上書きしないよう、直接実行の時だけ登録する
+	# 上書きすると、Batsが失敗したテストの名前と理由を出せなくなる
+	trap cleanup_tmp EXIT
 	main "$@"
 fi

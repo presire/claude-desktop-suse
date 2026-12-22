@@ -49,27 +49,25 @@ teardown() {
 	fi
 }
 
-@test "copy_locale_files: copies region-less locales as well" {
+@test "copy_locale_files: copies every regioned and region-less locale from the nupkg" {
 	run copy_locale_files
 	[[ $status -eq 0 ]]
 
 	local name
 	for name in en-US ja-JP zh-Hans am da ru fil; do
 		[[ -f $electron_resources_dest/$name.json ]] || {
-			echo "missing $name.json"
+			echo "case: missing $name.json"
 			return 1
 		}
 	done
-}
-
-@test "copy_locale_files: staged count matches the nupkg source count" {
-	run copy_locale_files
-	[[ $status -eq 0 ]]
 
 	local -a src dst
 	src=("$claude_extract_dir/lib/net45/resources/"*.json)
 	dst=("$electron_resources_dest/"*.json)
-	[[ ${#src[@]} -eq ${#dst[@]} ]]
+	if [[ ${#src[@]} -ne ${#dst[@]} ]]; then
+		echo "case: staged count (src=${#src[@]}, dst=${#dst[@]})"
+		return 1
+	fi
 }
 
 @test "app-asar.sh: i18n copy does not use the region-only *-*.json glob" {

@@ -23,7 +23,7 @@
 # threading) was retired in favor of the daemon's mountMap fallback.
 vm-supported-linux-gate	process\.platform!=="linux"&&(?:\([\w$]+==null\?void 0:[\w$]+\.status\)|[\w$]+\.status)!=="supported"	process.platform!=="linux"&&r.status!=="supported"
 vm-supported-linux-evaluator	if\(process\.platform==="linux"\)return\{status:"supported"\};(?:const|let) [\w$]+=(?:"win32"|process\.platform)	if(process.platform==="linux")return{status:"supported"};let e=process.platform
-vm-download-blocked-linux	(?:process\.platform==="linux"\|\|\([\w$]+==null\?void 0:[\w$]+\.status\)!=="supported"\)\?!1:|process\.platform!=="linux"&&[\w$]+\(\)\.status==="supported"&&\()	process.platform!=="linux"&&Lz().status==="supported"&&(
+vm-download-blocked-linux	(?:process\.platform==="linux"\|\|\([\w$]+==null\?void 0:[\w$]+\.status\)!=="supported"\)\?!1:(?:(?!\bfunction\b).){0,600}?|process\.platform!=="linux"&&[\w$]+\(\)\.status==="supported"&&\((?:(?!\bfunction\b).){0,600}?|process\.platform==="linux"\|\|[\w$]+\(\)\.status!=="supported"\)return!1;[^{}]{0,240}?)\[downloadVM\] Download already in progress	process.platform==="linux"||kU().status!=="supported")return!1;if(p)return R.info("[downloadVM] Download already in progress"),p;
 warm-download-blocked-linux	if\(process\.platform==="linux"\|\|(?:![\w$]+\|\|)?[\w$]+\.status!=="supported"\)\{	if(process.platform==="linux"||t.status!=="supported"){
 vmclient-linux-gate	\([\w$]+\(\)\|\|process\.platform==="linux"\)\?	(Rl()||process.platform==="linux")?
 unix-socket-path	process\.platform==="linux"\?\(process\.env\.XDG_RUNTIME_DIR\|\|"/tmp"\)\+"/cowork-vm-service\.sock"	process.platform==="linux"?(process.env.XDG_RUNTIME_DIR||"/tmp")+"/cowork-vm-service.sock"

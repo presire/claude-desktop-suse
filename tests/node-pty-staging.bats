@@ -6,7 +6,7 @@
 # 対象は、node-pty native binaries not found - terminal features may not work
 # という警告を出していた一連の処理である
 #
-# 確認する内容は次の4点
+# 確認する内容は次の5点
 # ・install_node_pty()は、prebuildを含むリリースを--ignore-scripts付きで導入すること
 #   npm 11以降はライフサイクルスクリプトを止めるため、
 #   以前の単純な導入ではpty.nodeが1つも作られなかった
@@ -15,6 +15,8 @@
 # ・Linux向けのバイナリが1つも無い場合は、黙って続けずに失敗すること
 # ・finalize_app_asar()は、実際に同梱したバイナリを報告し、
 #   1つも無いときだけ警告すること
+# ・Linux向けのnode-ptyを配置した場合は、上流がunpacked側に置いた
+#   Windows専用のnode-ptyを取り除き、詰め直し検査を通ること
 #
 # ネットワークは使わない
 # npmの呼び出しはPATH上のスタブに置き換え、
@@ -103,7 +105,7 @@ printf '%s\n' "$@" > "$NPM_ARGS_FILE"
 pkg='node_modules/node-pty'
 mkdir -p "$pkg/lib" "$pkg/prebuilds/linux-x64" "$pkg/prebuilds/linux-arm64"
 printf 'exports.pty = true\n' > "$pkg/lib/index.js"
-printf '{"name":"node-pty","version":"1.2.0-beta.14"}\n' > "$pkg/package.json"
+printf '{"name":"node-pty","version":"1.2.0-beta.18"}\n' > "$pkg/package.json"
 if [[ "${STUB_WITH_NATIVE:-1}" == '1' ]]; then
 	: > "$pkg/prebuilds/linux-x64/pty.node"
 	: > "$pkg/prebuilds/linux-arm64/pty.node"
@@ -144,7 +146,7 @@ make_prebuilt_pty() {
 	local root="$1" rel="$2"
 	mkdir -p "$root/lib" "$root/$(dirname "$rel")"
 	printf 'exports.pty = true\n' > "$root/lib/index.js"
-	printf '{"name":"node-pty","version":"1.2.0-beta.14"}\n' > "$root/package.json"
+	printf '{"name":"node-pty","version":"1.2.0-beta.18"}\n' > "$root/package.json"
 	printf 'stub-native\n' > "$root/$rel"
 }
 
@@ -210,8 +212,8 @@ make_upstream_unpacked() {
 
 	grep -qx -- '--ignore-scripts' "$NPM_ARGS_FILE"
 	grep -qx -- '--no-audit' "$NPM_ARGS_FILE"
-	grep -qx -- 'node-pty@1.2.0-beta.14' "$NPM_ARGS_FILE"
-	[[ "$output" == *'node-pty@1.2.0-beta.14 installed successfully'* ]]
+	grep -qx -- 'node-pty@1.2.0-beta.18' "$NPM_ARGS_FILE"
+	[[ "$output" == *'node-pty@1.2.0-beta.18 installed successfully'* ]]
 }
 
 @test "install_node_pty stages only the host-arch prebuild out of several" {
@@ -414,7 +416,7 @@ ASAR_STUB
 	write_asar_stub
 	mkdir -p "$app_staging_dir/app.asar.contents/node_modules/node-pty/lib"
 	printf 'exports.pty = true\n' > "$app_staging_dir/app.asar.contents/node_modules/node-pty/lib/index.js"
-	printf '{"name":"node-pty","version":"1.2.0-beta.14"}\n' \
+	printf '{"name":"node-pty","version":"1.2.0-beta.18"}\n' \
 		> "$app_staging_dir/app.asar.contents/node_modules/node-pty/package.json"
 
 	cd "$app_staging_dir" || return 1
@@ -520,4 +522,58 @@ ASAR_STUB
 	run finalize_app_asar
 	[[ $status -ne 0 ]]
 	[[ $output == *'compile-cache is packed in app.asar'* ]]
+}
+
+#
+# @brief 19.39161.7系のnupkgがunpacked側に置くWindows専用のnode-ptyを用意する
+# @global app_staging_dir 配置先 (参照のみ)
+#
+make_upstream_windows_pty() {
+	local base='node_modules/node-pty/prebuilds/win32-x64'
+	make_upstream_unpacked "$base/conpty/OpenConsole.exe"
+	make_upstream_unpacked "$base/conpty/conpty.dll"
+	make_upstream_unpacked "$base/conpty.node"
+}
+
+@test "install_node_pty drops the upstream unpacked Windows node-pty so finalize passes" {
+	local arch
+	arch="$(host_arch)"
+	[[ -n $arch ]] || skip "unsupported host architecture $(uname -m)"
+	write_npm_stub 1
+	write_asar_stub
+	make_upstream_windows_pty
+	local unpacked="$app_staging_dir/app.asar.unpacked/node_modules/node-pty"
+
+	# Linux向けを配置しない場合は、上流の木に手を付けない
+	node_pty_dir="$TEST_TMP/no-such-pty"
+	install_node_pty
+	[[ -f $unpacked/prebuilds/win32-x64/conpty/OpenConsole.exe ]]
+
+	node_pty_dir=''
+	install_node_pty
+	[[ ! -e $unpacked ]]
+
+	run finalize_app_asar
+	[[ $status -eq 0 ]] || { printf '%s\n' "$output"; false; }
+	[[ $output == *'Repack invariance check passed'* ]]
+	[[ $output == *'Upstream unpacked files kept unpacked: 0'* ]]
+	[[ -f $unpacked/prebuilds/linux-$arch/pty.node ]]
+	[[ ! -e $unpacked/prebuilds/win32-x64 ]]
+}
+
+@test "finalize_app_asar still fails for another missing upstream file after node-pty staging" {
+	local arch
+	arch="$(host_arch)"
+	[[ -n $arch ]] || skip "unsupported host architecture $(uname -m)"
+	write_npm_stub 1
+	write_asar_stub
+	make_upstream_windows_pty
+	mkdir -p "$app_staging_dir/app.asar.unpacked/resources"
+	printf 'x' > "$app_staging_dir/app.asar.unpacked/resources/orphan.bin"
+
+	install_node_pty
+
+	run finalize_app_asar
+	[[ $status -ne 0 ]]
+	[[ $output == *'missing from app.asar.contents: resources/orphan.bin'* ]]
 }

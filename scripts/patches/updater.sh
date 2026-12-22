@@ -16,6 +16,8 @@
 #      取得を一切行わない。204は呼び出し側で{kind:"none"}として扱われる
 #      builderの引数は旧形(base,"msix",param)と新形(param,"msix")の
 #      どちらも受け付ける
+#      net.fetchの呼び出しは、第2引数が無い形(18.xまで)と、
+#      第2引数が{cache:"no-store"}の形(19.x)を受け付ける
 #
 # 読み込み元 : build.sh
 # 参照するグローバル変数 : main_js、project_root
@@ -186,13 +188,18 @@ const enterpriseMsg = '[updater] Skipping update check: auto-updates disabled by
 //      * 7.x : (<base>,"msix",e)  (旧形、3引数)
 //      * 18.x: (e,"msix")         (新形、2引数)
 //    引用符の揃っていない"msix'やmsix-v2のような別の文字列は一致させない。
+//    net.fetchの引数は次の2通りだけを受け付ける。
+//      * 18.xまで: (<builder>(...))
+//      * 19.x    : (<builder>(...),{cache:"no-store"})
+//    別のキーや値、キーの追加、変数、第3引数があれば一致させない。
 const msixLiteral = '(?:"msix"|\'msix\'|`msix`)';
+const noStoreInit = '(?:\\s*,\\s*\\{\\s*cache\\s*:\\s*(?:"no-store"|\'no-store\'|`no-store`)\\s*\\})?';
 const gkiHead = '(async\\s+function\\s+)(?<name>[\\w$]+)\\s*\\(\\s*(?<param>[\\w$]+)\\s*\\)\\s*\\{\\s*';
 const gkiTail =
     'return\\s+[\\w$]+\\s*\\.\\s*net\\s*\\.\\s*fetch\\s*\\(\\s*[\\w$]+\\s*\\(\\s*' +
     '(?:\\k<param>\\s*,\\s*' + msixLiteral +
     '|[\\w$]+\\s*,\\s*' + msixLiteral + '\\s*,\\s*\\k<param>)' +
-    '\\s*\\)\\s*\\)\\s*\\}';
+    '\\s*\\)' + noStoreInit + '\\s*\\)\\s*\\}';
 const gkiRe = new RegExp(gkiHead + gkiTail, 'g');
 const gkiAppliedRe = new RegExp(gkiHead +
     'if\\s*\\(\\s*process\\.platform\\s*===\\s*' + q + 'linux' + q +
@@ -241,6 +248,16 @@ const astOwner = (fn) => {
         bodyEnd: fn.body.end - 1,
         async: fn.async === true,
     };
+};
+
+const isNoStoreInit = (node) => {
+    if (!node || node.type !== 'ObjectExpression' ||
+        node.properties.length !== 1) return false;
+    const prop = node.properties[0];
+    return prop.type === 'Property' && prop.kind === 'init' &&
+        !prop.computed && prop.key.type === 'Identifier' &&
+        prop.key.name === 'cache' && prop.value.type === 'Literal' &&
+        prop.value.value === 'no-store';
 };
 
 const locateWithAcorn = (tree) => {
@@ -311,7 +328,8 @@ const locateWithAcorn = (tree) => {
             !net.property || net.property.type !== 'Identifier' ||
             net.property.name !== 'net') return;
         const args = call.arguments;
-        if (!args || args.length !== 1) return;
+        if (!args || args.length < 1 || args.length > 2) return;
+        if (args.length === 2 && !isNoStoreInit(args[1])) return;
         const builder = args[0];
         if (!builder || builder.type !== 'CallExpression') return;
         if (builder.callee.type !== 'Identifier') return;

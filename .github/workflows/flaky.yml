@@ -1,0 +1,78 @@
+name: Flaky check
+run-name: |
+  Flaky: ${{
+    github.event_name == 'pull_request' && format('PR #{0} by @{1} - {2}', github.event.pull_request.number, github.actor, github.event.pull_request.title) ||
+    format('{0} triggered by @{1}', github.event_name, github.actor)
+  }}
+
+# Runs the BATS suite under varied conditions and reports every test whose
+# outcome changes between them (tools/flaky-check.sh): file order, parallel
+# jobs, time zone, locale, umask, spaces in paths, a stripped environment
+# and a desktop session environment. A flip means a test depends on
+# something it does not set up itself. Informational: nothing here can red
+# a PR, and the job is not meant to be required. It runs weekly, on demand,
+# and on PRs that change the checker itself.
+
+on:
+  schedule:
+    - cron: "23 3 * * 1"
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - "tools/flaky-check.sh"
+      - "tests/flaky-check.bats"
+      - ".github/workflows/flaky.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flaky-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  runner:
+    name: Conditions on the runner (informational)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 95
+    steps:
+      - name: Checkout repository
+        timeout-minutes: 5
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Install BATS, Node.js, GNU parallel, a Turkish locale and acorn
+        timeout-minutes: 10
+        run: |
+          sudo apt-get update || exit 1
+          sudo apt-get install -y bats nodejs npm parallel locales || exit 1
+          sudo locale-gen tr_TR.UTF-8 || exit 1
+          npm install --no-save --package-lock=false --ignore-scripts acorn@8.19.0 || exit 1
+
+      - name: Run every condition
+        id: flaky
+        continue-on-error: true
+        timeout-minutes: 75
+        run: |
+          status=0
+          tools/flaky-check.sh --prefix runner --out flaky-runner \
+            --conditions baseline,reverse,shuffle,jobs,tz-east,tz-west,locale-c,locale-tr,umask-077,space-paths,clean-env,session-env \
+            > flaky-runner-report.txt || status=$?
+          cat flaky-runner-report.txt >> "$GITHUB_STEP_SUMMARY" || true
+          exit "$status"
+
+      - name: Upload results
+        if: always()
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: flaky-runner
+          path: |
+            flaky-runner/*.tsv
+            flaky-runner/skipped
+            flaky-runner/warnings
+            flaky-runner/report.md
+            flaky-runner/logs/
+          if-no-files-found: warn
+          retention-days: 14

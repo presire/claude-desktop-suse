@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# shellcheck disable=SC2016,SC2030  # JavaScriptのfixture文字列、テストごとのサブシェル内のローカル変数
+# shellcheck disable=SC2016,SC2030,SC2031  # JavaScriptのfixture文字列、テストごとのサブシェル内のローカル変数
 #
 # @file resolve-main-js.bats
 # @brief コード分割されたメインプロセスのチャンク解決を検証する
@@ -69,32 +69,32 @@ write_chunk() {
 }
 
 # =============================================================================
-# _resolve_main_js : 分割前の単一バンドル
+# _resolve_main_js : 分割前の単一バンドル、チャンクのrequire()が無い入力
 # =============================================================================
 
-@test "legacy: monolithic index.js (no chunk requires) resolves to itself" {
-	local stub
-	stub=$(write_stub 'var e=require("electron");console.log("main process");')
-	local resolved
-	resolved=$(_resolve_main_js "$stub")
-	[[ "$status" -eq 0 || $? -eq 0 ]]
-	[[ "$resolved" == "$BUILD_DIR/index.js" ]]
-}
-
-@test "legacy: index.js with bare module requires (no chunk) resolves to itself" {
-	local stub
-	stub=$(write_stub 'var e=require("electron");var p=require("path");')
-	run _resolve_main_js "$stub"
-	[[ "$status" -eq 0 ]]
-	[[ "$output" == "$BUILD_DIR/index.js" ]]
-}
-
-@test "legacy: index.js referencing unrelated chunk names resolves to itself" {
-	local stub
-	stub=$(write_stub 'require("./renderer.chunk-abc123.js");require("electron");')
-	local resolved
-	resolved=$(_resolve_main_js "$stub") || return 1
-	[[ "$resolved" == "$BUILD_DIR/index.js" ]]
+@test "legacy: index.js without a chunk require() resolves to itself" {
+	local -a stubs=(
+		# 分割前の単一バンドル
+		'var e=require("electron");console.log("main process");'
+		# 素のモジュール名のrequire
+		'var e=require("electron");var p=require("path");'
+		# index.chunk-以外のチャンク
+		'require("./renderer.chunk-abc123.js");require("electron");'
+		# requireではない文字列と変数代入
+		'var msg="loading index.chunk-plain.js";require("electron");'
+		'var chunkName="index.chunk-varassign.js";require("electron");'
+		# 開きと閉じの引用符が異なるrequire
+		'require("./index.chunk-mismatch.js'\'' );'
+	)
+	local content stub
+	for content in "${stubs[@]}"; do
+		stub=$(write_stub "$content")
+		run _resolve_main_js "$stub"
+		[[ "$status" -eq 0 && "$output" == "$BUILD_DIR/index.js" ]] || {
+			echo "case: $content"
+			return 1
+		}
+	done
 }
 
 # =============================================================================
@@ -124,62 +124,39 @@ write_chunk() {
 	[[ "$resolved" == "$chunk" ]]
 }
 
-@test "split: double-quote require form resolves" {
-	local stub
-	stub=$(write_stub 'module.exports=require("./index.chunk-double1.js");')
-	local chunk
-	chunk=$(write_chunk "index.chunk-double1.js" 'var x=1;')
-	local resolved
-	resolved=$(_resolve_main_js "$stub") || return 1
-	[[ "$resolved" == "$chunk" ]]
+@test "split: a chunk hash containing i resolves under tr_TR" {
+	locale -a 2>/dev/null | grep -qixE 'tr_TR\.utf-?8' \
+		|| skip 'tr_TR.UTF-8 locale not installed'
+	local stub chunk
+	stub=$(write_stub 'require("./index.chunk-izhobqi1.js");')
+	chunk=$(write_chunk "index.chunk-izhobqi1.js" 'menuBarEnabled:!0;')
+	LC_ALL=tr_TR.UTF-8 run _resolve_main_js "$stub"
+	[[ $status -eq 0 ]]
+	[[ $output == "$chunk" ]]
 }
 
-@test "split: single-quote require form resolves" {
-	local stub
-	stub=$(write_stub "require('./index.chunk-single1.js');")
-	local chunk
-	chunk=$(write_chunk "index.chunk-single1.js" 'var x=1;')
-	local resolved
-	resolved=$(_resolve_main_js "$stub") || return 1
-	[[ "$resolved" == "$chunk" ]]
-}
-
-@test "split: whitespace inside require() is tolerated" {
-	local stub
-	stub=$(write_stub 'require( "./index.chunk-ws1.js" );')
-	local chunk
-	chunk=$(write_chunk "index.chunk-ws1.js" 'var x=1;')
-	local resolved
-	resolved=$(_resolve_main_js "$stub") || return 1
-	[[ "$resolved" == "$chunk" ]]
-}
-
-@test "split: whitespace between require and paren is tolerated" {
-	local stub
-	stub=$(write_stub "require ( './index.chunk-ws2.js' );")
-	local chunk
-	chunk=$(write_chunk "index.chunk-ws2.js" 'var x=1;')
-	local resolved
-	resolved=$(_resolve_main_js "$stub") || return 1
-	[[ "$resolved" == "$chunk" ]]
-}
-
-@test "error: mismatched require quotes are not accepted" {
-	local stub
-	stub=$(write_stub 'require("./index.chunk-mismatch.js'\'' );')
-	run _resolve_main_js "$stub"
-	[[ "$status" -eq 0 ]]
-	[[ "$output" == "$BUILD_DIR/index.js" ]]
-}
-
-@test "split: multiple require calls but only one chunk reference resolves" {
-	local stub
-	stub=$(write_stub 'var e=require("electron");var p=require("path");require("./index.chunk-multi1.js");')
-	local chunk
-	chunk=$(write_chunk "index.chunk-multi1.js" 'var x=1;')
-	local resolved
-	resolved=$(_resolve_main_js "$stub") || return 1
-	[[ "$resolved" == "$chunk" ]]
+@test "split: require() variants resolve the single referenced chunk" {
+	local -a stubs=(
+		# 二重引用符、単一引用符、括弧の内側の空白、requireと括弧の間の空白
+		'module.exports=require("./index.chunk-double1.js");'
+		"require('./index.chunk-single1.js');"
+		'require( "./index.chunk-ws1.js" );'
+		"require ( './index.chunk-ws2.js' );"
+		# チャンク以外のrequireが混ざる
+		'var e=require("electron");var p=require("path");require("./index.chunk-multi1.js");'
+	)
+	local -a names=(double1 single1 ws1 ws2 multi1)
+	local i stub chunk resolved
+	for i in "${!stubs[@]}"; do
+		BUILD_DIR="$TEST_TMP/${names[i]}"
+		mkdir -p "$BUILD_DIR"
+		stub=$(write_stub "${stubs[i]}")
+		chunk=$(write_chunk "index.chunk-${names[i]}.js" 'var x=1;')
+		resolved=$(_resolve_main_js "$stub") && [[ "$resolved" == "$chunk" ]] || {
+			echo "case: ${stubs[i]}"
+			return 1
+		}
+	done
 }
 
 @test "split: multiple startup chunks resolve the unique application chunk" {
@@ -205,26 +182,6 @@ write_chunk() {
 	local resolved
 	resolved=$(_resolve_main_js "$stub") || return 1
 	[[ "$resolved" == "$main" ]]
-}
-
-# =============================================================================
-# _resolve_main_js : 参照されていないチャンク名は受け付けない
-# =============================================================================
-
-@test "ignore: chunk filename in a plain string (not require) does not trigger split" {
-	local stub
-	stub=$(write_stub 'var msg="loading index.chunk-plain.js";require("electron");')
-	run _resolve_main_js "$stub"
-	[[ "$status" -eq 0 ]]
-	[[ "$output" == "$BUILD_DIR/index.js" ]]
-}
-
-@test "ignore: chunk filename in a variable assignment does not trigger split" {
-	local stub
-	stub=$(write_stub 'var chunkName="index.chunk-varassign.js";require("electron");')
-	run _resolve_main_js "$stub"
-	[[ "$status" -eq 0 ]]
-	[[ "$output" == "$BUILD_DIR/index.js" ]]
 }
 
 # =============================================================================
@@ -338,11 +295,20 @@ write_chunk() {
 # _check_mb1_tripwire : MB-1の検知
 # =============================================================================
 
-@test "mb1: present in monolithic index.js returns 0" {
-	local stub
-	stub=$(write_stub 'var e=require("electron");menuBarEnabled:!0;')
-	run _check_mb1_tripwire "$stub"
-	[[ "$status" -eq 0 ]]
+@test "mb1: present in monolithic index.js returns 0, with or without a space" {
+	local -a contents=(
+		'var e=require("electron");menuBarEnabled:!0;'
+		'var settings={menuBarEnabled: !0};'
+	)
+	local content stub
+	for content in "${contents[@]}"; do
+		stub=$(write_stub "$content")
+		run _check_mb1_tripwire "$stub"
+		[[ "$status" -eq 0 ]] || {
+			echo "case: $content"
+			return 1
+		}
+	done
 }
 
 @test "mb1: present only in chunk (not stub) returns 0" {
@@ -361,21 +327,11 @@ write_chunk() {
 	[[ "$status" -eq 1 ]]
 }
 
-@test "mb1: missing path returns 1" {
+@test "mb1: missing path or no argument returns 1" {
 	run _check_mb1_tripwire "$BUILD_DIR/nonexistent.js"
-	[[ "$status" -eq 1 ]]
-}
-
-@test "mb1: no argument returns 1" {
+	[[ "$status" -eq 1 ]] || { echo 'case: missing path'; return 1; }
 	run _check_mb1_tripwire
-	[[ "$status" -eq 1 ]]
-}
-
-@test "mb1: whitespace variant menuBarEnabled: !0 is accepted" {
-	local stub
-	stub=$(write_stub 'var settings={menuBarEnabled: !0};')
-	run _check_mb1_tripwire "$stub"
-	[[ "$status" -eq 0 ]]
+	[[ "$status" -eq 1 ]] || { echo 'case: no argument'; return 1; }
 }
 
 # =============================================================================
@@ -396,21 +352,17 @@ write_fm1_chunk() {
 	write_chunk 'index.chunk-fm1.js' "$js"
 }
 
-@test "fm1: the 5.11492.5 writer shape passes" {
+@test "fm1: the 5.11492.5 writer shape passes, with or without spaces in Icon" {
 	local chunk
 	chunk=$(write_fm1_chunk)
 	run _check_file_manager_tripwire "$chunk"
-	[[ $status -eq 0 ]]
-	[[ -z $output ]]
-}
+	[[ $status -eq 0 && -z $output ]] || { echo 'case: 5.11492.5'; return 1; }
 
-@test "fm1: whitespace inside the Icon interpolation is accepted" {
-	local chunk
 	chunk=$(write_fm1_chunk)
 	sed -i 's/Icon=\${n.default.basename(e)}/Icon=${ n.default.basename( e ) }/' "$chunk"
 	grep -qF 'Icon=${ n.default.basename( e ) }' "$chunk"
 	run _check_file_manager_tripwire "$chunk"
-	[[ $status -eq 0 ]]
+	[[ $status -eq 0 ]] || { echo 'case: spaced Icon'; return 1; }
 }
 
 @test "fm1: each missing piece fails and names it" {
@@ -451,57 +403,6 @@ write_fm1_chunk() {
 # verify-patches.sh : チャンク解決との連携
 # =============================================================================
 
-#
-# @brief verify-patches.shを読み込み、マーカー一覧を用意する
-# @global marker_samples (load_markersが設定する) 検証に使うマーカーの一覧
-# @note verify-patches.batsと同じ読み込み処理を共有するため、
-#       verify-patches.shの内部関数load_markersを直接呼ぶ
-#
-setup_verify() {
-	# shellcheck source-path=SCRIPTDIR/.. source=scripts/verify-patches.sh
-	source "$VERIFY_SH"
-	load_markers
-}
-
-@test "verify: directory with code-split stub resolves chunk for markers" {
-	setup_verify
-	local stub="$BUILD_DIR/index.js"
-	printf '%s\n' 'require("./index.chunk-verify1.js");' > "$stub"
-	local chunk="$BUILD_DIR/index.chunk-verify1.js"
-	: > "$chunk"
-	local sample
-	for sample in "${marker_samples[@]}"; do
-		printf '%s\n' "$sample" >> "$chunk"
-	done
-	# verify-patches.shが前提とするディレクトリ構成を組み立てる
-	local staging="$TEST_TMP/staging"
-	mkdir -p "$staging/app.asar.contents/.vite/build"
-	cp "$stub" "$staging/app.asar.contents/.vite/build/index.js"
-	cp "$chunk" "$staging/app.asar.contents/.vite/build/index.chunk-verify1.js"
-	run "$VERIFY_SH" "$staging"
-	[[ "$status" -eq 0 ]] || {
-		echo 'verify rejected code-split directory input'
-		echo "$output"
-		return 1
-	}
-}
-
-@test "verify: direct chunk file input works (treated as monolithic)" {
-	setup_verify
-	local chunk="$BUILD_DIR/index.chunk-direct.js"
-	: > "$chunk"
-	local sample
-	for sample in "${marker_samples[@]}"; do
-		printf '%s\n' "$sample" >> "$chunk"
-	done
-	run "$VERIFY_SH" "$chunk"
-	[[ "$status" -eq 0 ]] || {
-		echo 'verify rejected direct chunk file input'
-		echo "$output"
-		return 1
-	}
-}
-
 @test "verify: directory with code-split stub but missing chunk fails" {
 	local stub="$BUILD_DIR/index.js"
 	printf '%s\n' 'require("./index.chunk-gone.js");' > "$stub"
@@ -522,21 +423,9 @@ setup_verify() {
 	[[ "$status" -eq 1 ]]
 }
 
-@test "verify: directory with legacy monolithic index.js still works" {
-	setup_verify
-	local staging="$TEST_TMP/staging"
-	mkdir -p "$staging/app.asar.contents/.vite/build"
-	: > "$staging/app.asar.contents/.vite/build/index.js"
-	local sample
-	for sample in "${marker_samples[@]}"; do
-		printf '%s\n' "$sample" >> "$staging/app.asar.contents/.vite/build/index.js"
-	done
-	run "$VERIFY_SH" "$staging"
-	[[ "$status" -eq 0 ]]
-}
-
 @test "verify: resolve_index_js sets resolved_main_js for chunk layout" {
-	setup_verify
+	# shellcheck source-path=SCRIPTDIR/.. source=scripts/verify-patches.sh
+	source "$VERIFY_SH"
 	local stub="$BUILD_DIR/index.js"
 	printf '%s\n' 'require("./index.chunk-rij.js");' > "$stub"
 	local chunk="$BUILD_DIR/index.chunk-rij.js"
@@ -600,26 +489,25 @@ _exit_menu_fixture() {
 	[[ $(sha256sum "$fixture") == "$hash1" ]]
 }
 
-@test "patch_exit_accelerator: tray-only Exit is not patched" {
+@test "patch_exit_accelerator: no application menu Exit warns and leaves the file alone" {
 	local fixture="$TEST_TMP/fixture.js"
-	_exit_menu_fixture | sed 's/qHPWFPPXPZ/otherIdXYZ/' > "$fixture"
-	local before
-	before=$(sha256sum "$fixture")
-	run env main_js="$fixture" bash -c "source '$PATCH_DIR/exit-accelerator.sh'; patch_exit_accelerator"
-	[[ $status -eq 0 ]]
-	[[ $output == *'application menu Exit item matched 0 sites'* ]]
-	[[ $(sha256sum "$fixture") == "$before" ]]
-}
-
-@test "patch_exit_accelerator: missing anchor warns and leaves the file alone" {
-	local fixture="$TEST_TMP/fixture.js"
-	printf '%s' '{label:"Quit",click:f}' > "$fixture"
-	local before
-	before=$(sha256sum "$fixture")
-	run env main_js="$fixture" bash -c "source '$PATCH_DIR/exit-accelerator.sh'; patch_exit_accelerator"
-	[[ $status -eq 0 ]]
-	[[ $output == *'WARNING: application menu Exit item matched 0 sites'* ]]
-	[[ $(sha256sum "$fixture") == "$before" ]]
+	local label before
+	for label in 'tray-only Exit' 'missing anchor'; do
+		if [[ $label == 'tray-only Exit' ]]; then
+			_exit_menu_fixture | sed 's/qHPWFPPXPZ/otherIdXYZ/' > "$fixture"
+		else
+			printf '%s' '{label:"Quit",click:f}' > "$fixture"
+		fi
+		before=$(sha256sum "$fixture")
+		run env main_js="$fixture" bash -c "source '$PATCH_DIR/exit-accelerator.sh'; patch_exit_accelerator"
+		[[ $status -eq 0 &&
+			$output == *'WARNING: application menu Exit item matched 0 sites'* &&
+			$(sha256sum "$fixture") == "$before" ]] || {
+			echo "case: $label"
+			echo "$output"
+			return 1
+		}
+	done
 }
 
 # =============================================================================
@@ -757,61 +645,19 @@ _exit_menu_fixture() {
 	[[ "$hash1" == "$hash2" ]]
 }
 
-@test "asar adddir guard: fails closed on duplicate sibling dispatches" {
-	# shellcheck source-path=SCRIPTDIR/.. source=scripts/patches/config.sh
-	source "$PATCH_DIR/config.sh"
-	local main="$BUILD_DIR/index.chunk-main.js"
-	local first="$BUILD_DIR/index.chunk-first.js"
-	local second="$BUILD_DIR/index.chunk-second.js"
-	printf '%s' 'const mainChunk=true;' > "$main"
-	printf '%s' 'for(let P of t)ne.push("--add-dir",P)' > "$first"
-	printf '%s' 'for(let Q of u)nx.push("--add-dir",Q)' > "$second"
-	main_js="$main"
-
-	run patch_asar_additional_dirs_guard
-	[[ "$status" -ne 0 ]]
-	[[ "$output" == *'ambiguous candidates'* ]]
-}
-
-@test "asar adddir guard: fails closed when no sibling dispatch exists" {
-	# shellcheck source-path=SCRIPTDIR/.. source=scripts/patches/config.sh
-	source "$PATCH_DIR/config.sh"
-	local main="$BUILD_DIR/index.chunk-main.js"
-	local sibling="$BUILD_DIR/index.chunk-secondary.js"
-	printf '%s' 'const mainChunk=true;' > "$main"
-	printf '%s' 'const unrelated=true;' > "$sibling"
-	main_js="$main"
-
-	run patch_asar_additional_dirs_guard
-	[[ "$status" -ne 0 ]]
-	[[ "$output" == *'FATAL:'* ]]
-}
-
 # =============================================================================
 # _resolve_main_js : ファイルを変更しないこと、再実行しても変化しないこと
 # =============================================================================
 
-@test "readonly: _resolve_main_js does not modify the stub" {
+@test "readonly: _resolve_main_js does not modify the stub or the chunk" {
 	local stub
 	stub=$(write_stub 'require("./index.chunk-ro.js");')
-	write_chunk "index.chunk-ro.js" 'var x=1;'
-	local before
-	before=$(sha256sum "$BUILD_DIR/index.js" | cut -d' ' -f1)
-	_resolve_main_js "$BUILD_DIR/index.js" >/dev/null 2>&1 || true
-	local after
-	after=$(sha256sum "$BUILD_DIR/index.js" | cut -d' ' -f1)
-	[[ "$before" == "$after" ]]
-}
-
-@test "readonly: _resolve_main_js does not modify the chunk" {
-	local stub
-	stub=$(write_stub 'require("./index.chunk-ro2.js");')
 	local chunk
-	chunk=$(write_chunk "index.chunk-ro2.js" 'var x=1;')
-	local before
-	before=$(sha256sum "$chunk" | cut -d' ' -f1)
-	_resolve_main_js "$BUILD_DIR/index.js" >/dev/null 2>&1 || true
-	local after
-	after=$(sha256sum "$chunk" | cut -d' ' -f1)
-	[[ "$before" == "$after" ]]
+	chunk=$(write_chunk "index.chunk-ro.js" 'var x=1;')
+	local stub_before chunk_before
+	stub_before=$(sha256sum "$stub")
+	chunk_before=$(sha256sum "$chunk")
+	_resolve_main_js "$stub" >/dev/null 2>&1 || true
+	[[ $(sha256sum "$stub") == "$stub_before" ]] || { echo 'case: stub'; return 1; }
+	[[ $(sha256sum "$chunk") == "$chunk_before" ]] || { echo 'case: chunk'; return 1; }
 }

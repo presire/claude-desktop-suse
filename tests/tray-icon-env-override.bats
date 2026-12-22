@@ -67,45 +67,55 @@ _write_chunk() {
 	printf '%s\n' "$1" > "$main_js"
 }
 
-_assert_chunk_untouched() {
-	run grep -qF 'CLAUDE_TRAY_USE_DARK_ICON' "$main_js"
-	[[ $status -ne 0 ]]
-}
-
-@test "tray env override: patches the pinned SUSE bundle shape" {
-	_write_chunk "$suse_ternary"
-	run patch_tray_icon_env_override
-	[[ $status -eq 0 ]]
-	grep -qF "$suse_patched" "$main_js"
-}
-
-@test "tray env override: injects tri-state guard inside the ternary" {
-	_write_chunk "$upstream_ternary"
-	run patch_tray_icon_env_override
-	[[ $status -eq 0 ]]
-	grep -qF "t=$patched_expr" "$main_js"
-}
-
-@test "tray env override: matches the beautified-spacing form" {
-	cat > "$main_js" << 'EOF'
-        t =
+@test "tray env override: patches every supported ternary shape" {
+	# 整形されて行をまたぐ形
+	local beautified='        t =
           oPe() === "gnome" || G.nativeTheme.shouldUseDarkColors
             ? "TrayIconLinux-Dark.png"
-            : "TrayIconLinux.png";
-EOF
-	run patch_tray_icon_env_override
-	[[ $status -eq 0 ]]
-	grep -qF "$patched_expr" "$main_js"
+            : "TrayIconLinux.png";'
+	# 3つ組 : ケース名、チャンクの中身、パッチ後に含まれる文字列
+	local -a cases=(
+		'pinned SUSE bundle' "$suse_ternary" "$suse_patched"
+		'tri-state guard inside the ternary' "$upstream_ternary" "t=$patched_expr"
+		'beautified spacing' "$beautified" "$patched_expr"
+		'bundler indirect call'
+		'case"png":t=(0,Ei.oPe)()==="gnome"||Ei.G.nativeTheme.shouldUseDarkColors?"TrayIconLinux-Dark.png":"TrayIconLinux.png";break'
+		'!=="0"&&((0,Ei.oPe)()==="gnome"||Ei.G.nativeTheme.shouldUseDarkColors)?"TrayIconLinux-Dark.png"'
+		'property-chain callee keeps its prefix (#820)' "$chain_ternary" "$chain_patched"
+		'compound-assignment prefix'
+		'case`png`:t+=oPe()===`gnome`||G.nativeTheme.shouldUseDarkColors?`TrayIconLinux-Dark.png`:`TrayIconLinux.png`;break'
+		"t+=$patched_expr"
+		'arrow body'
+		'let f=()=>oPe()==="gnome"||G.nativeTheme.shouldUseDarkColors?"TrayIconLinux-Dark.png":"TrayIconLinux.png";'
+		"=>$patched_expr"
+	)
+	local i
+	for (( i = 0; i < ${#cases[@]}; i += 3 )); do
+		_write_chunk "${cases[i + 1]}"
+		run patch_tray_icon_env_override
+		if [[ $status -ne 0 ]] || ! grep -qF "${cases[i + 2]}" "$main_js"; then
+			echo "case: ${cases[i]}: $output"
+			return 1
+		fi
+	done
 }
 
 @test "tray env override: idempotent and byte-identical on re-run" {
-	_write_chunk "$suse_ternary"
-	patch_tray_icon_env_override
-	cp "$main_js" "$BATS_TEST_TMPDIR/first-run.js"
-	run patch_tray_icon_env_override
-	[[ $status -eq 0 ]]
-	[[ $output == *'already applied'* ]]
-	cmp "$main_js" "$BATS_TEST_TMPDIR/first-run.js"
+	local label chunk
+	for label in 'pinned SUSE bundle' 'real 7.37095.0 wkc'; do
+		chunk=$suse_ternary
+		[[ $label == real* ]] && chunk=$real_wkc
+		_write_chunk "$chunk"
+		run patch_tray_icon_env_override
+		[[ $status -eq 0 ]] || { echo "case: $label: $output"; return 1; }
+		cp "$main_js" "$BATS_TEST_TMPDIR/first-run.js"
+		run patch_tray_icon_env_override
+		if [[ $status -ne 0 || $output != *'already applied'* ]] ||
+			! cmp "$main_js" "$BATS_TEST_TMPDIR/first-run.js"; then
+			echo "case: $label: $output"
+			return 1
+		fi
+	done
 }
 
 @test "tray env override: icon selection still recognises the patched ternary" {
@@ -113,115 +123,72 @@ EOF
 	# patch_tray_icon_selectionを再実行する
 	# 警告ではなくログを出すべき
 	electron_var_re='o'
-	_write_chunk "function z(e){switch(process.platform===\"win32\"?\"ico\":\"png\"){$suse_ternary}}"
-	patch_tray_icon_env_override
-	run patch_tray_icon_selection
-	[[ $status -eq 0 ]]
-	[[ $output == *'already handles Linux theme'* ]]
-	[[ $output != *WARNING* ]]
-}
-
-@test "tray env override: bundle without the literals is skipped with a warning" {
-	_write_chunk 'case"png":return"TrayIconTemplate.png"'
-	run patch_tray_icon_env_override
-	[[ $status -eq 0 ]]
-	[[ $output == *'CLAUDE_TRAY_USE_DARK_ICON is inert'* ]]
-	_assert_chunk_untouched
-}
-
-@test "tray env override: Win32 ico lookalike is not patched" {
-	_write_chunk 'case"ico":t=oPe()==="gnome"||G.nativeTheme.shouldUseDarkColors?"Tray-Win32-Dark.ico":"Tray-Win32.ico";break'
-	run patch_tray_icon_env_override
-	[[ $status -eq 0 ]]
-	[[ $output == *'inert'* ]]
-	_assert_chunk_untouched
-}
-
-@test "tray env override: near-miss without the GNOME half fails" {
-	_write_chunk 'case"png":t=G.nativeTheme.shouldUseDarkColors?"TrayIconLinux-Dark.png":"TrayIconLinux.png";break'
-	run patch_tray_icon_env_override
-	[[ $status -eq 1 ]]
-	[[ $output == *'found 0'* ]]
-	_assert_chunk_untouched
-}
-
-@test "tray env override: duplicate anchor site fails" {
-	_write_chunk "$upstream_ternary$upstream_ternary"
-	run patch_tray_icon_env_override
-	[[ $status -eq 1 ]]
-	[[ $output == *'found 2'* ]]
-}
-
-@test "tray env override: bundler indirect-call shape patches" {
-	_write_chunk 'case"png":t=(0,Ei.oPe)()==="gnome"||Ei.G.nativeTheme.shouldUseDarkColors?"TrayIconLinux-Dark.png":"TrayIconLinux.png";break'
-	run patch_tray_icon_env_override
-	[[ $status -eq 0 ]]
-	grep -qF '!=="0"&&((0,Ei.oPe)()==="gnome"||Ei.G.nativeTheme.shouldUseDarkColors)?"TrayIconLinux-Dark.png"' \
-		"$main_js"
-}
-
-@test "tray env override: property-chain callee keeps its prefix" {
-	_write_chunk "$chain_ternary"
-	run patch_tray_icon_env_override
-	[[ $status -eq 0 ]]
-	grep -qF "$chain_patched" "$main_js"
-}
-
-@test "tray env override: near-miss optional-chaining callee fails" {
-	_write_chunk 'case`png`:t=p?.lt()===`gnome`||R.nativeTheme.shouldUseDarkColors?`TrayIconLinux-Dark.png`:`TrayIconLinux.png`;break'
-	run patch_tray_icon_env_override
-	[[ $status -eq 1 ]]
-	[[ $output == *'matched mid-expression'* ]]
-	_assert_chunk_untouched
-}
-
-@test "tray env override: near-miss await-prefixed callee fails" {
-	_write_chunk 'case`png`:t=await lt()===`gnome`||R.nativeTheme.shouldUseDarkColors?`TrayIconLinux-Dark.png`:`TrayIconLinux.png`;break'
-	run patch_tray_icon_env_override
-	[[ $status -eq 1 ]]
-	[[ $output == *'matched mid-expression'* ]]
-	_assert_chunk_untouched
-}
-
-@test "tray env override: near-miss private-name callee fails" {
-	_write_chunk 'case`png`:t=this.#lt()===`gnome`||R.nativeTheme.shouldUseDarkColors?`TrayIconLinux-Dark.png`:`TrayIconLinux.png`;break'
-	run patch_tray_icon_env_override
-	[[ $status -eq 1 ]]
-	[[ $output == *'matched mid-expression'* ]]
-	_assert_chunk_untouched
-}
-
-@test "tray env override: near-miss comparison-prefixed callee fails" {
-	local prefix
-	for prefix in 'a===' 'a!==' 'a<=' 'a>=' 'a=='; do
-		_write_chunk "case\`png\`:t=${prefix}oPe()===\`gnome\`||R.nativeTheme.shouldUseDarkColors?\`TrayIconLinux-Dark.png\`:\`TrayIconLinux.png\`;break"
+	local label chunk
+	for label in 'pinned SUSE bundle' 'real 7.37095.0 wkc'; do
+		chunk="function z(e){switch(process.platform===\"win32\"?\"ico\":\"png\"){$suse_ternary}}"
+		[[ $label == real* ]] && chunk=$real_wkc
+		_write_chunk "$chunk"
 		run patch_tray_icon_env_override
-		[[ $status -eq 1 ]]
-		[[ $output == *'matched mid-expression'* ]]
-		_assert_chunk_untouched
+		[[ $status -eq 0 ]] || { echo "case: $label: $output"; return 1; }
+		run patch_tray_icon_selection
+		if [[ $status -ne 0 || $output != *'already handles Linux theme'* ||
+			$output == *WARNING* ]]; then
+			echo "case: $label: $output"
+			return 1
+		fi
 	done
 }
 
-@test "tray env override: near-miss bitwise-or-prefixed callee fails" {
-	_write_chunk 'case`png`:t=a|oPe()===`gnome`||R.nativeTheme.shouldUseDarkColors?`TrayIconLinux-Dark.png`:`TrayIconLinux.png`;break'
-	run patch_tray_icon_env_override
-	[[ $status -eq 1 ]]
-	[[ $output == *'matched mid-expression'* ]]
-	_assert_chunk_untouched
+@test "tray env override: bundle without the literals is skipped with a warning" {
+	local -a cases=(
+		'no TrayIconLinux literal' 'case"png":return"TrayIconTemplate.png"'
+		'Win32 ico lookalike'
+		'case"ico":t=oPe()==="gnome"||G.nativeTheme.shouldUseDarkColors?"Tray-Win32-Dark.ico":"Tray-Win32.ico";break'
+	)
+	local i
+	for (( i = 0; i < ${#cases[@]}; i += 2 )); do
+		_write_chunk "${cases[i + 1]}"
+		run patch_tray_icon_env_override
+		if [[ $status -ne 0 ||
+			$output != *'CLAUDE_TRAY_USE_DARK_ICON is inert'* ]] ||
+			grep -qF 'CLAUDE_TRAY_USE_DARK_ICON' "$main_js"; then
+			echo "case: ${cases[i]}: $output"
+			return 1
+		fi
+	done
 }
 
-@test "tray env override: compound-assignment prefix still patches" {
-	_write_chunk 'case`png`:t+=oPe()===`gnome`||G.nativeTheme.shouldUseDarkColors?`TrayIconLinux-Dark.png`:`TrayIconLinux.png`;break'
-	run patch_tray_icon_env_override
-	[[ $status -eq 0 ]]
-	grep -qF "t+=$patched_expr" "$main_js"
+@test "tray env override: a ternary anchor count other than one fails" {
+	local -a cases=(
+		'near-miss without the GNOME half' 'found 0'
+		'case"png":t=G.nativeTheme.shouldUseDarkColors?"TrayIconLinux-Dark.png":"TrayIconLinux.png";break'
+		'duplicate anchor site' 'found 2' "$upstream_ternary$upstream_ternary"
+	)
+	local i
+	for (( i = 0; i < ${#cases[@]}; i += 3 )); do
+		_write_chunk "${cases[i + 2]}"
+		run patch_tray_icon_env_override
+		if [[ $status -ne 1 || $output != *"${cases[i + 1]}"* ]] ||
+			grep -qF 'CLAUDE_TRAY_USE_DARK_ICON' "$main_js"; then
+			echo "case: ${cases[i]}: $output"
+			return 1
+		fi
+	done
 }
 
-@test "tray env override: arrow-body ternary patches" {
-	_write_chunk 'let f=()=>oPe()==="gnome"||G.nativeTheme.shouldUseDarkColors?"TrayIconLinux-Dark.png":"TrayIconLinux.png";'
-	run patch_tray_icon_env_override
-	[[ $status -eq 0 ]]
-	grep -qF "=>$patched_expr" "$main_js"
+@test "tray env override: near-miss callees that would splice mid-expression fail" {
+	# optional chaining、await、private name、比較、ビット演算のORの直後
+	local callee
+	for callee in 'p?.lt()' 'await lt()' 'this.#lt()' 'a===oPe()' 'a!==oPe()' \
+		'a<=oPe()' 'a>=oPe()' 'a==oPe()' 'a|oPe()'; do
+		_write_chunk "case\`png\`:t=${callee}===\`gnome\`||R.nativeTheme.shouldUseDarkColors?\`TrayIconLinux-Dark.png\`:\`TrayIconLinux.png\`;break"
+		run patch_tray_icon_env_override
+		if [[ $status -ne 1 || $output != *'matched mid-expression'* ]] ||
+			grep -qF 'CLAUDE_TRAY_USE_DARK_ICON' "$main_js"; then
+			echo "case: $callee: $output"
+			return 1
+		fi
+	done
 }
 
 @test "tray env override: an already-mispatched bundle fails loudly" {
@@ -295,16 +262,6 @@ EOF
 	grep -qF 'shouldUseDarkColorsForSystemIntegratedUI' "$main_js"
 }
 
-@test "tray env override: real 7.37095.0 wkc is byte-identical on re-run" {
-	_write_chunk "$real_wkc"
-	patch_tray_icon_env_override >/dev/null
-	cp "$main_js" "$BATS_TEST_TMPDIR/real-first-run.js"
-	run patch_tray_icon_env_override
-	[[ $status -eq 0 ]]
-	[[ $output == *'already applied'* ]]
-	cmp "$main_js" "$BATS_TEST_TMPDIR/real-first-run.js"
-}
-
 @test "tray env override: real 7.37095.0 safeIcon keeps precedence" {
 	_write_chunk "$real_wkc"
 	patch_tray_icon_env_override >/dev/null
@@ -351,13 +308,4 @@ EOF
 		"$BATS_TEST_TMPDIR/run-real.js" "$main_js" false false kde
 	[[ $status -eq 0 ]]
 	[[ $output == 'TrayIconLinux.png' ]]
-}
-
-@test "tray env override: selection recognises the patched real wkc" {
-	_write_chunk "$real_wkc"
-	patch_tray_icon_env_override >/dev/null
-	run patch_tray_icon_selection
-	[[ $status -eq 0 ]]
-	[[ $output == *'already handles Linux theme'* ]]
-	[[ $output != *'WARNING'* ]]
 }

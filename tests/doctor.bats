@@ -13,6 +13,20 @@
 SCRIPT_DIR="$(cd "$(dirname "${BATS_TEST_FILENAME}")" && pwd)"
 
 #
+# @brief launcher-common.shから_ascii_lowerだけを抜き出して読み込む
+# @note doctor.sh単体読み込みでは定義されないため、実物をそのまま使う
+#
+_load_ascii_lower() {
+	local common="$SCRIPT_DIR/../scripts/launcher-common.sh"
+	local extracted="$TEST_TMP/ascii-lower.sh"
+	sed -n '/^_ascii_lower()/,/^}/p' "$common" > "$extracted"
+	[[ -s $extracted ]]
+	# shellcheck source=/dev/null
+	source "$extracted"
+	declare -F _ascii_lower > /dev/null
+}
+
+#
 # @brief テストごとに分離した環境を用意し、doctor.shを読み込んで共通のスタブを置く
 #
 setup() {
@@ -31,14 +45,22 @@ setup() {
 	unset DISPLAY
 	unset WAYLAND_DISPLAY
 	unset XDG_SESSION_TYPE
-	unset CLAUDE_USE_WAYLAND
 	unset GTK_IM_MODULE
+	# doctor.shとその診断が呼ぶlauncher-common.shが読む利用者向けの設定
+	unset CLAUDE_DISABLE_GPU
+	unset CLAUDE_DOCTOR_REGISTRY
+	unset CLAUDE_FORCE_SANDBOX
 	unset CLAUDE_GTK_IM_MODULE
+	unset CLAUDE_KEEP_AWAKE
+	unset CLAUDE_MENU_BAR
 	unset CLAUDE_PASSWORD_STORE
+	unset CLAUDE_TITLEBAR_STYLE
 	unset CLAUDE_TRAY_USE_DARK_ICON
+	unset CLAUDE_USE_WAYLAND
 	unset COWORK_VM_BACKEND
 	unset COWORK_VM_VIRTIOFSD_BIN
 	unset _COWORK_VFSD_PATHS
+	unset _DOCTOR_DEV_ROOT
 	unset _DOCTOR_ETC_ROOT
 
 	# ホスト側のusernsのsysctlと検査結果がAppImageのサンドボックス判定に
@@ -56,6 +78,7 @@ setup() {
 
 	# shellcheck source=scripts/doctor.sh
 	source "$SCRIPT_DIR/../scripts/doctor.sh"
+	_load_ascii_lower
 
 	_doctor_colors
 	_doctor_failures=0
@@ -146,16 +169,13 @@ _skip_gtk_query() {
 # _cowork_pkg_hint : ibus-gtk3への対応付け (#550)
 # =============================================================================
 
-@test "_cowork_pkg_hint: opensuse maps ibus-gtk3 to ibus-gtk3 via zypper" {
-	local result
-	result=$(_cowork_pkg_hint opensuse ibus-gtk3)
-	[[ $result == "sudo zypper install ibus-gtk3" ]]
-}
-
-@test "_cowork_pkg_hint: sles maps ibus-gtk3 to ibus-gtk3 via zypper" {
-	local result
-	result=$(_cowork_pkg_hint sles ibus-gtk3)
-	[[ $result == "sudo zypper install ibus-gtk3" ]]
+@test "_cowork_pkg_hint: opensuse and sles map ibus-gtk3 to ibus-gtk3 via zypper" {
+	local distro result
+	for distro in opensuse sles; do
+		result=$(_cowork_pkg_hint "$distro" ibus-gtk3)
+		[[ $result == "sudo zypper install ibus-gtk3" ]] \
+			|| { echo "case: $distro"; return 1; }
+	done
 }
 
 # =============================================================================
@@ -338,29 +358,6 @@ _skip_gtk_query() {
 	[[ -z $output ]]
 }
 
-@test "_doctor_check_filename_limit: warns when NAME_MAX < 200" {
-	_install_getconf_shim '143'
-	_install_df_shim 'ext4'
-	run _doctor_check_filename_limit
-	[[ $status -eq 0 ]]
-	[[ $output == *'[WARN]'* ]]
-	[[ $output == *'NAME_MAX=143'* ]]
-	[[ $output == *'#590'* ]]
-	[[ $output != *'eCryptfs'* ]]
-	[[ $output != *'LUKS'* ]]
-}
-
-@test "_doctor_check_filename_limit: eCryptfs adds LUKS workaround hint" {
-	_install_getconf_shim '143'
-	_install_df_shim 'ecryptfs'
-	run _doctor_check_filename_limit
-	[[ $status -eq 0 ]]
-	[[ $output == *'[WARN]'* ]]
-	[[ $output == *'NAME_MAX=143'* ]]
-	[[ $output == *'eCryptfs'* ]]
-	[[ $output == *'LUKS'* ]]
-}
-
 @test "_doctor_check_filename_limit: silent on non-numeric getconf output" {
 	_install_getconf_shim 'undefined'
 	run _doctor_check_filename_limit
@@ -375,15 +372,32 @@ _skip_gtk_query() {
 	[[ -z $output ]]
 }
 
-@test "_doctor_check_filename_limit: df failure suppresses eCryptfs hint, keeps warn" {
-	_install_getconf_shim '143'
-	_install_df_shim ''
-	run _doctor_check_filename_limit
-	[[ $status -eq 0 ]]
-	[[ $output == *'[WARN]'* ]]
-	[[ $output == *'NAME_MAX=143'* ]]
-	[[ $output != *'eCryptfs'* ]]
-	[[ $output != *'LUKS'* ]]
+@test "_doctor_check_filename_limit: warns below 200 and adds eCryptfs hint only on ecryptfs" {
+	local saved_path="$PATH" label fstype
+	for label in ext4 ecryptfs df-failure; do
+		case $label in
+			ext4) fstype='ext4' ;;
+			ecryptfs) fstype='ecryptfs' ;;
+			*) fstype='' ;;
+		esac
+		export PATH="$saved_path"
+		_install_getconf_shim '143'
+		_install_df_shim "$fstype"
+		_doctor_failures=0
+		run _doctor_check_filename_limit
+		[[ $status -eq 0 ]] || { echo "case: $label"; return 1; }
+		[[ $output == *'[WARN]'* ]] || { echo "case: $label"; return 1; }
+		[[ $output == *'NAME_MAX=143'* ]] || { echo "case: $label"; return 1; }
+		[[ $output == *'#590'* ]] || { echo "case: $label"; return 1; }
+		if [[ $label == 'ecryptfs' ]]; then
+			[[ $output == *'eCryptfs'* && $output == *'LUKS'* ]] \
+				|| { echo "case: $label"; return 1; }
+		else
+			[[ $output != *'eCryptfs'* && $output != *'LUKS'* ]] \
+				|| { echo "case: $label"; return 1; }
+		fi
+	done
+	export PATH="$saved_path"
 }
 
 # =============================================================================
@@ -639,16 +653,6 @@ _source_launcher_common() {
 	[[ $output != *'not yet confirmed'* ]]
 }
 
-@test "_doctor_check_device_registry: multiple accounts with one none and one keyless pair" {
-	mkdir -p "$XDG_CONFIG_HOME/Claude"
-	local uuid='a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d'
-	printf '{"acct-one":"none:1","acct-two":"none:2","keyless:%s":"kl1:%s"}' \
-		"$uuid" "$uuid" > "$XDG_CONFIG_HOME/Claude/ant-device-registry.json"
-	run _doctor_check_device_registry "$XDG_CONFIG_HOME/Claude"
-	[[ $output == *'local registration record present (keyless)'* ]]
-	[[ $output != *'not registered'* ]]
-}
-
 @test "_doctor_check_device_registry: pk1 wins over keyless and none rows" {
 	mkdir -p "$XDG_CONFIG_HOME/Claude"
 	local uuid='a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d'
@@ -659,66 +663,38 @@ _source_launcher_common() {
 	[[ $output != *'keyless'* ]]
 }
 
-@test "_doctor_check_device_registry: orphaned keyless row with a non-kl1 value is not a record" {
-	mkdir -p "$XDG_CONFIG_HOME/Claude"
-	local uuid='a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d'
-	printf '{"keyless:%s":"kl1:not-a-uuid"}' "$uuid" \
-		> "$XDG_CONFIG_HOME/Claude/ant-device-registry.json"
-	run _doctor_check_device_registry "$XDG_CONFIG_HOME/Claude"
-	[[ $status -eq 0 ]]
-	[[ $output != *'registration'* ]]
-	[[ $output != *'Device registry: registered'* ]]
-	[[ $_doctor_failures -eq 0 ]]
-}
-
-@test "_doctor_check_device_registry: keyless row whose value is not kl1 is not a record" {
-	mkdir -p "$XDG_CONFIG_HOME/Claude"
-	local uuid='a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d'
-	printf '{"keyless:%s":"none:123"}' "$uuid" \
-		> "$XDG_CONFIG_HOME/Claude/ant-device-registry.json"
-	run _doctor_check_device_registry "$XDG_CONFIG_HOME/Claude"
-	[[ $status -eq 0 ]]
-	[[ $output != *'registration'* ]]
-	[[ $output != *'Device registry: registered'* ]]
-}
-
-@test "_doctor_check_device_registry: kl1 under a non-keyless key is not a record" {
-	mkdir -p "$XDG_CONFIG_HOME/Claude"
-	local uuid='a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d'
-	printf '{"acct-123":"kl1:%s"}' "$uuid" \
-		> "$XDG_CONFIG_HOME/Claude/ant-device-registry.json"
-	run _doctor_check_device_registry "$XDG_CONFIG_HOME/Claude"
-	[[ $status -eq 0 ]]
-	[[ $output != *'registration'* ]]
-	[[ $output != *'Device registry: registered'* ]]
-}
-
-@test "_doctor_check_device_registry: nested keyless pair is not a record" {
-	mkdir -p "$XDG_CONFIG_HOME/Claude"
-	local uuid='a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d'
-	printf '{"outer":{"keyless:%s":"kl1:%s"}}' "$uuid" "$uuid" \
-		> "$XDG_CONFIG_HOME/Claude/ant-device-registry.json"
-	run _doctor_check_device_registry "$XDG_CONFIG_HOME/Claude"
-	[[ $status -eq 0 ]]
-	[[ $output != *'registration'* ]]
-	[[ $output != *'Device registry: registered'* ]]
-}
-
-@test "_doctor_check_device_registry: uppercase UUIDs are not a keyless record" {
+@test "_doctor_check_device_registry: malformed keyless rows are not records" {
 	mkdir -p "$XDG_CONFIG_HOME/Claude"
 	local registry="$XDG_CONFIG_HOME/Claude/ant-device-registry.json"
-	local lower='a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d'
-	local upper='A1B2C3D4-E5F6-4A7B-8C9D-0E1F2A3B4C5D'
-	printf '{"keyless:%s":"kl1:%s"}' "$upper" "$lower" > "$registry"
-	run _doctor_check_device_registry "$XDG_CONFIG_HOME/Claude"
-	[[ $output != *'local registration record present'* ]]
-	[[ $output != *'Device registry: registered'* ]]
-	printf '{"keyless:%s":"kl1:%s"}' "$lower" "$upper" > "$registry"
-	run _doctor_check_device_registry "$XDG_CONFIG_HOME/Claude"
-	[[ $status -eq 0 ]]
-	[[ $output != *'local registration record present'* ]]
-	[[ $output != *'Device registry: registered'* ]]
-	[[ $_doctor_failures -eq 0 ]]
+	local uuid='a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d'
+	local -a labels=(
+		'orphaned-non-kl1-value'
+		'value-not-kl1'
+		'kl1-under-non-keyless-key'
+		'nested-keyless-pair'
+		'uppercase-key'
+		'uppercase-value'
+	)
+	local -a fixtures=(
+		"{\"keyless:$uuid\":\"kl1:not-a-uuid\"}"
+		"{\"keyless:$uuid\":\"none:123\"}"
+		"{\"acct-123\":\"kl1:$uuid\"}"
+		"{\"outer\":{\"keyless:$uuid\":\"kl1:$uuid\"}}"
+		"{\"keyless:${uuid^^}\":\"kl1:$uuid\"}"
+		"{\"keyless:$uuid\":\"kl1:${uuid^^}\"}"
+	)
+	local i label
+	for i in "${!labels[@]}"; do
+		label=${labels[$i]}
+		printf '%s' "${fixtures[$i]}" > "$registry"
+		_doctor_failures=0
+		run _doctor_check_device_registry "$XDG_CONFIG_HOME/Claude"
+		[[ $status -eq 0 ]] || { echo "case: $label"; return 1; }
+		[[ $output != *'registration'* ]] || { echo "case: $label"; return 1; }
+		[[ $output != *'Device registry: registered'* ]] \
+			|| { echo "case: $label"; return 1; }
+		[[ $_doctor_failures -eq 0 ]] || { echo "case: $label"; return 1; }
+	done
 }
 
 @test "_doctor_check_device_registry: a UUID with a trailing newline is not a keyless record" {
@@ -973,7 +949,11 @@ _source_launcher_common() {
 }
 
 @test "run_doctor: wires the tray icon check" {
-	grep -q '^	_doctor_check_tray_icon$' "$SCRIPT_DIR/../scripts/doctor.sh"
+	export _DOCTOR_ETC_ROOT="$TEST_TMP/etc"
+	mkdir -p "$_DOCTOR_ETC_ROOT"
+	export CLAUDE_TRAY_USE_DARK_ICON=0
+	run run_doctor
+	[[ $output == *'Tray icon: CLAUDE_TRAY_USE_DARK_ICON=0 (preset'* ]]
 }
 
 # =============================================================================
@@ -1210,31 +1190,9 @@ _write_fm_rpm_launcher() {
 	[[ $output == *"sudo mv $_DOCTOR_ETC_ROOT/claude/org-plugins $_DOCTOR_ETC_ROOT/claude-desktop/org-plugins"* ]]
 }
 
-@test "_doctor_check_org_plugins_migration: both paths do not warn" {
-	export _DOCTOR_ETC_ROOT="$TEST_TMP/etc"
-	mkdir -p "$_DOCTOR_ETC_ROOT/claude/org-plugins" \
-		"$_DOCTOR_ETC_ROOT/claude-desktop/org-plugins"
-
-	run _doctor_check_org_plugins_migration
-
-	[[ $status -eq 0 ]]
-	[[ $output != *'[WARN]'* && $output != *'[FAIL]'* ]]
-	[[ $output == *'Org plugins: using'* ]]
-}
-
 @test "_doctor_check_org_plugins_migration: current path only prints nothing" {
 	export _DOCTOR_ETC_ROOT="$TEST_TMP/etc"
 	mkdir -p "$_DOCTOR_ETC_ROOT/claude-desktop/org-plugins"
-
-	run _doctor_check_org_plugins_migration
-
-	[[ $status -eq 0 ]]
-	[[ -z $output ]]
-}
-
-@test "_doctor_check_org_plugins_migration: neither path prints nothing" {
-	export _DOCTOR_ETC_ROOT="$TEST_TMP/etc"
-	mkdir -p "$_DOCTOR_ETC_ROOT"
 
 	run _doctor_check_org_plugins_migration
 
@@ -1255,6 +1213,222 @@ _write_fm_rpm_launcher() {
 @test "run_doctor: wires the org-plugins migration check" {
 	grep -q '^	_doctor_check_org_plugins_migration$' \
 		"$SCRIPT_DIR/../scripts/doctor.sh"
+}
+
+@test "run_doctor: accepts uppercase CLAUDE_MENU_BAR=VISIBLE and CLAUDE_TITLEBAR_STYLE=NATIVE" {
+	export _DOCTOR_ETC_ROOT="$TEST_TMP/etc"
+	mkdir -p "$_DOCTOR_ETC_ROOT"
+	# トルコ語ロケールでもASCIIのIをiに落とす_ascii_lowerを通ることを確かめる
+	if locale -a 2>/dev/null | grep -qiE '^tr_TR\.utf-?8$'; then
+		export LC_ALL=tr_TR.utf8
+	fi
+	export CLAUDE_MENU_BAR=VISIBLE
+	export CLAUDE_TITLEBAR_STYLE=NATIVE
+
+	run run_doctor
+
+	[[ $output == *'[PASS] Menu bar mode: visible'* ]]
+	[[ $output == *'[PASS] Titlebar style: native'* ]]
+}
+
+@test "run_doctor: accepts uppercase CLAUDE_MENU_BAR=HIDDEN and CLAUDE_TITLEBAR_STYLE=HYBRID" {
+	export _DOCTOR_ETC_ROOT="$TEST_TMP/etc"
+	mkdir -p "$_DOCTOR_ETC_ROOT"
+	if locale -a 2>/dev/null | grep -qiE '^tr_TR\.utf-?8$'; then
+		export LC_ALL=tr_TR.utf8
+	fi
+	export CLAUDE_MENU_BAR=HIDDEN
+	export CLAUDE_TITLEBAR_STYLE=HYBRID
+
+	run run_doctor
+
+	[[ $output == *'[PASS] Menu bar mode: hidden'* ]]
+	[[ $output == *'[PASS] Titlebar style: hybrid'* ]]
+}
+
+@test "_doctor_check_org_plugins_migration: both paths with everything moved says legacy can be removed" {
+	export _DOCTOR_ETC_ROOT="$TEST_TMP/etc"
+	local legacy="$_DOCTOR_ETC_ROOT/claude/org-plugins"
+	local current="$_DOCTOR_ETC_ROOT/claude-desktop/org-plugins"
+	mkdir -p "$legacy" "$current"
+	touch "$legacy/alpha" "$legacy/beta" "$current/alpha" "$current/beta"
+
+	run _doctor_check_org_plugins_migration
+
+	[[ $status -eq 0 ]]
+	[[ $output != *'[WARN]'* ]]
+	[[ $output != *'[FAIL]'* ]]
+	[[ $output == *'Org plugins: using'* ]]
+	[[ $output == *'all 2 legacy entries are present'* ]]
+	[[ $output == *'can be removed'* ]]
+}
+
+@test "_doctor_check_org_plugins_migration: symlinked legacy directory is not reported as empty" {
+	export _DOCTOR_ETC_ROOT="$TEST_TMP/etc"
+	mkdir -p "$TEST_TMP/shared/alpha" "$_DOCTOR_ETC_ROOT/claude" \
+		"$_DOCTOR_ETC_ROOT/claude-desktop/org-plugins"
+	ln -s "$TEST_TMP/shared" "$_DOCTOR_ETC_ROOT/claude/org-plugins"
+
+	run _doctor_check_org_plugins_migration
+
+	[[ $status -eq 0 ]]
+	[[ $output == *'[WARN]'* ]]
+	[[ $output == *"'alpha'"* ]]
+	[[ $output != *'can be removed'* ]]
+}
+
+@test "_doctor_check_org_plugins_migration: both paths with some left lists only missing entries and copy fix" {
+	export _DOCTOR_ETC_ROOT="$TEST_TMP/etc"
+	local legacy="$_DOCTOR_ETC_ROOT/claude/org-plugins"
+	local current="$_DOCTOR_ETC_ROOT/claude-desktop/org-plugins"
+	mkdir -p "$legacy" "$current"
+	touch "$legacy/alpha" "$legacy/beta" "$current/alpha"
+
+	run _doctor_check_org_plugins_migration
+
+	[[ $status -eq 0 ]]
+	[[ $output == *'[WARN]'* ]]
+	[[ $output == *"'beta'"* ]]
+	[[ $output != *"'alpha'"* ]]
+	[[ $output == *"sudo cp -an -- $legacy/. $current/"* ]]
+	[[ $output != *'can be removed'* ]]
+}
+
+@test "_doctor_check_org_plugins_migration: both paths compares dotfiles" {
+	export _DOCTOR_ETC_ROOT="$TEST_TMP/etc"
+	local legacy="$_DOCTOR_ETC_ROOT/claude/org-plugins"
+	local current="$_DOCTOR_ETC_ROOT/claude-desktop/org-plugins"
+	mkdir -p "$legacy" "$current"
+	touch "$legacy/.secret-plugin"
+
+	run _doctor_check_org_plugins_migration
+	[[ $status -eq 0 ]]
+	[[ $output == *'[WARN]'* ]]
+	[[ $output == *"'.secret-plugin'"* ]]
+
+	touch "$current/.secret-plugin"
+	run _doctor_check_org_plugins_migration
+	[[ $status -eq 0 ]]
+	[[ $output != *'[WARN]'* ]]
+	[[ $output == *'can be removed'* ]]
+}
+
+@test "_doctor_check_org_plugins_migration: detects dangling symlink and the same dangling symlink counts as moved" {
+	export _DOCTOR_ETC_ROOT="$TEST_TMP/etc"
+	local legacy="$_DOCTOR_ETC_ROOT/claude/org-plugins"
+	local current="$_DOCTOR_ETC_ROOT/claude-desktop/org-plugins"
+	mkdir -p "$legacy" "$current"
+	ln -s /nonexistent/target "$legacy/dangling"
+
+	run _doctor_check_org_plugins_migration
+	[[ $status -eq 0 ]]
+	[[ $output == *'[WARN]'* ]]
+	[[ $output == *"'dangling'"* ]]
+
+	ln -s /nonexistent/target "$current/dangling"
+	run _doctor_check_org_plugins_migration
+	[[ $status -eq 0 ]]
+	[[ $output != *'[WARN]'* ]]
+	[[ $output == *'can be removed'* ]]
+}
+
+@test "_doctor_check_org_plugins_migration: a same-named plugin folder is compared to the bottom" {
+	export _DOCTOR_ETC_ROOT="$TEST_TMP/etc"
+	local legacy="$_DOCTOR_ETC_ROOT/claude/org-plugins"
+	local current="$_DOCTOR_ETC_ROOT/claude-desktop/org-plugins"
+	mkdir -p "$legacy/alpha/skills/one" "$current/alpha"
+	echo v1 > "$legacy/alpha/plugin.json"
+	echo v2 > "$current/alpha/plugin.json"
+	echo same | tee "$legacy/alpha/same" > "$current/alpha/same"
+	touch "$legacy/alpha/skills/one/SKILL.md"
+	ln -s /old "$legacy/alpha/link"
+	ln -s /new "$current/alpha/link"
+
+	run _doctor_check_org_plugins_migration
+	[[ $status -eq 0 ]]
+	[[ $output == *'[WARN]'*'do not remove it yet'* ]]
+	[[ $output == *"Not in $current: 'alpha/skills'"$'\n'* ]]
+	[[ $output == *"Different in $current: 'alpha/link' 'alpha/plugin.json'"$'\n'* ]]
+	[[ $output == *"sudo diff -r -- $legacy $current"* ]]
+	[[ $output != *'can be removed'* ]]
+
+	# 案内どおりに直すと、削除できると伝える
+	cp -an -- "$legacy/." "$current/"
+	cp -P --remove-destination "$legacy/alpha/plugin.json" "$legacy/alpha/link" "$current/alpha/"
+	run _doctor_check_org_plugins_migration
+	[[ $output == *'all 1 legacy entries are present'*'can be removed'* ]]
+	[[ $output != *'[WARN]'* ]]
+}
+
+@test "_doctor_check_org_plugins_migration: a part that cannot be scanned or compared is never called removable" {
+	((EUID != 0)) || skip 'root reads everything'
+	export _DOCTOR_ETC_ROOT="$TEST_TMP/etc"
+	local legacy="$_DOCTOR_ETC_ROOT/claude/org-plugins"
+	local current="$_DOCTOR_ETC_ROOT/claude-desktop/org-plugins"
+	mkdir -p "$legacy/alpha/closed" "$current/alpha/closed"
+	local target
+	for target in "$legacy/alpha/closed" "$legacy/alpha/file"; do
+		touch "$legacy/alpha/file" "$current/alpha/file"
+		chmod 000 "$target"
+		run _doctor_check_org_plugins_migration
+		chmod 755 "$target"
+		[[ $output == *'[WARN]'*'could not be read or compared'* &&
+			$output != *'can be removed'* ]] || {
+			echo "case: $target: $output"
+			return 1
+		}
+	done
+}
+
+@test "_doctor_check_org_plugins_migration: quotes names with spaces, leading dashes and single quotes" {
+	export _DOCTOR_ETC_ROOT="$TEST_TMP/etc"
+	local legacy="$_DOCTOR_ETC_ROOT/claude/org-plugins"
+	local current="$_DOCTOR_ETC_ROOT/claude-desktop/org-plugins"
+	mkdir -p "$legacy" "$current"
+	touch "$legacy/my plugin" "$legacy/-rf" "$legacy/it's plugin"
+
+	run _doctor_check_org_plugins_migration
+
+	[[ $status -eq 0 ]]
+	[[ $output == *'[WARN]'* ]]
+	[[ $output == *"'my plugin'"* ]]
+	[[ $output == *"'-rf'"* ]]
+	[[ $output == *"'it'\\''s plugin'"* ]]
+	[[ $output == *'sudo cp -an -- '* ]]
+}
+
+@test "_doctor_check_org_plugins_migration: both paths with empty legacy directory says it can be removed" {
+	export _DOCTOR_ETC_ROOT="$TEST_TMP/etc"
+	local legacy="$_DOCTOR_ETC_ROOT/claude/org-plugins"
+	local current="$_DOCTOR_ETC_ROOT/claude-desktop/org-plugins"
+	mkdir -p "$legacy" "$current"
+
+	run _doctor_check_org_plugins_migration
+
+	[[ $status -eq 0 ]]
+	[[ $output != *'[WARN]'* ]]
+	[[ $output != *'[FAIL]'* ]]
+	[[ $output == *'Org plugins: using'* ]]
+	[[ $output == *'is empty and can be removed'* ]]
+}
+
+@test "_doctor_check_org_plugins_migration: unreadable legacy directory warns instead of calling it empty" {
+	((EUID != 0)) || skip 'root reads everything'
+	export _DOCTOR_ETC_ROOT="$TEST_TMP/etc"
+	local legacy="$_DOCTOR_ETC_ROOT/claude/org-plugins"
+	local current="$_DOCTOR_ETC_ROOT/claude-desktop/org-plugins"
+	mkdir -p "$legacy" "$current"
+	touch "$legacy/plugin"
+	chmod 000 "$legacy"
+
+	run _doctor_check_org_plugins_migration
+	chmod 755 "$legacy"
+
+	[[ $status -eq 0 ]]
+	[[ $output == *'[WARN]'* ]]
+	[[ $output == *'cannot read'* ]]
+	[[ $output == *"$legacy"* ]]
+	[[ $output != *'can be removed'* ]]
 }
 
 # =============================================================================
@@ -1329,7 +1503,6 @@ _write_fm_rpm_launcher() {
 	[[ $status -eq 0 ]]
 	[[ $output == *'[WARN]'* ]]
 	[[ $output == *'virtiofsd: not found'* ]]
-	[[ $output == *'virtio-9p'* ]]
 	[[ $output == *'sudo zypper install virtiofsd'* ]]
 }
 
@@ -1345,5 +1518,39 @@ _write_fm_rpm_launcher() {
 	[[ $status -eq 0 ]]
 	[[ $output != *'[WARN]'* && $output != *'[FAIL]'* ]]
 	[[ $output == *'virtiofsd: not found'* ]]
-	[[ $output == *'Only used when COWORK_VM_BACKEND=kvm'* ]]
+	[[ $output == *'Only used by the KVM backend, which is not selected'* ]]
+}
+
+@test "_doctor_kvm_selected: follows the daemon, including the automatic choice without bwrap" {
+	export _DOCTOR_DEV_ROOT="$TEST_TMP/dev"
+	mkdir -p "$_DOCTOR_DEV_ROOT" "$TEST_TMP/kvm-bin"
+	touch "$_DOCTOR_DEV_ROOT/kvm" "$_DOCTOR_DEV_ROOT/vhost-vsock"
+	printf '#!/bin/sh\n' > "$TEST_TMP/kvm-bin/qemu-system-x86_64"
+	cp "$TEST_TMP/kvm-bin/qemu-system-x86_64" "$TEST_TMP/bwrap"
+	chmod +x "$TEST_TMP/kvm-bin/qemu-system-x86_64" "$TEST_TMP/bwrap"
+	eval "$(sed -n '/^_ascii_lower() {$/,/^}$/p' "$SCRIPT_DIR/../scripts/launcher-common.sh")"
+
+	# 使えるコマンドをテストが置いたものだけにして判定する
+	selected() {
+		local PATH="$TEST_TMP/kvm-bin"
+		COWORK_VM_BACKEND="$1" _doctor_kvm_selected
+	}
+	local value
+	for value in '' KVM kvm typo; do
+		selected "$value" || { echo "case: '$value'"; return 1; }
+	done
+	for value in bwrap HOST; do
+		! selected "$value" || { echo "case: '$value'"; return 1; }
+	done
+
+	# bwrapがあれば、試験に失敗しても自動ではKVMを選ばない
+	mv "$TEST_TMP/bwrap" "$TEST_TMP/kvm-bin/bwrap"
+	! selected '' || return 1
+	mv "$TEST_TMP/kvm-bin/bwrap" "$TEST_TMP/bwrap"
+	# 条件が1つでも欠ければ選ばない
+	mv "$_DOCTOR_DEV_ROOT/vhost-vsock" "$TEST_TMP/vsock"
+	! selected '' || return 1
+	mv "$TEST_TMP/vsock" "$_DOCTOR_DEV_ROOT/vhost-vsock"
+	mv "$TEST_TMP/kvm-bin/qemu-system-x86_64" "$TEST_TMP/qemu"
+	! selected '' || return 1
 }

@@ -431,6 +431,18 @@ function extractBlock(str, startIdx, open = '{') {
 // unaffected. Two sites: flag each; a non-fatal WARNING fires if either
 // misses, so a half-applied build surfaces in CI's WARNING grep.
 // ============================================================
+// Is the VM-image download driver guarded (Patch 1c-A)? Shared by the
+// already-applied check and the strict check. Only a guard right before the
+// driver's own log counts: another function may carry the same one.
+const downloadLog = '[downloadVM] Download already in progress';
+const downloadDriverDone = (src) => {
+    const idx = src.indexOf(downloadLog);
+    if (idx === -1) return false;
+    const before = src.substring(Math.max(0, idx - 600), idx);
+    return /if\(await [\w$]+\(\),process\.platform==="linux"\|\|[\w$]+\(\)\.status!=="supported"\)return!1;[^{}]{0,240}$/.test(before) ||
+        /process\.platform==="linux"\|\|\([\w$]+==null\?void 0:[\w$]+\.status\)!=="supported"\)\?!1:(?:(?!\bfunction\b)[^])*$/.test(before) ||
+        /process\.platform!=="linux"&&[\w$]+\(\)\.status==="supported"&&\((?:(?!\bfunction\b)[^])*$/.test(before);
+};
 {
     let dlDriverDone = false, warmDone = false;
 
@@ -439,11 +451,18 @@ function extractBlock(str, startIdx, open = '{') {
     // the same function, confirming this is the VM-image driver gate.
     const dlGateRe =
         /(\([\w$]+==null\?void 0:[\w$]+\.status\)!=="supported")\?!1:/;
-    if (/process\.platform==="linux"\|\|\([\w$]+==null\?void 0:[\w$]+\.status\)!=="supported"\)\?!1:/.test(code) ||
-        /process\.platform!=="linux"&&[\w$]+\(\)\.status==="supported"&&\(/.test(code)) {
+    const earlyRe =
+        /if\s*\(\s*await\s+([\w$]+)\(\)\s*,\s*([\w$]+)\(\)\.status\s*!==\s*"supported"\s*\)\s*return\s*!1\s*;(?=[^{}]{0,240}?\[downloadVM\] Download already in progress)/;
+    if (downloadDriverDone(code)) {
         console.log('  VM-download Linux block already applied (Patch 1c-A)');
         alreadyCount++;
         dlDriverDone = true;
+    } else if (earlyRe.test(code)) {
+        code = code.replace(earlyRe,
+            'if(await $1(),process.platform==="linux"||$2().status!=="supported")return!1;');
+        console.log('  Patched early-return VM-download driver to skip on Linux');
+        dlDriverDone = true;
+        patchCount++;
     } else if (dlGateRe.test(code) &&
         code.includes('[downloadVM] Download already in progress')) {
         code = code.replace(dlGateRe,
@@ -1965,8 +1984,7 @@ if (strict) {
     requirePatch('Patch 1b (support evaluator)',
         /if\(process\.platform==="linux"\)return\{status:"supported"\};(?:const|let) [\w$]+=(?:"win32"|process\.platform)/.test(code));
     requirePatch('Patch 1c-A (VM download driver)',
-        /process\.platform==="linux"\|\|\([\w$]+==null\?void 0:[\w$]+\.status\)!=="supported"\)\?!1:/.test(code) ||
-        /process\.platform!=="linux"&&[\w$]+\(\)\.status==="supported"&&\(/.test(code));
+        downloadDriverDone(code));
     requirePatch('Patch 1c-B (warm prefetch)',
         /if\(process\.platform==="linux"\|\|(?:![\w$]+\|\|)?[\w$]+\.status!=="supported"\)\{/.test(code));
     requirePatch('Patch 2 (vmClient load gate)',
@@ -2058,13 +2076,13 @@ install_node_pty() {
 		pty_src_dir="$node_pty_dir"
 	else
 		# アプリ自身がoptionalDependenciesで宣言しているリリースを入れる
-		# 1.2.0-beta.14は上流がビルドした
+		# 1.2.0-beta.18は上流がビルドした
 		# prebuilds/linux-<arch>/pty.nodeを同梱している
 		# npmのlatest (1.1.0)はWindowsとmacOS向けしか持たず
 		# node-gypでのビルドが必要になる
 		# このバージョンはバンドルのoptionalDependenciesにある
 		# node-ptyの指定と揃えておく
-		local pty_version='1.2.0-beta.14'
+		local pty_version='1.2.0-beta.18'
 
 		node_pty_build_dir="$work_dir/node-pty-build"
 		mkdir -p "$node_pty_build_dir" || exit 1
@@ -2158,6 +2176,12 @@ install_node_pty() {
 		cp -r --no-preserve=mode "$pty_src_dir/$pty_native_rel" \
 			"$app_staging_dir/app.asar.contents/node_modules/node-pty/$(dirname "$pty_native_rel")/" || exit 1
 		node_pty_native_rel="$pty_native_rel"
+		# 上流がunpacked側に置くnode-ptyはWindows専用である
+		# (conpty/OpenConsole.exe、conpty.dllなど)
+		# asar側を差し替えた後に残すと、finalize_app_asarの詰め直し検査が
+		# app.asar.contentsに無いファイルとして中断する
+		rm -rf -- "$app_staging_dir/app.asar.unpacked/node_modules/node-pty" \
+			|| exit 1
 		echo "node-pty $pty_native_rel staged (will be unpacked during asar pack)"
 		echo 'node-pty JavaScript files copied'
 	elif [[ -z $pty_src_dir ]]; then

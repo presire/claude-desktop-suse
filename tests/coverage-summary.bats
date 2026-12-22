@@ -36,8 +36,9 @@ write_kcov_json() {
 	local second_total="${4:-$(( total / 2 ))}"
 	local first_covered=$(( covered - second_covered ))
 	local first_total=$(( total - second_total ))
-	mkdir -p "$cov/bats/kcov-merged"
-	cat > "$cov/bats/kcov-merged/coverage.json" <<-EOF
+	local dir="${case_cov:-$cov}"
+	mkdir -p "$dir/bats/kcov-merged"
+	cat > "$dir/bats/kcov-merged/coverage.json" <<-EOF
 	{
 	  "files": [
 	    {"file": "/repo/scripts/a.sh", "percent_covered": "50.00", "covered_lines": "$first_covered", "total_lines": "$first_total"},
@@ -76,23 +77,26 @@ lcov_record() {
 # @param $2 LHの値
 #
 write_lcov() {
-	mkdir -p "$cov/c8"
-	lcov_record scripts/cowork-vm-service.js "$1" "$2" > "$cov/c8/lcov.info"
+	local dir="${case_cov:-$cov}"
+	mkdir -p "$dir/c8"
+	lcov_record scripts/cowork-vm-service.js "$1" "$2" > "$dir/c8/lcov.info"
 }
 
 #
 # @brief 全スイートが通ったBATSの状態ファイルを書く
 #
 write_bats_ok() {
+	local dir="${case_cov:-$cov}"
 	printf 'setup=ok\nsuites_total=2\nsuite_ok=a.bats\nsuite_ok=b.bats\nloop=done\nmerge=started\nmerge=ok\n' \
-		> "$cov/bats-status"
+		> "$dir/bats-status"
 }
 
 #
 # @brief 成功したc8の状態ファイルを書く
 #
 write_c8_ok() {
-	printf 'setup=ok\nrun=ok\nexit_code=0\n' > "$cov/c8-status"
+	local dir="${case_cov:-$cov}"
+	printf 'setup=ok\nrun=ok\nexit_code=0\n' > "$dir/c8-status"
 }
 
 #
@@ -127,6 +131,19 @@ row_of() {
 	[[ $status -eq 0 ]]
 	[[ $(row_of 'BATS') == *'| 6 | 14 | 42.9% |' ]]
 	[[ $(row_of 'Cowork') == *'| 10 | 10 | 100.0% |' ]]
+}
+
+@test "a status file is read correctly under tr_TR" {
+	locale -a 2>/dev/null | grep -qixE 'tr_TR\.utf-?8' \
+		|| skip 'tr_TR.UTF-8 locale not installed'
+	write_bats_ok
+	write_kcov_json 190 1084
+	write_c8_ok
+	write_lcov 3849 1225
+
+	LC_ALL=tr_TR.UTF-8 run bash "$summary" "$cov"
+	[[ $status -eq 0 ]]
+	[[ $(row_of 'BATS') == *'| complete: 2/2 suites passed | 190 | 1084 | 17.5% |' ]]
 }
 
 @test "a missing coverage directory reports both rows as not run" {
@@ -270,45 +287,37 @@ row_of() {
 	[[ $(row_of 'Cowork') == *'| report missing | n/a | n/a | n/a |' ]]
 }
 
-@test "a corrupt coverage.json is reported as corrupt rather than 0%" {
-	write_bats_ok
-	mkdir -p "$cov/bats/kcov-merged"
-	printf '{"files": [\n  {"file": "/repo/a.sh", "covered_lines": "5"' \
-		> "$cov/bats/kcov-merged/coverage.json"
+@test "corrupt kcov coverage.json reports are not trusted" {
+	local label case_cov
+	local want='| report corrupt (coverage.json unreadable) | n/a | n/a | n/a |'
+	for label in truncated disagreeing-totals broken-tail totals-exceed-lines; do
+		case_cov="$BATS_TEST_TMPDIR/coverage-$label"
+		mkdir -p "$case_cov"
+		write_bats_ok
+		mkdir -p "$case_cov/bats/kcov-merged"
+		case $label in
+			truncated)
+				printf '{"files": [\n  {"file": "/repo/a.sh", "covered_lines": "5"' \
+					> "$case_cov/bats/kcov-merged/coverage.json"
+				;;
+			disagreeing-totals)
+				write_kcov_json 190 1084
+				sed -i 's/"covered_lines": 190,/"covered_lines": 191,/' \
+					"$case_cov/bats/kcov-merged/coverage.json"
+				;;
+			broken-tail)
+				printf '{\n  "files": [\n    {"file": oops},\n  ],\n  "covered_lines": 1,\n  "total_lines": 2,\n  "command": ""\n}\n' \
+					> "$case_cov/bats/kcov-merged/coverage.json"
+				;;
+			totals-exceed-lines)
+				write_kcov_json 20 10
+				;;
+		esac
 
-	run bash "$summary" "$cov"
-	[[ $status -eq 0 ]]
-	[[ $(row_of 'BATS') == *'| report corrupt (coverage.json unreadable) | n/a | n/a | n/a |' ]]
-}
-
-@test "kcov totals that disagree with the per-file sums are treated as corrupt" {
-	write_bats_ok
-	write_kcov_json 190 1084
-	sed -i 's/"covered_lines": 190,/"covered_lines": 191,/' "$cov/bats/kcov-merged/coverage.json"
-
-	run bash "$summary" "$cov"
-	[[ $status -eq 0 ]]
-	[[ $(row_of 'BATS') == *'| report corrupt (coverage.json unreadable) | n/a | n/a | n/a |' ]]
-}
-
-@test "broken JSON with a well-formed tail is treated as corrupt" {
-	write_bats_ok
-	mkdir -p "$cov/bats/kcov-merged"
-	printf '{\n  "files": [\n    {"file": oops},\n  ],\n  "covered_lines": 1,\n  "total_lines": 2,\n  "command": ""\n}\n' \
-		> "$cov/bats/kcov-merged/coverage.json"
-
-	run bash "$summary" "$cov"
-	[[ $status -eq 0 ]]
-	[[ $(row_of 'BATS') == *'| report corrupt (coverage.json unreadable) | n/a | n/a | n/a |' ]]
-}
-
-@test "kcov totals larger than the line count are treated as corrupt" {
-	write_bats_ok
-	write_kcov_json 20 10
-
-	run bash "$summary" "$cov"
-	[[ $status -eq 0 ]]
-	[[ $(row_of 'BATS') == *'| report corrupt (coverage.json unreadable) | n/a | n/a | n/a |' ]]
+		run bash "$summary" "$case_cov"
+		[[ $status -eq 0 ]] || { echo "case: $label status=$status"; return 1; }
+		[[ $(row_of 'BATS') == *"$want"* ]] || { echo "case: $label row"; return 1; }
+	done
 }
 
 @test "a kcov report with zero instrumented lines is not shown as 0%" {
@@ -408,47 +417,41 @@ row_of() {
 	[[ $(row_of 'Cowork') == *'| report has no record for scripts/cowork-vm-service.js | n/a | n/a | n/a |' ]]
 }
 
-@test "a duplicated daemon record is corrupt rather than double counted" {
-	write_c8_ok
-	mkdir -p "$cov/c8"
-	{
-		lcov_record scripts/cowork-vm-service.js 10 4
-		lcov_record scripts/cowork-vm-service.js 10 4
-	} > "$cov/c8/lcov.info"
+@test "corrupt lcov records are reported as corrupt" {
+	local label case_cov
+	local want='| report corrupt (lcov.info unreadable) | n/a | n/a | n/a |'
+	for label in duplicated-record lf-lh-disagree lh-above-lf truncated; do
+		case_cov="$BATS_TEST_TMPDIR/coverage-$label"
+		mkdir -p "$case_cov"
+		write_c8_ok
+		mkdir -p "$case_cov/c8"
+		case $label in
+			duplicated-record)
+				{
+					lcov_record scripts/cowork-vm-service.js 10 4
+					lcov_record scripts/cowork-vm-service.js 10 4
+				} > "$case_cov/c8/lcov.info"
+				;;
+			lf-lh-disagree)
+				printf 'TN:\nSF:scripts/cowork-vm-service.js\nDA:1,0\nLF:1\nLH:1\nend_of_record\n' \
+					> "$case_cov/c8/lcov.info"
+				;;
+			lh-above-lf)
+				write_lcov 10 11
+				;;
+			truncated)
+				printf 'TN:\nSF:scripts/cowork-vm-service.js\nDA:1,1\nLF:1\n' \
+					> "$case_cov/c8/lcov.info"
+				;;
+		esac
 
-	run bash "$summary" "$cov"
-	[[ $status -eq 0 ]]
-	[[ $(row_of 'Cowork') == *'| report corrupt (lcov.info unreadable) | n/a | n/a | n/a |' ]]
-}
-
-@test "LF and LH that disagree with the DA lines are reported as corrupt" {
-	write_c8_ok
-	mkdir -p "$cov/c8"
-	printf 'TN:\nSF:scripts/cowork-vm-service.js\nDA:1,0\nLF:1\nLH:1\nend_of_record\n' > "$cov/c8/lcov.info"
-
-	run bash "$summary" "$cov"
-	[[ $status -eq 0 ]]
-	[[ $(row_of 'Cowork') == *'| report corrupt (lcov.info unreadable) | n/a | n/a | n/a |' ]]
-	[[ $output != *'100.0%'* ]]
-}
-
-@test "an lcov record with LH above LF is reported as corrupt" {
-	write_c8_ok
-	write_lcov 10 11
-
-	run bash "$summary" "$cov"
-	[[ $status -eq 0 ]]
-	[[ $(row_of 'Cowork') == *'| report corrupt (lcov.info unreadable) | n/a | n/a | n/a |' ]]
-}
-
-@test "a truncated lcov record is reported as corrupt" {
-	write_c8_ok
-	mkdir -p "$cov/c8"
-	printf 'TN:\nSF:scripts/cowork-vm-service.js\nDA:1,1\nLF:1\n' > "$cov/c8/lcov.info"
-
-	run bash "$summary" "$cov"
-	[[ $status -eq 0 ]]
-	[[ $(row_of 'Cowork') == *'| report corrupt (lcov.info unreadable) | n/a | n/a | n/a |' ]]
+		run bash "$summary" "$case_cov"
+		[[ $status -eq 0 ]] || { echo "case: $label status=$status"; return 1; }
+		[[ $(row_of 'Cowork') == *"$want"* ]] || { echo "case: $label row"; return 1; }
+		if [[ $label == lf-lh-disagree ]]; then
+			[[ $output != *'100.0%'* ]] || { echo "case: $label forbid=100.0%"; return 1; }
+		fi
+	done
 }
 
 @test "status values cannot inject extra table cells" {

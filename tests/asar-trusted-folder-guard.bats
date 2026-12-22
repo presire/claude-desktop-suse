@@ -72,7 +72,7 @@ sha() {
 	patch_asar_trusted_folder_guard >/dev/null
 	grep -qF 'addTrustedFolder(folder){if(folder.endsWith(".asar"))return;' \
 		"$main_js"
-	[[ $(grep -cF 'if(e.endsWith(".asar"))return null;' "$main_js") -eq 1 ]]
+	[[ $(grep -oF 'if(e.endsWith(".asar"))return null;' "$main_js" | wc -l) -eq 1 ]]
 	node --check "$main_js"
 }
 

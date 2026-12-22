@@ -232,6 +232,8 @@ URL:            https://claude.ai
 
 # Disable automatic dependency scanning (we bundle everything)
 AutoReqProv:    no
+# diffutilsのcmpはランチャーがバックアップとエントリの比較に使う
+Requires:       diffutils
 
 # Disable debug package generation
 %define debug_package %{nil}

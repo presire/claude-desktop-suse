@@ -72,7 +72,7 @@ cd claude-desktop-suse
 ### Claudeのバージョン
 
 デフォルトでは、ビルドはパッチスクリプトの検証対象であるClaudeリリースをダウンロードして  
-(`scripts/setup/detect-host.sh`の`CLAUDE_PINNED_VERSION`、現在は`18.35363.2`)、
+(`scripts/setup/detect-host.sh`の`CLAUDE_PINNED_VERSION`、現在は`19.39161.7`)、
 対象アーキテクチャ用に固定されたSHA-256と照合します。  
 (詳しくは、[D-005](DECISIONS.md#d-005--builds-default-to-a-verified-claude-release)を参照)  
 
@@ -186,7 +186,26 @@ SKIPとして報告され、スイートを失敗させません。
 `release.yml`はディストリビューションごとにRPMを公開し、ファイル名は`*.opensuse-leap-16.0.rpm`、`*.opensuse-leap-16.1.rpm`、`*.opensuse-tumbleweed.rpm`になります。  
 `.github/workflows/test-flags.yml`はビルドフラグを検査し、`shellcheck.yml`はactionlintも実行します。
 `.github/workflows/coverage.yml`は、情報提供用の行カバレッジ (Batsスイートはkcov、Coworkデーモンはc8) をジョブサマリに出力します。カバレッジの閾値で合否は決めず、計測が信頼できる行にだけ数値を表示します。
+プルリクエストでは、変更行のうちテストが実行していない行も表示します (`tools/coverage-diff.py`)。
 workflowの`ubuntu-24.04`指定は`tests/workflow-runner-pin.bats`で検証します。
+
+下記の2つも情報提供用のワークフローで、週1回、手動、および対象を変更したプルリクエストで実行します。  
+どちらもマージを妨げず、ツールは手元でも実行できます。  
+
+- `.github/workflows/mutation.yml`は`tools/mutation-test.py`を実行します。`tools/mutation-targets.conf`にあるスクリプトを、  
+  作業用のコピー上で1か所ずつ壊して、どのテストも気付かなかった変更を一覧にします。  
+  ログの文言の変更等、問題のないものも含まれるため、合格点は設けていません。  
+- `.github/workflows/flaky.yml`は`tools/flaky-check.sh`を実行します。Batsスイートを異なる条件  
+  (実行順、並列実行、タイムゾーン、ロケール、umask、空白を含むパス、最小限の環境変数、デスクトップセッションの環境変数) で繰り返して、  
+  結果が変わるテストを一覧にします。  
+
+```bash
+# 対象を1つだけ検査する (batsとpython3が必要)
+python3 tools/mutation-test.py --only updater --out /tmp/mutation-report
+
+# いくつかの条件を比較する (--listで全ての条件を表示)
+tools/flaky-check.sh --conditions baseline,reverse,session-env --out /tmp/flaky-report
+```
 
 RPMスイートはrootとして実行します。  
 AppImageはFUSEマウントチェックのため、`/dev/fuse`と`SYS_ADMIN`を取得して、非特権ユーザとして実行します。  
@@ -211,7 +230,8 @@ Claude DesktopはWindows向けに配布されているElectronアプリケーシ
    ファイルはパスではなく`MZ`ヘッダで判定されるため、この手順はx64とarm64で同じです。  
    再パック不変性チェックは、1つでも`app.asar.unpacked`に到達した場合にビルドを失敗させます。  
    その他のWindowsペイロード (`github-mcp-server.exe`、`msalruntime*.dll`) はNodeモジュールではないため、同梱されたまま残します。  
-   nupkgが`app.asar.unpacked`に置いた`.node`以外のファイルは、すべて再パックの`--unpack`の対象に加えます。  
+   Windows版node-ptyのディレクトリは、Linux版node-ptyを組み込むときに取り除きます。  
+   それ以外で、nupkgが`app.asar.unpacked`に置いた`.node`以外のファイルは、すべて再パックの`--unpack`の対象に加えます。  
    それが`app.asar`の中に取り込まれた場合は、ビルドを失敗させます。
 4. Linux固有のパッチを適用する (フレーム修正、トレイ統合、Coworkモード)
 5. 次のいずれかとして再パッケージする:  

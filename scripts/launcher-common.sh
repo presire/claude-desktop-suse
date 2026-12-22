@@ -57,6 +57,21 @@ setup_logging() {
 }
 
 #
+# @brief 文字列をASCII規則だけで小文字にする
+# @param $1 変換する文字列
+# @stdout 小文字にした文字列
+# @note ${var,,}はロケールに従うため、tr_TRでは大文字のIが
+#       dotless i (ı)になり、NIRIがnırı、CINNAMONがcınnamonになって
+#       判定から漏れる (#997)
+#       LC_ALL=Cを関数内だけに設定してASCIIの範囲だけで変換する
+# @note doctor.shも呼ぶため名前は変えない
+#
+_ascii_lower() {
+	local LC_ALL=C
+	printf '%s' "${1,,}"
+}
+
+#
 # @brief ランチャーのログに1行追記する
 # @param $1... 追記するメッセージ
 # @global log_file 追記先のログファイル (参照のみ)
@@ -70,7 +85,9 @@ setup_logging() {
 log_message() {
 	[[ -n ${log_file:-} ]] || return 0
 	local msg="$*"
-	if [[ "${msg,,}" == *claude://* ]]; then
+	# CLAUDE://のような大文字表記も拾えるよう、ASCIIの各文字を
+	# 大文字小文字のどちらでも一致させる (tr_TRでもIの変換に左右されない)
+	if [[ $msg == *[Cc][Ll][Aa][Uu][Dd][Ee]://* ]]; then
 		msg=$(printf '%s' "$msg" \
 			| sed -E 's#(claude://[^ ?#]*)([?#])[^ ]*#\1\2<redacted>#gI')
 	fi
@@ -160,7 +177,7 @@ detect_display_backend() {
 	if [[ $is_wayland == true && $use_x11_on_wayland == true \
 		&& $wayland_override != '0' ]]; then
 		local desktop="${XDG_CURRENT_DESKTOP:-}"
-		desktop="${desktop,,}"
+		desktop=$(_ascii_lower "$desktop")
 
 		if [[ -n "${NIRI_SOCKET:-}" || "$desktop" == *niri* ]]; then
 			log_message "Niri detected - forcing native Wayland"
@@ -187,7 +204,7 @@ check_display() {
 #
 _resolve_titlebar_style() {
 	local raw="${CLAUDE_TITLEBAR_STYLE:-hybrid}"
-	raw="${raw,,}"
+	raw=$(_ascii_lower "$raw")
 	case "$raw" in
 		hybrid|hidden|native) echo "$raw" ;;
 		*) echo 'hybrid' ;;
@@ -910,7 +927,8 @@ _is_cowork_fallback_daemon() {
 
 	case ${argv[0]##*/} in
 		# パッチのforkと手動起動が使うインタプリタ
-		electron | node | nodejs)
+		# openSUSEの/usr/bin/nodeはnode24などの版付き実体をexecし直す
+		electron | node | nodejs | node[0-9] | node[0-9][0-9])
 			;;
 		*)
 			# それ以外は対象外
@@ -1096,7 +1114,7 @@ _is_claude_extension_server() {
 
 	case ${argv[0]##*/} in
 		# システムのランタイムで動くサーバー
-		node | python* | uv | uvx | bun | deno)
+		node | node[0-9] | node[0-9][0-9] | python* | uv | uvx | bun | deno)
 			;;
 		# 同梱のElectronをNodeとして動かす場合
 		electron | claude-desktop)
@@ -1336,7 +1354,7 @@ backup_user_config() {
 		flat="${flat//\//__}"
 		newest="$backup_dir/$flat.1"
 
-		[[ -f $newest ]] && cmp -s "$src" "$newest" && continue
+		[[ -f $newest ]] && _same_text_file "$src" "$newest" && continue
 
 		for (( i = keep - 1; i >= 1; i-- )); do
 			[[ -f "$backup_dir/$flat.$i" ]] && \
@@ -1346,6 +1364,39 @@ backup_user_config() {
 		cp -f "$src" "$newest" 2>/dev/null && \
 			log_message "Backed up $flat (keep $keep)"
 	done
+}
+
+#
+# @brief cmp (diffutils) がPATH上にあるかを確認する
+# @return 0 = ある、1 = ない
+# @note テストからホストの有無を差し替えられるよう関数にしてある
+#
+_have_cmp() {
+	command -v cmp >/dev/null 2>&1
+}
+
+#
+# @brief 2つのテキストファイルの内容が同じかを確認する
+# @param $1 比較するファイルのパス
+# @param $2 比較するファイルのパス
+# @return 0 = 同じ内容、1 = 異なるか読めない
+# @note cmpがあればcmp -sを使い、無ければbashで比較する
+# @note cmpが無いホスト (diffutilsの入っていないAppImage環境など) でも
+#       毎回の起動で同じエントリを書き直したり、バックアップの世代を
+#       進めたりしないようにする (#997)
+# @note bashでの比較は小さくNULを含まないテキスト (デスクトップエントリと
+#       バックアップ対象のJSON) を想定し、末尾の改行だけの違いは無視する
+#
+_same_text_file() {
+	if _have_cmp; then
+		cmp -s "$1" "$2"
+		return
+	fi
+	[[ -f $1 && -f $2 ]] || return 1
+	local a b
+	a=$(< "$1") || return 1
+	b=$(< "$2") || return 1
+	[[ $a == "$b" ]]
 }
 
 # AUTO-1、アプリは「ログイン時に起動」が有効なとき
@@ -1572,7 +1623,7 @@ ensure_portal_app_id_entry() {
 			"$PORTAL_ENTRY_MARKER"
 	} > "$tmp" || { rm -f "$tmp"; return 0; }
 
-	if [[ $ours == true ]] && cmp -s "$tmp" "$entry"; then
+	if [[ $ours == true ]] && _same_text_file "$tmp" "$entry"; then
 		rm -f "$tmp"
 		return 0
 	fi
@@ -1771,6 +1822,8 @@ _file_manager_entries() {
 #       アイコンテーマへ書く名前なので、/を含む値は受け付けない
 _file_manager_entry_icon() {
 	local entry="$1" line
+	# tr_TRでは[A-Za-z]がiに一致しないため、ASCIIの範囲に固定する
+	local LC_ALL=C
 	while IFS= read -r line; do
 		[[ $line == Icon=* ]] || continue
 		line="${line#Icon=}"
@@ -1822,7 +1875,7 @@ _heal_file_manager_entry() {
 		done < "$entry" > "$tmp"
 	} 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 1; }
 
-	if cmp -s "$tmp" "$entry"; then
+	if _same_text_file "$tmp" "$entry"; then
 		rm -f "$tmp"
 		return 1
 	fi
@@ -1904,7 +1957,10 @@ _ensure_file_manager_icon() {
 	[[ -n $src && -f $src ]] || return 0
 
 	if sys=$(_file_manager_system_icon "$icon_name"); then
-		if cmp -s "$src" "$dest" && rm -f "$dest" 2>/dev/null; then
+		# バイナリ同士の比較のため、cmpが無い場合は比較を飛ばす
+		# 自前のアイコンと確かめられない以上、複製は残す (#997)
+		if _have_cmp && cmp -s "$src" "$dest" \
+			&& rm -f "$dest" 2>/dev/null; then
 			log_message "Removed file-manager icon $dest" \
 				"(system icon $sys)"
 		fi
@@ -2282,13 +2338,14 @@ setup_tray_icon_env() {
 	fi
 
 	local desktop="${XDG_CURRENT_DESKTOP:-}"
-	[[ ${desktop,,} == *cinnamon* ]] || return 0
+	desktop=$(_ascii_lower "$desktop")
+	[[ $desktop == *cinnamon* ]] || return 0
 	command -v gsettings &>/dev/null || return 0
 
 	local theme
 	theme=$(gsettings get org.cinnamon.theme name 2>/dev/null) || return 0
 	theme=${theme//\'/}
-	[[ ${theme,,} == *dark* ]] || return 0
+	[[ $(_ascii_lower "$theme") == *dark* ]] || return 0
 
 	export CLAUDE_TRAY_USE_DARK_ICON=1
 	log_message \

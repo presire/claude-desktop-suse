@@ -46,21 +46,6 @@ QW_PART2='_.info("[QuickEntry] Creating new chat with submit_quick_entry");n1()|
 # パッチ2がshow()呼び出しの手前に差し込む、KDE向けの条件式
 QW_GATE='(!exports.mainWindow||exports.mainWindow.isDestroyed()?!1:exports.mainWindow.isVisible())'
 
-@test "quick-window: part 2 anchor in a sibling chunk is patched there" {
-	main_js="$BUNDLE_DIR/index.chunk-main.js"
-	local submit_js="$BUNDLE_DIR/index.chunk-submit.js"
-	printf '%s' "$QW_PART1" > "$main_js"
-	printf '%s' "$QW_PART2" > "$submit_js"
-
-	run patch_quick_window
-	[[ $status -eq 0 ]]
-	[[ $output == *'Patched 1 quick entry show() calls'* ]]
-	grep -qF 'er.blur(),er.hide()' "$main_js"
-	grep -qF "$QW_GATE" "$submit_js"
-	run grep -qF 'exports.mainWindow' "$main_js"
-	[[ $status -ne 0 ]]
-}
-
 @test "quick-window: part 1 in main and part 2 in a sibling are both patched" {
 	main_js="$BUNDLE_DIR/index.chunk-main.js"
 	local submit_js="$BUNDLE_DIR/index.chunk-abc123.js"
@@ -71,10 +56,13 @@ QW_GATE='(!exports.mainWindow||exports.mainWindow.isDestroyed()?!1:exports.mainW
 	run patch_quick_window
 	[[ $status -eq 0 ]]
 	[[ $output == *'Found quick window variable: er'* ]]
+	[[ $output == *'Patched 1 quick entry show() calls'* ]]
 	[[ $output == *'KDE-gated n1()/exports.mainWindow.isVisible()'* ]]
 	[[ $output != *'WARNING'* ]]
 	grep -qF 'er.blur(),er.hide()' "$main_js"
 	grep -qF "$QW_GATE" "$submit_js"
+	run grep -qF 'exports.mainWindow' "$main_js"
+	[[ $status -ne 0 ]]
 }
 
 @test "quick-window: anchor in two sibling chunks fails the build" {
@@ -142,6 +130,19 @@ async function vga({prompt:e,images:t,filePaths:r,chatId:a}){let{requestQuickWin
 _.info("[QuickEntry] Creating new chat with submit_quick_entry");P2s();
 _.info("[QuickEntry] Creating new chat with submit_quick_entry");Z2s();'
 
+# 19.39161.7のQuick Entry契約を写した固定データ
+# 公開はgetterのexportではなく依存注入の登録になり、添付送信の入口は
+# 登録先の取得関数g2()から分割代入する
+QW_DI_REG='m2({activateQuickEntryWindow:w2s,newChatBlockedBy:n2s,requestQuickWindowDismissWithPayload:j2s,showMainWindowForSend:x2s,stampSubmission:A2s});'
+QW_DI='Il.QUICK_ENTRY),S7.setAlwaysOnTop(!0,"pop-up-menu"),S7.webContents;N6()||S7.hide();
+'"$QW_DI_REG"'
+function b2s(e){Qz(),e.show(),e.focus()}
+function x2s(){!V||V.isDestroyed()||b2s(V)}
+function j2s(e,t,n,r=!1){r||x2s()}
+async function vga({prompt:e,images:t,filePaths:r,chatId:a}){let{requestQuickWindowDismissWithPayload:o,showMainWindowForSend:s,stampSubmission:c}=g2(),l=c(),u=r.length>0;u&&s(),N.info("Quick entry submitted",{});o({},l,{},u)}
+_.info("[QuickEntry] Creating new chat with submit_quick_entry");P2s();
+_.info("[QuickEntry] Creating new chat with submit_quick_entry");Z2s();'
+
 @test "quick-window: 7.37095.0 modern contract passes both parts without touching the submit log" {
 	main_js="$BUNDLE_DIR/index.chunk-main.js"
 	printf '%s' "$QW_MODERN" > "$main_js"
@@ -167,32 +168,32 @@ _.info("[QuickEntry] Creating new chat with submit_quick_entry");Z2s();'
 	[[ $(sha256sum "$main_js" | cut -d' ' -f1) == "$before" ]]
 }
 
-# Oracle round-2 MAJOR #1 : 添付条件を反転した !u&&s() は、添付がない場合に
-# show() を呼ぶ契約であり、添付付き送信の窓口ではない
-@test "quick-window: a negated attachment gate cannot prove the show contract" {
+# Oracle round-2 MAJOR #1 : 添付条件を反転した !u&&s() や、長さ0の判定
+# u=r.length===0;u&&s() は、添付がない場合にshow()を呼ぶ契約であり、
+# 添付付き送信の窓口ではない
+@test "quick-window: an inverted attachment gate cannot prove the show contract" {
 	main_js="$BUNDLE_DIR/index.chunk-main.js"
-	printf '%s' "$QW_MODERN" | sed 's/u&&s()/!u\&\&s()/' > "$main_js"
-
-	run patch_quick_window
-	[[ $status -ne 0 ]]
-	[[ $output == *'[FAIL] Quick window Part 2 could not be proven'* ]]
-	[[ $output == *'attachment show() is not gated on attached files'* ]]
-	grep -qF 'N.info("Quick entry submitted"' "$main_js"
-	grep -qF 'S7.blur(),S7.hide()' "$main_js"
-}
-
-# Oracle round-2 MAJOR #1 : 長さ0の判定 u=r.length===0;u&&s() も反転条件で
-# あり、添付ありのときに show() を呼ばない
-@test "quick-window: a zero-length attachment gate cannot prove the show contract" {
-	main_js="$BUNDLE_DIR/index.chunk-main.js"
-	printf '%s' "$QW_MODERN" | sed 's/u=r.length>0;u&&s()/u=r.length===0;u\&\&s()/' > "$main_js"
-
-	run patch_quick_window
-	[[ $status -ne 0 ]]
-	[[ $output == *'[FAIL] Quick window Part 2 could not be proven'* ]]
-	[[ $output == *'attachment show() is not gated on attached files'* ]]
-	grep -qF 'u=r.length===0;u&&s()' "$main_js"
-	grep -qF 'S7.blur(),S7.hide()' "$main_js"
+	# 4つ組 : ケース名、固定データ、置換前、置換後
+	local -a cases=(
+		'negated gate' "$QW_MODERN" 'u&&s()' '!u&&s()'
+		'zero-length gate' "$QW_MODERN" 'u=r.length>0;u&&s()' 'u=r.length===0;u&&s()'
+		'negated gate with the injected registration' "$QW_DI" 'u&&s()' '!u&&s()'
+	)
+	local i base from to
+	for (( i = 0; i < ${#cases[@]}; i += 4 )); do
+		base=${cases[i + 1]} from=${cases[i + 2]} to=${cases[i + 3]}
+		printf '%s' "${base/"$from"/"$to"}" > "$main_js"
+		run patch_quick_window
+		if [[ $status -eq 0 ]] ||
+			[[ $output != *'[FAIL] Quick window Part 2 could not be proven'* ]] ||
+			[[ $output != *'attachment show() is not gated on attached files'* ]] ||
+			! grep -qF "$to" "$main_js" ||
+			! grep -qF 'N.info("Quick entry submitted"' "$main_js" ||
+			! grep -qF 'S7.blur(),S7.hide()' "$main_js"; then
+			echo "case: ${cases[i]}: $output"
+			return 1
+		fi
+	done
 }
 
 # Oracle MAJOR #3 : 本物のdismiss呼び出しが消えても、N.info( の中の o( を
@@ -249,4 +250,52 @@ _.info("[QuickEntry] Creating new chat with submit_quick_entry");Z2s();'
 	[[ $status -ne 0 ]]
 	[[ $output == *'[FAIL] Expected exactly one unpatched quick window hide() site'* ]]
 	cmp "$main_js" "$BATS_TEST_TMPDIR/main.before"
+}
+
+#
+# @brief 依存注入の固定データを書き、Part 2が指定の理由で失敗することを確かめる
+# @param $1 mainのチャンクへ書く内容
+# @param $2 出力に含まれるはずの失敗理由
+#
+assert_di_part2_fails() {
+	main_js="$BUNDLE_DIR/index.chunk-main.js"
+	printf '%s' "$1" > "$main_js"
+
+	run patch_quick_window
+	[[ $status -ne 0 ]]
+	[[ $output == *'[FAIL] Quick window Part 2 could not be proven'* ]]
+	[[ $output == *"$2"* ]]
+}
+
+@test "quick-window: 19.39161.7 injected registration is proven and the rerun is byte-identical" {
+	main_js="$BUNDLE_DIR/index.chunk-main.js"
+	printf '%s' "$QW_DI" > "$main_js"
+
+	run patch_quick_window
+	[[ $status -eq 0 ]]
+	[[ $output == *'Modern Quick Entry contract verified'* ]]
+	[[ $output == *'showMainWindowForSend -> x2s -> b2s(V).show()'* ]]
+	[[ $output == *'j2s -> x2s'* ]]
+	grep -qF 'S7.blur(),S7.hide()' "$main_js"
+	cp "$main_js" "$BATS_TEST_TMPDIR/main.first"
+
+	run patch_quick_window
+	[[ $status -eq 0 ]]
+	[[ $output == *'Modern Quick Entry contract verified'* ]]
+	cmp "$main_js" "$BATS_TEST_TMPDIR/main.first"
+}
+
+@test "quick-window: a focus-gated show function fails with the injected registration" {
+	assert_di_part2_fails "${QW_DI/b2s(V)\}/V.isFocused()\&\&b2s(V)\}}" \
+		'x2s is focus-gated'
+}
+
+@test "quick-window: two injected registrations fail closed" {
+	assert_di_part2_fails "$QW_DI$QW_DI_REG" \
+		'showMainWindowForSend export pair count=2'
+}
+
+@test "quick-window: a destructuring alone is not counted as a registration" {
+	assert_di_part2_fails "${QW_DI/"$QW_DI_REG"/}" \
+		'showMainWindowForSend export pair count=0'
 }

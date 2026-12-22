@@ -62,6 +62,9 @@ jobs:
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           persist-credentials: false
+          # On pull_request this is the merge commit; its first parent is
+          # the base, which the changed-lines step diffs against.
+          fetch-depth: 2
 
       - name: Set up Node.js
         id: setup-node
@@ -245,6 +248,33 @@ jobs:
           C8_SETUP_OUTCOME: ${{ steps.c8-setup.outcome }}
         run: ./tools/coverage-summary.sh coverage >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Changed-lines coverage
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        timeout-minutes: 3
+        # Which lines this PR adds or changes that no test runs. The
+        # checkout is the merge commit, so HEAD^1..HEAD is exactly the
+        # PR's change, numbered as in the tree that was measured. The
+        # report goes to the job summary, the artifact and ::notice
+        # annotations (which show on the Files tab); nothing comments on
+        # the PR.
+        run: |
+          mkdir -p coverage || exit 1
+          git diff --unified=0 --no-color HEAD^1 HEAD > coverage/pr.diff || exit 1
+          # The launcher's suite sources a copy from $TEST_TMP, so kcov's
+          # figures for the tracked file do not reflect its tests.
+          launcher_why='its BATS suite runs a copy from a temp dir that'
+          launcher_why+=' kcov does not attribute to this file'
+          python3 tools/coverage-diff.py --diff coverage/pr.diff \
+            --cobertura coverage/bats/kcov-merged/cobertura.xml \
+            --lcov coverage/c8/lcov.info \
+            --scope scripts/ --scope build.sh --scope tools/ \
+            --not-measured "scripts/launcher-common.sh=$launcher_why" \
+            --json coverage/changed-lines.json \
+            --annotations coverage/changed-lines.notices \
+            >> "$GITHUB_STEP_SUMMARY" || exit 1
+          cat coverage/changed-lines.notices || exit 1
+
       - name: Upload coverage reports
         if: always()
         continue-on-error: true
@@ -259,5 +289,7 @@ jobs:
             coverage/bats/kcov-merged/coverage.json
             coverage/c8/lcov.info
             coverage/c8/lcov-report/
+            coverage/pr.diff
+            coverage/changed-lines.json
           if-no-files-found: warn
           retention-days: 14

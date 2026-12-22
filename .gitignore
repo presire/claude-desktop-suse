@@ -11,6 +11,9 @@ reference/
 # Node modules
 node_modules/
 
+# Python bytecode
+__pycache__/
+
 # OS-specific files
 .DS_Store
 Thumbs.db

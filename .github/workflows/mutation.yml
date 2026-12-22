@@ -1,0 +1,121 @@
+name: Mutation
+run-name: |
+  Mutation: ${{
+    github.event_name == 'pull_request' && format('PR #{0} by @{1} - {2}', github.event.pull_request.number, github.actor, github.event.pull_request.title) ||
+    format('{0} triggered by @{1}', github.event_name, github.actor)
+  }}
+
+# Mutation testing for the scripts listed in tools/mutation-targets.conf.
+# Break the code; if no covering test goes red, the mutant survives.
+# Every surviving mutant is listed in the job summary. Some survivors are
+# equivalent mutants, so there is no threshold, every measuring step is
+# continue-on-error, and the job is not meant to be a required check.
+#
+# On pull requests only targets whose script, covering tests or tooling
+# the PR touches are mutated; weekly and manual runs cover every target.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "scripts/**"
+      - "tests/**"
+      - "tools/mutation-*"
+      - ".github/workflows/mutation.yml"
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mutation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mutation:
+    name: Mutation testing (informational)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+
+    steps:
+      - name: Checkout repository
+        timeout-minutes: 5
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          # On pull_request this is the merge commit; its first parent is
+          # the base, which --changed diffs against.
+          fetch-depth: 2
+
+      - name: Set up Node.js
+        timeout-minutes: 3
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: Install BATS, Python and acorn
+        timeout-minutes: 10
+        run: |
+          sudo apt-get update || exit 1
+          sudo apt-get install -y --no-install-recommends bats python3 || exit 1
+          npm install --no-save --package-lock=false --ignore-scripts acorn@8.19.0 || exit 1
+
+      - name: Pick targets
+        id: targets
+        timeout-minutes: 2
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [[ $EVENT == pull_request ]]; then
+            # On pull_request the checkout is the merge commit, so its
+            # first parent is the base and this diff is the PR's change.
+            changed=$(git diff --name-only HEAD^1 HEAD | tr '\n' ' ') || exit 1
+            # A change to the tool, its targets or this workflow can
+            # move every target's result, so run them all.
+            if [[ " $changed" =~ \ (tools/mutation-|\.github/workflows/mutation\.yml) ]]; then
+              echo 'args=' >> "$GITHUB_OUTPUT" || exit 1
+            else
+              echo "args=--changed $changed" >> "$GITHUB_OUTPUT" || exit 1
+            fi
+          else
+            echo 'args=' >> "$GITHUB_OUTPUT" || exit 1
+          fi
+
+      - name: Run mutation testing
+        continue-on-error: true
+        # All targets take about 45 core-minutes on a fast desktop CPU.
+        timeout-minutes: 50
+        env:
+          TARGET_ARGS: ${{ steps.targets.outputs.args }}
+          # The tool copies tracked files into scratch trees, so point
+          # covering tests at the workspace's installed acorn.
+          CLAUDE_DESKTOP_ACORN_NODE_PATH: ${{ github.workspace }}/node_modules
+        run: |
+          status=0
+          # shellcheck disable=SC2086 # TARGET_ARGS is a word list
+          python3 tools/mutation-test.py --jobs "$(nproc)" \
+            --out mutation-report $TARGET_ARGS || status=$?
+          exit "$status"
+
+      - name: Write job summary
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          if [[ -f mutation-report/summary.md ]]; then
+            cat mutation-report/summary.md >> "$GITHUB_STEP_SUMMARY" || exit 1
+          else
+            echo 'No mutation report was produced.' >> "$GITHUB_STEP_SUMMARY" || exit 1
+          fi
+
+      - name: Upload report
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mutation-report
+          path: mutation-report/
+          if-no-files-found: ignore
+          retention-days: 14

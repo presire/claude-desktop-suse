@@ -62,7 +62,7 @@ write_shim_src() {
 
 # CRLFの正規化 (issue #499)
 
-@test "copy_cowork_resources: strips CRLF from Windows-encoded shim" {
+@test "copy_cowork_resources: stages a Windows-encoded shim as executable LF bash" {
 	write_shim_src crlf
 
 	# ステージングを実行する前に、元のファイルが本当にCRLFであることを確認する
@@ -80,15 +80,7 @@ write_shim_src() {
 	# 配置した複製にキャリッジリターンが1つも残っていないこと
 	run grep -c $'\r' "$dest"
 	[[ "$status" -eq 1 ]]
-}
 
-@test "copy_cowork_resources: staged shim is executable and bash-parsable" {
-	write_shim_src crlf
-
-	run copy_cowork_resources
-	[[ "$status" -eq 0 ]]
-
-	local dest="$electron_resources_dest/cowork-plugin-shim.sh"
 	[[ -x "$dest" ]]
 
 	# CRLFが残っているとbash -nは $'\r': command not found で失敗していた

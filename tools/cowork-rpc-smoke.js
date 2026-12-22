@@ -150,7 +150,7 @@ function startDaemon(dirs) {
             reject(new Error(`daemon did not listen within ${START_TIMEOUT_MS}ms`));
         }, START_TIMEOUT_MS);
         const onData = () => {
-            const match = state.stdout.match(/Service started on (\S+)/);
+            const match = state.stdout.match(/Service started on (.+)\n/);
             if (match) {
                 clearTimeout(timer);
                 child.stdout.off('data', onData);

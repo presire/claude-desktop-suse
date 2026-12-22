@@ -148,7 +148,7 @@ function startDaemon(backend, extraEnv) {
 			reject(new Error('daemon start timeout stderr=' + stderr));
 		}, 5000);
 		const onData = () => {
-			const match = stdout.match(/Service started on (\S+)/);
+			const match = stdout.match(/Service started on (.+)\n/);
 			if (match) {
 				clearTimeout(timer);
 				resolve(match[1]);
@@ -209,13 +209,20 @@ function makeReader(socket) {
 		buffer = Buffer.concat([buffer, data]);
 		pump();
 	});
+	// No reply can follow a close, so do not sit out the timeout.
+	socket.on('close', () => {
+		for (const waiter of waiters.splice(0)) {
+			clearTimeout(waiter.timer);
+			waiter.reject(new Error('connection closed'));
+		}
+	});
 
 	return {
 		next(timeoutMs) {
 			const timeout = timeoutMs || 5000;
 			if (queued.length) return Promise.resolve(queued.shift());
 			return new Promise((resolve, reject) => {
-				const waiter = { resolve, timer: null };
+				const waiter = { resolve, reject, timer: null };
 				waiter.timer = setTimeout(() => {
 					const index = waiters.indexOf(waiter);
 					if (index >= 0) waiters.splice(index, 1);
@@ -448,6 +455,269 @@ async function framingSuite() {
 	}
 }
 
+// Fake the two things KvmBackend refuses to start without: a virtiofsd
+// that creates its socket, and a smol-bin image. Returns the virtiofsd path.
+function fakeKvmDeps(binDir, bundleDir) {
+	const virtiofsd = path.join(binDir, 'virtiofsd');
+	fs.writeFileSync(virtiofsd,
+		'#!/bin/sh\nfor a; do case "$a" in\n'
+		+ '--socket-path=*) : > "${a#--socket-path=}" ;;\nesac; done\n'
+		+ 'exec tail -f /dev/null\n', { mode: 0o755 });
+	fs.writeFileSync(path.join(bundleDir, 'smol-bin.qcow2'), '');
+	return virtiofsd;
+}
+
+async function waitRunning(socket, reader, label) {
+	const deadline = Date.now() + 5000;
+	let running = false;
+	while (!running && Date.now() < deadline) {
+		const reply = await rpc(socket, reader, 'isRunning', {});
+		running = reply.result.running;
+	}
+	assertEqual(running, true, label);
+}
+
+// The guest side, as recorded from the real guest image: it answers with
+// {result, error}, reports the exit code as `code`, drops its first
+// connection after updating itself and only then mounts /sessions.
+async function kvmGuestSuite() {
+	const home = isolatedHome();
+	const { KvmBackend } = require(SERVICE);
+	const events = [];
+	const backend = new KvmBackend((event) => events.push(event));
+	backend.bridgeSock = path.join(home, 'bridge.sock');
+	backend.guestReadyInterval = 5;
+	backend._startVsockBridge = () => {};
+	const requests = [];
+	let handler = null;
+	const connectGuest = async () => {
+		const socket = await connect(backend.bridgeSock);
+		const reader = makeReader(socket);
+		(async () => {
+			for (;;) {
+				const msg = await reader.next(60000);
+				requests.push(msg);
+				handler(msg, (body) => socket.write(
+					frame({ type: 'response', id: msg.id, ...body })), socket);
+			}
+		})().catch(() => {});
+		return socket;
+	};
+
+	// Readiness: an error reply, a dropped connection, then success.
+	let probes = 0;
+	const reconnected = deferred();
+	handler = (msg, reply, socket) => {
+		probes += 1;
+		if (probes === 1) {
+			reply({ result: { totalBytes: 0 }, error: { code: -1,
+				message: 'statfs /sessions: no such file or directory' } });
+		} else if (probes === 2) {
+			socket.destroy();
+			backend._guestConn.once('close', () => {
+				connectGuest().then(reconnected.resolve, reconnected.reject);
+			});
+		} else {
+			reply({ result: { totalBytes: 1, sessions: [] } });
+		}
+	};
+	const token = backend._beginStartup();
+	const connected = backend._waitForGuest(token);
+	await new Promise((resolve) => {
+		backend._bridgeServer.once('listening', resolve);
+	});
+	await connectGuest();
+	await withDeadline(connected, 1000, 'guest: connected');
+	assertDeepEqual(backend.isGuestConnected(), { connected: false },
+		'guest: not reported connected before it is ready');
+	await withDeadline(
+		backend._waitForGuestReady(token, Date.now() + 5000), 6000,
+		'guest: ready');
+	const guest = await reconnected.promise;
+	assertEqual(probes, 3, 'guest: a dropped request fails at once');
+	assertDeepEqual(backend.isGuestConnected(), { connected: true },
+		'guest: reported connected once ready');
+
+	// Mounts are sent relative to /, symlinks resolved, bad ones reported.
+	const offHome = fs.realpathSync(fs.mkdtempSync(path.join(ROOT, 'off-')));
+	fs.mkdirSync(path.join(home, 'proj'));
+	fs.symlinkSync(offHome, path.join(home, 'link'));
+	const rel = (p) => path.relative('/', p);
+	const realHome = fs.realpathSync(home);
+	handler = (msg, reply) => reply({ result: { id: 'p1', success: true } });
+	const spawned = await backend.spawn({ id: 'p1', additionalMounts: {
+		proj: { path: rel(path.join(home, 'proj')), mode: 'rwd' },
+		link: { path: rel(path.join(home, 'link')), mode: 'ro' },
+		gone: { path: rel(path.join(offHome, 'none')), mode: 'ro' },
+	} });
+	assertDeepEqual(spawned.failedMounts, ['gone'],
+		'guest: rejected mount reported');
+	assertDeepEqual(requests.at(-1).params.additionalMounts, {
+		proj: { path: rel(path.join(realHome, 'proj')), mode: 'rwd' },
+		link: { path: rel(offHome), mode: 'ro' },
+	}, 'guest: mounts sent relative to the share root');
+
+	handler = (msg, reply) => reply(
+		{ result: { mountPoint: '/sessions/s/mnt/late', success: true } });
+	assertDeepEqual(await backend.mountPath({ processId: 'p1',
+		subpath: rel(offHome), mountName: 'late', mode: 'ro' }),
+	{ guestPath: '/sessions/s/mnt/late' }, 'guest: mountPath result');
+	assertEqual(requests.at(-1).method, 'mountPath',
+		'guest: mountPath reaches the guest');
+	const sent = requests.length;
+	await assertRejects(backend.mountPath({ processId: 'p1',
+		subpath: 'proc/1', mountName: 'x' }), 'guest: forbidden mountPath',
+	'mountPath rejected: forbidden path: /proc/1');
+	assertEqual(requests.length, sent, 'guest: forbidden path not forwarded');
+
+	// The exit code survives and the process is forgotten.
+	assertDeepEqual(backend.isProcessRunning({ id: 'p1' }),
+		{ running: true }, 'guest: running before exit');
+	guest.write(frame({ type: 'event', event: 'exit',
+		params: { id: 'p1', code: 7, peakBytes: 5 } }));
+	const deadline = Date.now() + 2000;
+	while (!events.some((e) => e.type === 'exit') && Date.now() < deadline) {
+		await new Promise((resolve) => setImmediate(resolve));
+	}
+	assertDeepEqual(events.find((e) => e.type === 'exit'),
+		{ type: 'exit', id: 'p1', peakBytes: 5, exitCode: 7 },
+		'guest: exit code');
+	assertDeepEqual(backend.isProcessRunning({ id: 'p1' }),
+		{ running: false }, 'guest: not running after exit');
+
+	// A guest error reaches the client; the host is not read instead.
+	const refused = { result: { success: false },
+		error: { code: -1, message: 'no space left on device' } };
+	handler = (msg, reply) => reply(refused);
+	await assertRejects(backend.spawn({ id: 'p2' }), 'guest: spawn error',
+		'no space left on device');
+	assertDeepEqual(backend.isProcessRunning({ id: 'p2' }),
+		{ running: false }, 'guest: failed spawn is not running');
+	fs.writeFileSync(path.join(home, 'secret'), 'host');
+	assertDeepEqual(await backend.readFile(
+		{ filePath: path.join(home, 'secret') }),
+	{ error: 'no space left on device' }, 'guest: refused read stays refused');
+
+	// A refused SDK install is not reported as success, and stays pending
+	// for the next spawn when it was refused on the way there.
+	const sdk = { sdkSubpath: rel(home), version: '1.2.3' };
+	await assertRejects(backend.installSdk(sdk), 'guest: sdk refused',
+		'no space left on device');
+	backend._pendingSdkInstall = sdk;
+	await assertRejects(backend.spawn({ id: 'p3' }), 'guest: spawn without sdk',
+		'no space left on device');
+	assertEqual(requests.at(-1).method, 'installSdk',
+		'guest: nothing spawned without the sdk');
+	handler = (msg, reply) => reply({ result: { success: true } });
+	await backend.spawn({ id: 'p3' });
+	assertDeepEqual(requests.slice(-2).map((r) => r.method),
+		['installSdk', 'spawn'], 'guest: sdk retried before the spawn');
+	assertEqual(backend._pendingSdkInstall, null, 'guest: sdk no longer pending');
+
+	// After the start, a lost connection is not ready until it is probed again.
+	backend.guestStarted = true;
+	const closed = new Promise((resolve) => {
+		backend._guestConn.once('close', resolve);
+	});
+	guest.destroy();
+	await closed;
+	const probed = deferred();
+	let answer = null;
+	handler = (msg, reply) => { answer = reply; probed.resolve(msg.method); };
+	const second = await connectGuest();
+	assertEqual(await withDeadline(probed.promise, 2000, 'guest: reprobe'),
+		'getSessionsDiskInfo', 'guest: probed after a reconnect');
+	assertDeepEqual(backend.isGuestConnected(), { connected: false },
+		'guest: not ready before the probe is answered');
+	answer({ result: { totalBytes: 1 } });
+	const readyBy = Date.now() + 2000;
+	while (!backend.isGuestConnected().connected && Date.now() < readyBy) {
+		await new Promise((resolve) => setImmediate(resolve));
+	}
+	assertDeepEqual(backend.isGuestConnected(), { connected: true },
+		'guest: ready again after the reconnect');
+
+	// A silent guest cannot hold the wait past its deadline or a stop.
+	handler = () => {};
+	await assertRejects(withDeadline(
+		backend._waitForGuestReady(token, Date.now() + 50), 2000,
+		'guest: deadline'), 'guest: silent guest',
+	'VM guest did not become ready in time');
+	const waiting = backend._waitForGuestReady(token, Date.now() + 60000);
+	token.cancel();
+	await withDeadline(waiting, 2000, 'guest: stop during a probe');
+
+	backend._endStartup(token);
+	second.destroy();
+	await new Promise((resolve) => backend._bridgeServer.close(resolve));
+}
+
+// startVM shares / through virtiofsd, and names what is missing instead of
+// booting a guest that can never become ready.
+async function kvmShareSuite() {
+	const home = isolatedHome();
+	const binDir = path.join(home, 'bin');
+	const bundleDir = path.join(home, 'bundle');
+	fs.mkdirSync(binDir);
+	fs.mkdirSync(bundleDir);
+	fs.writeFileSync(path.join(binDir, 'qemu-img'),
+		'#!/bin/sh\nexit 0\n', { mode: 0o755 });
+	process.env.PATH = binDir + ':' + process.env.PATH;
+	fs.writeFileSync(path.join(bundleDir, 'rootfs.qcow2'), '');
+	const { KvmBackend } = require(SERVICE);
+	const backend = new KvmBackend(() => {});
+	await backend.init({ memoryMB: 1, cpuCount: 1 });
+	const start = async () => {
+		try {
+			await backend.startVM({ bundlePath: bundleDir, memoryGB: 1 });
+		} catch (e) {
+			return e.message;
+		}
+		return 'started';
+	};
+
+	process.env.COWORK_VM_VIRTIOFSD_BIN = path.join(binDir, 'none');
+	assert((await start()).startsWith('virtiofsd not found'),
+		'share: missing virtiofsd is named');
+
+	const virtiofsd = path.join(binDir, 'virtiofsd');
+	const argsLog = path.join(home, 'virtiofsd.args');
+	fs.writeFileSync(virtiofsd,
+		'#!/bin/sh\nprintf "%s\\n" "$@" > "$FAKE_VIRTIOFSD_LOG"\nexit 3\n',
+		{ mode: 0o755 });
+	process.env.COWORK_VM_VIRTIOFSD_BIN = virtiofsd;
+	process.env.FAKE_VIRTIOFSD_LOG = argsLog;
+	assert((await start()).startsWith('smol-bin not found'),
+		'share: missing smol-bin is named');
+	assertEqual(fs.existsSync(argsLog), false,
+		'share: nothing started without smol-bin');
+
+	fs.writeFileSync(path.join(bundleDir, 'smol-bin.qcow2'), '');
+	assertEqual(await start(),
+		'virtiofsd failed: exited: code=3, signal=null',
+		'share: a dead virtiofsd fails the start');
+	const args = fs.readFileSync(argsLog, 'utf8').trim().split('\n');
+	assert(args.includes('--shared-dir=/'), 'share: root is shared');
+	assertEqual(backend.sessionDir, null, 'share: session reclaimed');
+	assertEqual(backend.virtiofsdProcess, null, 'share: helper reclaimed');
+
+	// A guest that never connects fails the start, and the next one starts over.
+	fs.writeFileSync(path.join(binDir, 'qemu-system-x86_64'),
+		'#!/bin/sh\nexec tail -f /dev/null\n', { mode: 0o755 });
+	fakeKvmDeps(binDir, bundleDir);
+	backend._startVsockBridge = () => {};
+	backend.qmpConnectTimeout = 50;
+	backend.qmpInitialDelay = 0;
+	backend.guestWaitTimeout = 50;
+	for (const label of ['first', 'second']) {
+		assertEqual(await start(), 'VM guest did not become ready in time',
+			'share: a guest that is not ready fails the start, ' + label);
+		assertDeepEqual(backend.isRunning(), { running: false },
+			'share: not running after the failed start');
+		assertEqual(backend.qemuProcess, null, 'share: QEMU reclaimed');
+	}
+}
+
 async function concurrencySuite() {
 	const binDir = path.join(ROOT, 'bin');
 	const bundleDir = path.join(ROOT, 'bundle');
@@ -461,6 +731,7 @@ async function concurrencySuite() {
 
 	const daemon = startDaemon('kvm', {
 		PATH: binDir + ':' + process.env.PATH,
+		COWORK_VM_VIRTIOFSD_BIN: fakeKvmDeps(binDir, bundleDir),
 	});
 	try {
 		const socketPath = await daemon.socketPath;
@@ -480,7 +751,7 @@ async function concurrencySuite() {
 		assertEqual(first.id, 102,
 			'concurrency: fast request replies before slow startVM');
 		assertEqual(first.success, true, 'concurrency: isRunning success');
-		assertEqual(first.result.running, true,
+		await waitRunning(socket, reader,
 			'concurrency: VM marked running before QMP wait');
 
 		socket.end();
@@ -1182,6 +1453,7 @@ async function configureSequenceSuite() {
 		HOME: home,
 		PATH: binDir + ':' + process.env.PATH,
 		FAKE_QEMU_IMG_LOG: imgLog,
+		COWORK_VM_VIRTIOFSD_BIN: fakeKvmDeps(binDir, bundleDir),
 	});
 	try {
 		const socketPath = await daemon.socketPath;
@@ -1244,7 +1516,7 @@ async function configureSequenceSuite() {
 		reply = await reader.next(5000);
 		assertEqual(reply.id, 901, 'sequence: isRunning replies first');
 		assertEqual(reply.success, true, 'sequence: isRunning success');
-		assertEqual(reply.result.running, true,
+		await waitRunning(socket, reader,
 			'sequence: VM running after configure -> startVM');
 
 		socket.end();
@@ -1330,6 +1602,12 @@ async function configureFailureSuite() {
 	case 'guestwait':
 		await guestWaitSuite();
 		break;
+	case 'kvmguest':
+		await kvmGuestSuite();
+		break;
+	case 'kvmshare':
+		await kvmShareSuite();
+		break;
 	case 'kvmcancel':
 		await kvmCancelSuite();
 		break;
@@ -1406,6 +1684,18 @@ NODE
 @test "guest wait: readiness wait is cancellable" {
 	run env TEST_ROOT="$TEST_ROOT" SERVICE_PATH="$SERVICE_PATH" \
 		HARNESS="$HARNESS" node "$HARNESS" guestwait
+	[[ "$status" -eq 0 ]]
+}
+
+@test "kvm guest: readiness, mounts, exit codes and errors reach the client" {
+	run env TEST_ROOT="$TEST_ROOT" SERVICE_PATH="$SERVICE_PATH" \
+		HARNESS="$HARNESS" node "$HARNESS" kvmguest
+	[[ "$status" -eq 0 ]]
+}
+
+@test "kvm share: root is shared and missing pieces fail the start" {
+	run env TEST_ROOT="$TEST_ROOT" SERVICE_PATH="$SERVICE_PATH" \
+		HARNESS="$HARNESS" node "$HARNESS" kvmshare
 	[[ "$status" -eq 0 ]]
 }
 

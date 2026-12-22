@@ -20,7 +20,6 @@ DA_SH="$SCRIPT_DIR/../scripts/patches/terminal-da-reply.sh"
 # @global TEST_TMP (本関数で設定する) テスト専用ディレクトリ
 # @global BUILD_DIR (本関数で設定する) .vite/build
 # @global FIXTURE (本関数で設定する) パッチ対象のチャンク
-# @global ORIGINAL (本関数で設定する) パッチ前の複製
 # @global DRIVER (本関数で設定する) 挙動を確認するNodeスクリプト
 #
 setup() {
@@ -33,7 +32,6 @@ setup() {
 	BUILD_DIR="$TEST_TMP/app.asar.contents/.vite/build"
 	mkdir -p "$BUILD_DIR"
 	FIXTURE="$BUILD_DIR/index.chunk-test.js"
-	ORIGINAL="$TEST_TMP/original.js"
 	DRIVER="$TEST_TMP/drive.js"
 	write_driver
 }
@@ -51,11 +49,9 @@ teardown() {
 #
 # @brief 実際の4.23118.0の形を模したチャンクを書き出す
 # @global FIXTURE (参照のみ) 書き出し先
-# @global ORIGINAL (参照のみ) パッチ前の複製先
 #
 write_fixture() {
 	printf '%s' 'var t={Vvt:(n,f)=>f};module.exports=class{constructor(){this.shellPtyProcesses=new Map;this.written=[]}attach(e,U){this.shellPtyProcesses.set(e,U),U.onData(t.Vvt("pty:shell-data",(t=>{if(this.shellPtyProcesses.get(e)!==U)return;this.seen=t})))}writeShellPty(e,n,r){let{sessionId:i}=this.key(e);let a=this.shellPtyProcesses.get(e);if(!a)return;a.write(n),this.written.push(n)}key(e){return{sessionId:e}}};' > "$FIXTURE"
-	cp "$FIXTURE" "$ORIGINAL"
 }
 
 #
@@ -131,25 +127,27 @@ console.log('all DA1 behaviors OK');
 DRIVE_JS
 }
 
-@test "DA1: answers a primary device attribute query from the main process" {
-	write_fixture
+@test "DA1: answers a primary device attribute query before the handler guard" {
+	local label
 	cd "$TEST_TMP"
-	run patch_terminal_da_reply
-	[ "$status" -eq 0 ]
-	[[ $output == *'Terminal DA1 reply applied'* ]]
-	node --check "$FIXTURE"
-	run node "$DRIVER" "$FIXTURE"
-	[ "$status" -eq 0 ]
-}
-
-@test "DA1: adds the query answer before the existing handler guard" {
-	write_fixture
-	cd "$TEST_TMP"
-	run patch_terminal_da_reply
-	[ "$status" -eq 0 ]
-	grep -qF 'let cddQ=(U.__cddDa1Tail??"")+t' "$FIXTURE"
-	grep -qF 'U.write("\x1b[?1;2c")' "$FIXTURE"
-	grep -qF 'if(this.shellPtyProcesses.get(e)!==U)return;' "$FIXTURE"
+	for label in 'compact anchors' 'whitespace between anchor tokens'; do
+		if [[ $label == 'compact anchors' ]]; then
+			write_fixture
+		else
+			printf '%s' 'var t={Vvt:(n,f)=>f};module.exports=class{constructor(){this.shellPtyProcesses=new Map;this.written=[]}attach(e,U){this.shellPtyProcesses.set(e,U),U.onData ( t.Vvt ( "pty:shell-data" , ( t => {if(this.shellPtyProcesses.get(e)!==U)return;this.seen=t})))}writeShellPty (e,n,r){let a=this.shellPtyProcesses.get(e);if(!a)return;a.write(n),this.written.push(n)}};' > "$FIXTURE"
+		fi
+		run patch_terminal_da_reply
+		[[ $status -eq 0 && $output == *'Terminal DA1 reply applied'* ]] &&
+			node --check "$FIXTURE" &&
+			grep -qF 'let cddQ=(U.__cddDa1Tail??"")+t' "$FIXTURE" &&
+			grep -qF 'U.write("\x1b[?1;2c")}if(this.shellPtyProcesses.get(e)!==U)return;' \
+				"$FIXTURE" &&
+			node "$DRIVER" "$FIXTURE" || {
+			echo "case: $label"
+			echo "$output"
+			return 1
+		}
+	done
 }
 
 @test "DA1: rerun is byte-identical and reports already applied" {
@@ -206,14 +204,4 @@ DRIVE_JS
 	run patch_terminal_da_reply
 	[ "$status" -eq 1 ]
 	[[ $output == *'expected exactly 1 file'* ]]
-}
-
-@test "DA1: tolerates whitespace between anchor tokens" {
-	printf '%s' 'var t={Vvt:(n,f)=>f};module.exports=class{constructor(){this.shellPtyProcesses=new Map;this.written=[]}attach(e,U){this.shellPtyProcesses.set(e,U),U.onData ( t.Vvt ( "pty:shell-data" , ( t => {if(this.shellPtyProcesses.get(e)!==U)return;this.seen=t})))}writeShellPty (e,n,r){let a=this.shellPtyProcesses.get(e);if(!a)return;a.write(n),this.written.push(n)}};' > "$FIXTURE"
-	cd "$TEST_TMP"
-	run patch_terminal_da_reply
-	[ "$status" -eq 0 ]
-	node --check "$FIXTURE"
-	run node "$DRIVER" "$FIXTURE"
-	[ "$status" -eq 0 ]
 }

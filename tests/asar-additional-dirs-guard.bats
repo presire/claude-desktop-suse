@@ -123,36 +123,32 @@ CURRENT_RESTORE='async function r(c,t){let n=ll(c)&&h.n(c.userSelectedFolders??[
 }
 
 @test "add-dir guard: patched output reruns as a no-op for every shape" {
-	local dispatch
-	for dispatch in \
-		'function b(e,w){for(let t of e)w.push("--add-dir",t)}' \
-		'function b(e,w){e.forEach(t=>w.push("--add-dir",t))}' \
-		'function b(e,w){for(let t of e)w.push(Y7("--add-dir",t))}'; do
-		chunk Main0001 "$dispatch"
-		chunk Rest0001 "$CURRENT_RESTORE"
+	local -a dispatches=(
+		'function b(e,w){for(let t of e)w.push("--add-dir",t)}'
+		'function b(e,w){e.forEach(t=>w.push("--add-dir",t))}'
+		'function b(e,w){for(let t of e)w.push(Y7("--add-dir",t))}'
+		'function b(e,w){for(let t of e)w.push("--add-dir",t)}'
+	)
+	local -a restores=(
+		"$CURRENT_RESTORE" "$CURRENT_RESTORE" "$CURRENT_RESTORE" "$LEGACY_RESTORE"
+	)
+	local i before
+	for i in "${!dispatches[@]}"; do
+		chunk Main0001 "${dispatches[i]}"
+		chunk Rest0001 "${restores[i]}"
 		patch_asar_additional_dirs_guard > /dev/null
-		local before
 		before=$(sha_all)
 
 		run patch_asar_additional_dirs_guard
-		[[ $status -eq 0 ]]
-		[[ $output == *'.asar --add-dir filter already present (idempotent)'* ]]
-		[[ $output == *'Session restore filter already present (idempotent)'* ]]
-		[[ $(sha_all) == "$before" ]]
+		[[ $status -eq 0 &&
+			$output == *'.asar --add-dir filter already present (idempotent)'* &&
+			$output == *'Session restore filter already present (idempotent)'* &&
+			$(sha_all) == "$before" ]] || {
+			echo "case $i: ${dispatches[i]}"
+			echo "$output"
+			return 1
+		}
 	done
-}
-
-@test "add-dir guard: legacy restore reruns as a no-op" {
-	chunk Main0001 'function b(e,w){for(let t of e)w.push("--add-dir",t)}'
-	chunk Rest0001 "$LEGACY_RESTORE"
-	patch_asar_additional_dirs_guard > /dev/null
-	local before
-	before=$(sha_all)
-
-	run patch_asar_additional_dirs_guard
-	[[ $status -eq 0 ]]
-	[[ $output == *'Session restore filter already present (idempotent)'* ]]
-	[[ $(sha_all) == "$before" ]]
 }
 
 @test "add-dir guard: missing dispatch fails closed" {
@@ -164,15 +160,24 @@ CURRENT_RESTORE='async function r(c,t){let n=ll(c)&&h.n(c.userSelectedFolders??[
 }
 
 @test "add-dir guard: two dispatch sites fail closed without writing" {
-	chunk Main0001 'function b(e,w){for(let t of e)w.push("--add-dir",t)}'
-	chunk Main0002 'function c(e,w){for(let t of e)w.push(Y7("--add-dir",t))}'
-	local before
-	before=$(sha_all)
+	# 2つ目は別の形と、1つ目と同じ形の両方を確認する
+	local second before
+	for second in \
+		'function c(e,w){for(let t of e)w.push(Y7("--add-dir",t))}' \
+		'function c(u,nx){for(let Q of u)nx.push("--add-dir",Q)}'; do
+		chunk Main0001 'function b(e,w){for(let t of e)w.push("--add-dir",t)}'
+		chunk Main0002 "$second"
+		before=$(sha_all)
 
-	run patch_asar_additional_dirs_guard
-	[[ $status -ne 0 ]]
-	[[ $output == *'FATAL: --add-dir dispatch has ambiguous candidates.'* ]]
-	[[ $(sha_all) == "$before" ]]
+		run patch_asar_additional_dirs_guard
+		[[ $status -ne 0 &&
+			$output == *'FATAL: --add-dir dispatch has ambiguous candidates.'* &&
+			$(sha_all) == "$before" ]] || {
+			echo "case: $second"
+			echo "$output"
+			return 1
+		}
+	done
 }
 
 @test "add-dir guard: unknown userSelectedFolders shape fails closed" {

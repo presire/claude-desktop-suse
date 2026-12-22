@@ -468,69 +468,47 @@ fs.writeFileSync(process.argv[1], header);
 	(( _fail_count == 1 ))
 }
 
-@test "assert_package_chain: FAIL when the wrapper require is commented out" {
-	local app="$TEST_TMP/app"
-	mkdir -p "$app/.vite/build"
-	printf '%s\n' \
-		'{"main":"frame-fix-entry.js","originalMain":".vite/build/launcher.js","desktopName":"claude-desktop.desktop"}' \
-		> "$app/package.json"
-	printf '%s\n' \
-		"// require('./frame-fix-wrapper.js');" \
-		"require('./.vite/build/launcher.js');" \
-		> "$app/frame-fix-entry.js"
-	printf '%s\n' '// original main' > "$app/.vite/build/launcher.js"
-	_pass_count=0
-	_fail_count=0
-	run assert_package_chain "$app"
-	[[ $output == *'[FAIL]'* ]]
-	[[ $output == *'does not require the wrapper and originalMain at top level'* ]]
-	assert_package_chain "$app" 2>/dev/null || true
-	(( _pass_count == 0 ))
-	(( _fail_count == 1 ))
-}
-
-@test "assert_package_chain: FAIL when the wrapper require is in a multiline comment" {
-	local app="$TEST_TMP/app"
-	mkdir -p "$app/.vite/build"
-	printf '%s\n' \
-		'{"main":"frame-fix-entry.js","originalMain":".vite/build/launcher.js","desktopName":"claude-desktop.desktop"}' \
-		> "$app/package.json"
-	printf '%s\n' \
-		'/*' \
-		"require('./frame-fix-wrapper.js');" \
-		'*/' \
-		"require('./.vite/build/launcher.js');" \
-		> "$app/frame-fix-entry.js"
-	printf '%s\n' '// original main' > "$app/.vite/build/launcher.js"
-	_pass_count=0
-	_fail_count=0
-	run assert_package_chain "$app"
-	[[ $output == *'[FAIL]'* ]]
-	[[ $output == *'does not require the wrapper and originalMain at top level'* ]]
-	assert_package_chain "$app" 2>/dev/null || true
-	(( _pass_count == 0 ))
-	(( _fail_count == 1 ))
-}
-
-@test "assert_package_chain: FAIL when the wrapper require is inside an unused function" {
-	local app="$TEST_TMP/app"
-	mkdir -p "$app/.vite/build"
-	printf '%s\n' \
-		'{"main":"frame-fix-entry.js","originalMain":".vite/build/launcher.js","desktopName":"claude-desktop.desktop"}' \
-		> "$app/package.json"
-	printf '%s\n' \
-		'function unused() {' \
-		"	require('./frame-fix-wrapper.js');" \
-		'}' \
-		"require('./.vite/build/launcher.js');" \
-		> "$app/frame-fix-entry.js"
-	printf '%s\n' '// original main' > "$app/.vite/build/launcher.js"
-	_pass_count=0
-	_fail_count=0
-	run assert_package_chain "$app"
-	[[ $output == *'[FAIL]'* ]]
-	[[ $output == *'does not require the wrapper and originalMain at top level'* ]]
-	assert_package_chain "$app" 2>/dev/null || true
-	(( _pass_count == 0 ))
-	(( _fail_count == 1 ))
+@test "assert_package_chain: FAIL when the wrapper require is not top-level active code" {
+	local label app
+	for label in commented-out multiline-comment unused-function; do
+		app="$TEST_TMP/app-$label"
+		mkdir -p "$app/.vite/build"
+		printf '%s\n' \
+			'{"main":"frame-fix-entry.js","originalMain":".vite/build/launcher.js","desktopName":"claude-desktop.desktop"}' \
+			> "$app/package.json"
+		case $label in
+			commented-out)
+				printf '%s\n' \
+					"// require('./frame-fix-wrapper.js');" \
+					"require('./.vite/build/launcher.js');" \
+					> "$app/frame-fix-entry.js"
+				;;
+			multiline-comment)
+				printf '%s\n' \
+					'/*' \
+					"require('./frame-fix-wrapper.js');" \
+					'*/' \
+					"require('./.vite/build/launcher.js');" \
+					> "$app/frame-fix-entry.js"
+				;;
+			unused-function)
+				printf '%s\n' \
+					'function unused() {' \
+					"	require('./frame-fix-wrapper.js');" \
+					'}' \
+					"require('./.vite/build/launcher.js');" \
+					> "$app/frame-fix-entry.js"
+				;;
+		esac
+		printf '%s\n' '// original main' > "$app/.vite/build/launcher.js"
+		_pass_count=0
+		_fail_count=0
+		run assert_package_chain "$app"
+		[[ $output == *'[FAIL]'* ]] || { echo "case: $label FAIL output"; return 1; }
+		[[ $output == *'does not require the wrapper and originalMain at top level'* ]] \
+			|| { echo "case: $label message"; return 1; }
+		assert_package_chain "$app" 2>/dev/null || true
+		(( _pass_count == 0 )) || { echo "case: $label pass=$_pass_count"; return 1; }
+		(( _fail_count == 1 )) || { echo "case: $label fail=$_fail_count"; return 1; }
+	done
 }

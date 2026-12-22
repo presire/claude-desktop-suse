@@ -123,7 +123,7 @@ Cowork mode auto-detects the best available isolation backend:
 | Priority | Backend | Isolation | Detection |
 |----------|---------|-----------|-----------|
 | 1 | bubblewrap | Namespace sandbox | `bwrap` installed and functional |
-| 2 | KVM | Full QEMU/KVM VM | `/dev/kvm` (r/w) + `qemu-system-x86_64` + `/dev/vhost-vsock` |
+| 2 | KVM | Full QEMU/KVM VM | `/dev/kvm` (r/w) + `qemu-system-x86_64` + `/dev/vhost-vsock`; also needs `virtiofsd` and VM images to start |
 | 3 | host | None (direct execution) | Always available |
 
 To override auto-detection:
@@ -229,6 +229,25 @@ The string and object forms can be mixed freely in the same array.
 - The daemon never creates missing host directories outside `$HOME`; such a
   mount is skipped and logged instead
 
+### Folders connected in the app
+
+Folders you connect in the Cowork UI need no entry in this file. The bwrap,
+host and KVM backends treat them the same way:
+
+- A folder under `$HOME` is used at its own path.
+- A folder outside `$HOME` (for example `/mnt/data/project`) is used at its own
+  path when it already exists as a directory. A missing one is refused, never
+  created, and never replaced by a path under `$HOME`.
+- `/`, `/proc`, `/dev`, `/sys`, paths with `..` segments, and symlinks that lead
+  to any of these are refused.
+
+Access outside `$HOME` still follows the file permissions of your user account.
+
+With the KVM backend, the VM receives the host's `/` as one shared directory,
+like Anthropic's own Linux build, and a session sees only the folders connected
+to it. That limit is enforced inside the VM: code that gains root there could
+reach every file your user account can. Use bwrap if you do not want that.
+
 ### Applying changes
 
 The daemon reads the configuration at startup. After editing the config file,
@@ -313,18 +332,40 @@ Claude Desktop 18.35363.2 and later read organization-managed plugins
 Upstream ships this Linux path itself, so the SUSE build no longer patches
 it. Builds based on 7.37095.0 and earlier injected `/etc/claude/org-plugins`
 instead; that directory is **no longer read**. The RPM does not own either
-directory and does not move existing files, so administrators who used the
-old location must move it once:
+directory and does not move existing files. If the new directory does not
+exist yet, administrators who used the old location must move it once:
 
 ```bash
 sudo mkdir -p /etc/claude-desktop
 sudo mv /etc/claude/org-plugins /etc/claude-desktop/org-plugins
 ```
 
-`claude-desktop --doctor` prints a `[WARN]` with the same command while
-only the old directory exists. The warning does not count as a doctor
-failure. If both directories exist, the doctor notes that the old one is
-ignored.
+If both directories already exist, do not `mv` the directory: `mv` would
+place the old directory inside the new one
+(`/etc/claude-desktop/org-plugins/org-plugins`) and the plugins would still
+not load. Copy the contents without overwriting entries that are already
+present instead, then remove the old directory once the plugins load:
+
+```bash
+sudo cp -an -- /etc/claude/org-plugins/. /etc/claude-desktop/org-plugins/
+```
+
+`claude-desktop --doctor` compares everything inside the old directory
+(including subfolders, dotfiles and dangling symlinks) with the new directory:
+
+- If only the old directory exists, it prints a `[WARN]` with the move
+  command.
+- If both exist and something is missing from the new directory, it prints a
+  `[WARN]` naming only those paths and the non-overwriting `cp -an` command.
+- If a path exists on both sides with different content, it prints a `[WARN]`
+  naming it and a `diff -r` command. `cp -an` does not replace these: decide
+  which version to keep.
+- If everything in the old directory exists unchanged in the new one (or the
+  old directory is empty), it reports that the old directory can be removed.
+- If any part of the old directory cannot be read or compared, it prints a
+  `[WARN]` instead of calling it removable.
+
+These warnings do not count as a doctor failure.
 
 The Windows bundle also mentions `/etc/claude-desktop/managed-settings.json`,
 but in the Windows build the managed-settings source is fixed at build time

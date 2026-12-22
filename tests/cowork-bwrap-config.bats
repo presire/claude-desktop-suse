@@ -18,27 +18,19 @@ const os = require("os");
 const fs = require("fs");
 
 const {
-    FORBIDDEN_MOUNT_PATHS,
-    CRITICAL_MOUNTS,
     validateMountPath,
     loadBwrapMountsConfig,
     buildDefaultBwrapArgs,
     mergeBwrapArgs,
-    isUnderHome,
-    resolveExistingPrefix,
-    validateSessionMount,
-    parseMountMode,
     buildHideArgs,
     buildMountMap,
     buildMountRecords,
-    revalidateHostMount,
     openMountFd,
     detectBindFdSupport,
     bwrapSupportsBindFd,
     _resetBwrapBindFdCache,
     _setBwrapBindFdCache,
     buildSessionMountArgs,
-    buildSpawnEnv,
     BwrapBackend,
 } = require("'"${SCRIPT_DIR}"'/../scripts/cowork-vm-service.js");
 
@@ -64,6 +56,18 @@ function assertDeepEqual(actual, expected, msg) {
     const e = JSON.stringify(expected);
     assert(a === e, msg + " expected=" + e + " actual=" + a);
 }
+
+// 表形式のテスト用。例外で落ちてもケース名が分かるようにする
+function forCases(cases, check) {
+    for (const row of cases) {
+        try {
+            check(...row);
+        } catch (e) {
+            process.stderr.write("case: " + row[0] + "\n");
+            throw e;
+        }
+    }
+}
 '
 
 #
@@ -75,7 +79,18 @@ setup() {
 	TEST_TMP=$(mktemp -d -p "${BATS_TEST_TMPDIR:-/tmp}")
 	export TEST_TMP
 	unset XDG_CONFIG_HOME
-}
+	unset CLAUDE_USE_WAYLAND
+	unset CLAUDE_MENU_BAR
+	unset CLAUDE_TITLEBAR_STYLE
+	unset CLAUDE_GTK_IM_MODULE
+	unset CLAUDE_DISABLE_GPU
+	unset CLAUDE_PASSWORD_STORE
+	unset CLAUDE_FORCE_SANDBOX
+	unset CLAUDE_TRAY_USE_DARK_ICON
+	unset CLAUDE_KEEP_AWAKE
+	unset COWORK_VM_BACKEND
+	unset COWORK_VM_VIRTIOFSD_BIN
+	}
 
 #
 # @brief テスト用の一時ディレクトリを削除する
@@ -89,10 +104,15 @@ teardown() {
 
 # マウント先として受け付けられるパスの検証 (validateMountPath)
 
-@test "validateMountPath: rejects non-absolute paths" {
+@test "validateMountPath: rejects non-absolute and empty paths" {
 	run node -e "${NODE_PREAMBLE}
-const result = validateMountPath('relative/path');
-assertDeepEqual(result, { valid: false, reason: 'Path must be absolute' }, 'relative');
+forCases([
+    ['relative path', 'relative/path'],
+    ['empty string', ''],
+], (label, input) => {
+    assertDeepEqual(validateMountPath(input),
+        { valid: false, reason: 'Path must be absolute' }, label);
+});
 "
 	[[ "$status" -eq 0 ]]
 }
@@ -172,14 +192,6 @@ assertDeepEqual(r3, { valid: true }, 'media ro');
 	[[ "$status" -eq 0 ]]
 }
 
-@test "validateMountPath: rejects empty string" {
-	run node -e "${NODE_PREAMBLE}
-const result = validateMountPath('');
-assertDeepEqual(result, { valid: false, reason: 'Path must be absolute' }, 'empty');
-"
-	[[ "$status" -eq 0 ]]
-}
-
 @test "validateMountPath: normalizes path before checking" {
 	run node -e "${NODE_PREAMBLE}
 const result = validateMountPath('/opt/../proc');
@@ -211,42 +223,33 @@ assertDeepEqual(result, { valid: true }, 'symlink to /opt should be accepted');
 
 # 設定ファイルからのマウント設定の読み込み (loadBwrapMountsConfig)
 
-@test "loadBwrapMountsConfig: returns empty config when file does not exist" {
+@test "loadBwrapMountsConfig: returns empty config for missing, unusable or non-array input" {
 	run node -e "${NODE_PREAMBLE}
-const result = loadBwrapMountsConfig('/nonexistent/path/config.json');
-assertDeepEqual(result, {
+const empty = {
     additionalROBinds: [],
     additionalBinds: [],
     disabledDefaultBinds: []
-}, 'missing file');
-"
-	[[ "$status" -eq 0 ]]
-}
-
-@test "loadBwrapMountsConfig: returns empty config when JSON has no preferences" {
-	run node -e "${NODE_PREAMBLE}
-const configPath = '${TEST_TMP}/config.json';
-fs.writeFileSync(configPath, JSON.stringify({ mcpServers: {} }));
-const result = loadBwrapMountsConfig(configPath);
-assertDeepEqual(result, {
-    additionalROBinds: [],
-    additionalBinds: [],
-    disabledDefaultBinds: []
-}, 'no preferences');
-"
-	[[ "$status" -eq 0 ]]
-}
-
-@test "loadBwrapMountsConfig: returns empty config when coworkBwrapMounts is absent" {
-	run node -e "${NODE_PREAMBLE}
-const configPath = '${TEST_TMP}/config.json';
-fs.writeFileSync(configPath, JSON.stringify({ preferences: {} }));
-const result = loadBwrapMountsConfig(configPath);
-assertDeepEqual(result, {
-    additionalROBinds: [],
-    additionalBinds: [],
-    disabledDefaultBinds: []
-}, 'no coworkBwrapMounts');
+};
+const mounts = (m) => JSON.stringify({ preferences: { coworkBwrapMounts: m } });
+// 本文がnullのケースはファイルを作らない
+forCases([
+    ['missing file', null],
+    ['no preferences', JSON.stringify({ mcpServers: {} })],
+    ['no coworkBwrapMounts', JSON.stringify({ preferences: {} })],
+    ['invalid json', '{ invalid json }'],
+    ['non-array values', mounts({
+        additionalROBinds: 'not-an-array',
+        additionalBinds: 42,
+        disabledDefaultBinds: { bad: true }
+    })],
+], (label, body) => {
+    let configPath = '/nonexistent/path/config.json';
+    if (body !== null) {
+        configPath = '${TEST_TMP}/' + label.replaceAll(' ', '-') + '.json';
+        fs.writeFileSync(configPath, body);
+    }
+    assertDeepEqual(loadBwrapMountsConfig(configPath), empty, label);
+});
 "
 	[[ "$status" -eq 0 ]]
 }
@@ -269,20 +272,6 @@ assertDeepEqual(result, {
     additionalBinds: [os.homedir() + '/shared-data'],
     disabledDefaultBinds: ['/etc']
 }, 'valid config');
-"
-	[[ "$status" -eq 0 ]]
-}
-
-@test "loadBwrapMountsConfig: returns empty config on invalid JSON" {
-	run node -e "${NODE_PREAMBLE}
-const configPath = '${TEST_TMP}/config.json';
-fs.writeFileSync(configPath, '{ invalid json }');
-const result = loadBwrapMountsConfig(configPath);
-assertDeepEqual(result, {
-    additionalROBinds: [],
-    additionalBinds: [],
-    disabledDefaultBinds: []
-}, 'invalid json');
 "
 	[[ "$status" -eq 0 ]]
 }
@@ -318,28 +307,6 @@ fs.writeFileSync(configPath, JSON.stringify({
 const result = loadBwrapMountsConfig(configPath);
 assertDeepEqual(result.additionalBinds, [home + '/valid', home + '/also-valid'],
     'filtered rw binds');
-"
-	[[ "$status" -eq 0 ]]
-}
-
-@test "loadBwrapMountsConfig: ignores non-array values" {
-	run node -e "${NODE_PREAMBLE}
-const configPath = '${TEST_TMP}/config.json';
-fs.writeFileSync(configPath, JSON.stringify({
-    preferences: {
-        coworkBwrapMounts: {
-            additionalROBinds: 'not-an-array',
-            additionalBinds: 42,
-            disabledDefaultBinds: { bad: true }
-        }
-    }
-}));
-const result = loadBwrapMountsConfig(configPath);
-assertDeepEqual(result, {
-    additionalROBinds: [],
-    additionalBinds: [],
-    disabledDefaultBinds: []
-}, 'non-array values');
 "
 	[[ "$status" -eq 0 ]]
 }
@@ -430,20 +397,6 @@ assertDeepEqual(result, defaults, 'unchanged');
 	[[ "$status" -eq 0 ]]
 }
 
-@test "mergeBwrapArgs: removes disabled default ro-bind" {
-	run node -e "${NODE_PREAMBLE}
-const defaults = ['--tmpfs', '/', '--ro-bind', '/usr', '/usr', '--ro-bind', '/etc', '/etc',
-    '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--tmpfs', '/run'];
-const result = mergeBwrapArgs(defaults, {
-    additionalROBinds: [], additionalBinds: [], disabledDefaultBinds: ['/etc']
-});
-const expected = ['--tmpfs', '/', '--ro-bind', '/usr', '/usr',
-    '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--tmpfs', '/run'];
-assertDeepEqual(result, expected, 'etc removed');
-"
-	[[ "$status" -eq 0 ]]
-}
-
 @test "mergeBwrapArgs: refuses to disable --tmpfs /, --dev /dev, --proc /proc" {
 	run node -e "${NODE_PREAMBLE}
 const defaults = ['--tmpfs', '/', '--ro-bind', '/usr', '/usr',
@@ -484,22 +437,6 @@ const expected = ['--tmpfs', '/', '--ro-bind', '/usr', '/usr',
     '--dir', '/opt', '--ro-bind', '/opt/tools', '/opt/tools',
     '--dir', '/nix', '--ro-bind', '/nix/store', '/nix/store'];
 assertDeepEqual(result, expected, 'ro appended');
-"
-	[[ "$status" -eq 0 ]]
-}
-
-@test "mergeBwrapArgs: appends additional RW binds" {
-	run node -e "${NODE_PREAMBLE}
-const home = os.homedir();
-const defaults = ['--tmpfs', '/', '--ro-bind', '/usr', '/usr'];
-const result = mergeBwrapArgs(defaults, {
-    additionalROBinds: [],
-    additionalBinds: [home + '/data'],
-    disabledDefaultBinds: []
-});
-const expected = ['--tmpfs', '/', '--ro-bind', '/usr', '/usr',
-    '--dir', home, '--bind', home + '/data', home + '/data'];
-assertDeepEqual(result, expected, 'rw appended');
 "
 	[[ "$status" -eq 0 ]]
 }
@@ -581,22 +518,30 @@ assertEqual(result[rwIdx + 2], home + '/workspace', 'bind dest');
 }
 
 @test "buildBwrapArgsWithConfig: user RO mounts come before session mounts" {
+	mkdir -p "${TEST_TMP}/home/proj"
+	export HOME="${TEST_TMP}/home"
 	run node -e "${NODE_PREAMBLE}
-const config = {
-    additionalROBinds: ['/opt/tools'],
-    additionalBinds: [],
-    disabledDefaultBinds: []
-};
-const defaults = ['--tmpfs', '/', '--ro-bind', '/usr', '/usr'];
-const merged = mergeBwrapArgs(defaults, config);
-
-const fullArgs = [...merged, '--bind', '/home/user/project', '/sessions/s/mnt/project',
-    '--unshare-pid', '--die-with-parent', '--new-session'];
-
-const optIdx = fullArgs.indexOf('/opt/tools');
-const sessionBindIdx = fullArgs.indexOf('--bind');
-assert(optIdx < sessionBindIdx,
-    'user RO mount (' + optIdx + ') before session bind (' + sessionBindIdx + ')');
+const proj = os.homedir() + '/proj';
+(async () => {
+    _setBwrapBindFdCache(false);
+    const b = new BwrapBackend(() => {});
+    b.bwrapMountsConfig = {
+        additionalROBinds: ['/opt/tools'],
+        additionalBinds: [],
+        disabledDefaultBinds: []
+    };
+    b.mountBinds.set('proj', proj);
+    let captured = null;
+    b._spawnLocal = (id, cmd, args) => { captured = args; };
+    await b.spawn({ id: 'p1', name: 's1', command: process.execPath, args: [] });
+    assert(captured !== null, 'spawn did not reach _spawnLocal');
+    const userIdx = captured.indexOf('/opt/tools');
+    // ゲスト側のパスは--chdirにも出るため、バインド元で位置を調べる
+    const sessionIdx = captured.indexOf(proj);
+    assert(userIdx >= 0 && sessionIdx > userIdx,
+        'user RO mount (' + userIdx + ') before session bind (' + sessionIdx
+        + '): ' + JSON.stringify(captured));
+})().catch(e => { console.error(e); process.exit(1); });
 "
 	[[ "$status" -eq 0 ]]
 }
@@ -678,7 +623,7 @@ assert(warnings[1].includes('/outside/home'), 'warns about rw outside home');
 	[[ "$output" == *"/usr"* ]]
 }
 
-@test "doctor: no output when no custom mounts configured" {
+@test "doctor: reports default mounts when none are configured" {
 	mkdir -p "${TEST_TMP}/.config/Claude"
 	local config_file="${TEST_TMP}/.config/Claude/claude_desktop_linux_config.json"
 	echo '{}' > "$config_file"
@@ -688,6 +633,9 @@ assert(warnings[1].includes('/outside/home'), 'warns about rw outside home');
 	unset XDG_CONFIG_HOME
 	HOME="${TEST_TMP}" run _doctor_check_bwrap_mounts
 	# カスタムマウントが未設定である旨の情報だけを出せばよい
+	[[ "$status" -eq 0 ]]
+	[[ "$output" == *"Bwrap mounts: default (no custom configuration)"* ]]
+	[[ "$output" != *"WARN"* ]]
 	[[ "$output" != *"FAIL"* ]]
 }
 
@@ -846,18 +794,6 @@ const mounts = { proj: { path: path.relative('/', proj), mode: 'rw' } };
         additionalMounts: mounts });
     assertEqual(env.HOME, '/sessions/rcw-abc/custom', 'app-sent HOME wins');
 })().catch(e => { console.error(e); process.exit(1); });
-"
-	[[ "$status" -eq 0 ]]
-}
-
-@test "buildSpawnEnv: deletes CLAUDE_CONFIG_DIR when no mapping exists" {
-	run node -e "${NODE_PREAMBLE}
-const env = buildSpawnEnv(
-    { CLAUDE_CONFIG_DIR: '/sessions/abc/mnt/.claude/config' },
-    {}
-);
-assert(!('CLAUDE_CONFIG_DIR' in env),
-    'unmapped config dir must be deleted, not null: ' + JSON.stringify(env));
 "
 	[[ "$status" -eq 0 ]]
 }

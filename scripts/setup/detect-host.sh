@@ -24,9 +24,9 @@
 # 入力の検証を保てる
 # 更新は3つを同時に行い、新しいバンドルへ全てのパッチが
 # 問題なく適用できてから行う
-CLAUDE_PINNED_VERSION='18.35363.2'                                        # 検証済みのClaudeリリース
-CLAUDE_PINNED_SHA256_AMD64='556774f78febad97d694274d14ac13b7368d3ac9d92eb69596bef8dadde6708e'  # amd64向けnupkgのSHA-256
-CLAUDE_PINNED_SHA256_ARM64='5bd60f19ecc6114100c51eec651c622f586f7feed8d5ece867cf8d6d09fde17d'  # arm64向けnupkgのSHA-256
+CLAUDE_PINNED_VERSION='19.39161.7'                                        # 検証済みのClaudeリリース
+CLAUDE_PINNED_SHA256_AMD64='5b307ea8b5f694ce0bcd0e323b6dbce01af5b709a826f2e7c0538167b733283a'  # amd64向けnupkgのSHA-256
+CLAUDE_PINNED_SHA256_ARM64='023d59757dbb1d7cc325c3228380c082ee0150c0ea4fe202d6453db3166633dc'  # arm64向けnupkgのSHA-256
 
 #
 # @brief --archの指定を優先してパッケージの対象アーキテクチャを決める
@@ -286,8 +286,8 @@ parse_arguments() {
 	source_dir="${source_dir:-$project_root}"
 
 	# 値の意味を揃えるため、比較の前に小文字へ正規化する
-	build_format="${build_format,,}"
-	cleanup_action="${cleanup_action,,}"
+	build_format=$(ascii_lower "$build_format")
+	cleanup_action=$(ascii_lower "$cleanup_action")
 
 	if [[ ! -d $source_dir ]]; then
 		echo "Error: --source-dir path does not exist: $source_dir" >&2

@@ -64,6 +64,8 @@ status_values() {
 #
 status_problem() {
 	local file=$1 line key value merges=''
+	# tr_TRでは[a-z]がiに一致しないため、ASCIIの範囲に固定する
+	local LC_ALL=C
 	local -A seen=() suites=()
 	[[ -f $file ]] || return 0
 	while IFS= read -r line || [[ -n $line ]]; do

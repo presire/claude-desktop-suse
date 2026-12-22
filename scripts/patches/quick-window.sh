@@ -213,6 +213,13 @@ patch_quick_window() {
 	# アンカーにした注入は行わない。代わりにQuick Entryモジュールの
 	# 構造(showMainWindowForSendの公開、無条件のshow()、DISMISSからの
 	# 呼び出し、添付送信時のshowがdismissより先)を証明する。
+	# 公開の形は次の2通りを受け付け、どちらも1件だけであることを求める
+	#   18.x: {requestQuickWindowDismissWithPayload:()=>a,...,
+	#          showMainWindowForSend:()=>b} (getterのexport)
+	#   19.x: m({requestQuickWindowDismissWithPayload:a,...,
+	#          showMainWindowForSend:b,...}) (依存注入の登録)
+	# 添付送信側の分割代入は、右辺が=await ...の形と=g()の形を受け付ける
+	# 直後に=が続く波括弧は分割代入なので、公開の件数には数えない
 	local submit_js=''
 	local submit_rc=0
 	submit_js=$(_qw_resolve_anchor_file 'quick-entry submit' \
@@ -387,14 +394,14 @@ const attachmentLocals = (text) => {
     const dismissFirst = new RegExp(
         '\\{\\s*requestQuickWindowDismissWithPayload\\s*:\\s*([\\w$]+)' +
         '\\s*,\\s*showMainWindowForSend\\s*:\\s*([\\w$]+)[^}]*\\}' +
-        '\\s*=\\s*await').exec(text);
+        '\\s*=\\s*(?:await\\b|[\\w$]+\\s*\\(\\s*\\))').exec(text);
     if (dismissFirst) {
         return { dismiss: dismissFirst[1], show: dismissFirst[2] };
     }
     const showFirst = new RegExp(
         '\\{\\s*showMainWindowForSend\\s*:\\s*([\\w$]+)\\s*,\\s*' +
         'requestQuickWindowDismissWithPayload\\s*:\\s*([\\w$]+)' +
-        '[^}]*\\}\\s*=\\s*await').exec(text);
+        '[^}]*\\}\\s*=\\s*(?:await\\b|[\\w$]+\\s*\\(\\s*\\))').exec(text);
     if (showFirst) {
         return { show: showFirst[1], dismiss: showFirst[2] };
     }
@@ -779,9 +786,10 @@ for (const candidate of candidates) {
     const text = candidate.text;
     const exportRe = new RegExp(
         'requestQuickWindowDismissWithPayload\\s*:\\s*' +
-        '\\(\\s*\\)\\s*=>\\s*([\\w$]+)\\s*,[^}]*?' +
+        '(?:\\(\\s*\\)\\s*=>\\s*)?([\\w$]+)\\s*,[^{}]*?' +
         'showMainWindowForSend\\s*:\\s*' +
-        '\\(\\s*\\)\\s*=>\\s*([\\w$]+)', 'g');
+        '(?:\\(\\s*\\)\\s*=>\\s*)?([\\w$]+)' +
+        '(?=\\s*[,}])(?=[^{}]*\\}(?!\\s*=))', 'g');
     const exportsFound = [...text.matchAll(exportRe)];
     if (exportsFound.length !== 1) {
         reasons.push(candidate.path + ': showMainWindowForSend export' +

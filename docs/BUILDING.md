@@ -71,7 +71,7 @@ cd claude-desktop-suse
 ### Claude version
 
 By default the build downloads the Claude release that the patch scripts are verified against  
-(`CLAUDE_PINNED_VERSION` in `scripts/setup/detect-host.sh`, currently `18.35363.2`)  
+(`CLAUDE_PINNED_VERSION` in `scripts/setup/detect-host.sh`, currently `19.39161.7`)  
 and checks it against the SHA-256 pinned for the target architecture.  
 (see [D-005](DECISIONS.md#d-005--builds-default-to-a-verified-claude-release))  
 
@@ -186,6 +186,25 @@ then runs each suite in its own container job of the same Leap release with `ART
 actionlint. Workflows use `ubuntu-24.04`, enforced by `tests/workflow-runner-pin.bats`.
 `.github/workflows/coverage.yml` reports informational line coverage (kcov for the Bats suites, c8 for the Cowork daemon)
 in the job summary. No coverage threshold gates pass/fail, and a row shows numbers only when its measurement is trustworthy.
+On pull requests it also lists the changed lines that no test runs (`tools/coverage-diff.py`).
+
+Two more informational workflows run weekly, on demand and on pull requests that touch what they check.  
+Neither blocks a merge, and both tools run locally:  
+
+- `.github/workflows/mutation.yml` runs `tools/mutation-test.py`: it breaks the scripts listed in `tools/mutation-targets.conf`  
+  one small change at a time, in scratch copies, and lists every change that no test notices.  
+  Some of those are harmless (for example a changed log message), so there is no pass mark.  
+- `.github/workflows/flaky.yml` runs `tools/flaky-check.sh`: it repeats the Bats suites under different conditions  
+  (order, parallel jobs, time zone, locale, umask, spaces in paths, a bare or a desktop environment)  
+  and lists the tests whose result changes.  
+
+```bash
+# Mutate one target; needs bats and python3
+python3 tools/mutation-test.py --only updater --out /tmp/mutation-report
+
+# Compare a few conditions; --list shows all of them
+tools/flaky-check.sh --conditions baseline,reverse,session-env --out /tmp/flaky-report
+```
 
 The RPM suite runs as root;  
 the AppImage suite gets `/dev/fuse` and `SYS_ADMIN` for the FUSE mount check and runs as an unprivileged user,  
@@ -210,6 +229,7 @@ This project:
    Files are matched by their `MZ` header, not by path, so the step is the same for x64 and arm64;  
    the repack invariance check fails the build if one reaches `app.asar.unpacked`.  
    Other Windows payload (`github-mcp-server.exe`, `msalruntime*.dll`) is not a Node module and is left as shipped:  
+   except for the Windows node-pty tree, which is removed when the Linux node-pty is staged,  
    every non-`.node` file the nupkg ships in `app.asar.unpacked` is added to the repack's `--unpack` set,  
    and the build fails if one ends up inside `app.asar` instead.
 4. Applies Linux-specific patches (frame fixes, tray integration, Cowork mode)

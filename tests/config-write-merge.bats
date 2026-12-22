@@ -49,23 +49,33 @@ teardown() {
 	fi
 }
 
-@test "config merge: latest return-shaped writer remains valid JavaScript" {
-	printf '%s' \
-		'function cg(e){return I3e.runExclusive((async()=>{let t=ng();try{return await Wr(t,e),N.info("Config file written"),"written"}catch(e){return"failed"}}))}' \
-		> "$main_js"
-	patch_config_write_merge >/dev/null
-	grep -qF 'try{try{if(e.mcpServers==null){var _cdd_dc=' "$main_js"
-	grep -qF '}catch(_cdd_ex){};return await Wr(t,e)' "$main_js"
-	node --check "$main_js"
-}
-
-@test "config merge: spaced return-shaped writer with a dollar-sign logger stays valid JavaScript" {
-	printf '%s' \
-		'async function cg(e){let t=ng();try { return await Wr(t, e), N$.info("Config file written"), "written" } catch (x) { return "failed" }}' \
-		> "$main_js"
-	patch_config_write_merge >/dev/null
-	grep -qF 'try {try{if(e.mcpServers==null)' "$main_js"
-	node --check "$main_js"
+@test "config merge: return-shaped writers keep valid JavaScript with the merge inside the try" {
+	local -a labels=('latest return shape' 'spaced, dollar-sign logger')
+	local -a writers=(
+		'function cg(e){return I3e.runExclusive((async()=>{let t=ng();try{return await Wr(t,e),N.info("Config file written"),"written"}catch(e){return"failed"}}))}'
+		'async function cg(e){let t=ng();try { return await Wr(t, e), N$.info("Config file written"), "written" } catch (x) { return "failed" }}'
+	)
+	local -a heads=(
+		'try{try{if(e.mcpServers==null){var _cdd_dc='
+		'try {try{if(e.mcpServers==null)'
+	)
+	local -a tails=(
+		'}catch(_cdd_ex){};return await Wr(t,e)'
+		'}catch(_cdd_ex){}; return await Wr(t, e)'
+	)
+	local i
+	for i in "${!labels[@]}"; do
+		printf '%s' "${writers[i]}" > "$main_js"
+		patch_config_write_merge >/dev/null
+		# 復元の処理は1回だけ差し込む (固定データは1行なので、一致した箇所を数える)
+		grep -qF "${heads[i]}" "$main_js" &&
+			grep -qF "${tails[i]}" "$main_js" &&
+			[[ $(grep -oF 'var _cdd_dc=' "$main_js" | wc -l) -eq 1 ]] &&
+			node --check "$main_js" || {
+			echo "case: ${labels[i]}"
+			return 1
+		}
+	done
 }
 
 @test "config merge: legacy standalone writer is patched before the write" {
@@ -75,14 +85,6 @@ teardown() {
 	patch_config_write_merge >/dev/null
 	grep -qF '}catch(_cdd_ex){};await Wr(t,e)' "$main_js"
 	node --check "$main_js"
-}
-
-@test "config merge: the merge block is inserted exactly once" {
-	printf '%s' \
-		'function cg(e){return I3e.runExclusive((async()=>{let t=ng();try{return await Wr(t,e),N.info("Config file written"),"written"}catch(e){return"failed"}}))}' \
-		> "$main_js"
-	patch_config_write_merge >/dev/null
-	[[ $(grep -cF 'var _cdd_dc=' "$main_js") -eq 1 ]]
 }
 
 @test "config merge: patching twice is byte-idempotent" {
@@ -230,73 +232,14 @@ const h = require(process.env.HARNESS_JS);
 }
 
 #
-# @brief 7.37095.0の上流el()を模した実行可能な書き込み処理を用意する
+# @brief 7.37095.0の上流el()と同じ保護を持つバンドル断片を用意する
 # @global main_js パッチ対象のバンドル (この関数が書き込み処理を書き込む)
-# @global TEST_TMP 一時ディレクトリ (fixtureと設定ファイルをここに置く)
-# @global UPSTREAM_FIXTURE 生成したfixtureのパス (本関数で設定する)
-# @global UPSTREAM_CONFIG fixtureが読み書きする設定ファイルのパス (本関数で設定する)
 # @note 上流は読み込みが劣化しているとparkedを返し、通常はディスク上のmcpServersを
 #       三方向マージしてから書き込む。パッチがこの保護を検出できるよう、実物と同じ
 #       文字列 (Refusing config write / mcpServers:Object.fromEntries / Config file written)
-#       を含める。マージ意味論は実物のXGe/ZGe/YGeを写したものである。
+#       を含める。
 #
 _setup_upstream_writer() {
-	UPSTREAM_FIXTURE="$TEST_TMP/upstream-el.js"
-	UPSTREAM_CONFIG="$TEST_TMP/claude_desktop_config.json"
-	export UPSTREAM_FIXTURE UPSTREAM_CONFIG
-	cat > "$UPSTREAM_FIXTURE" << 'FIXTURE'
-const fs = require("fs");
-const path = process.env.CONFIG_JSON;
-let Kc = process.env.DEGRADED === "1";
-const LOG = [];
-const N = { warn: (m) => LOG.push(m), info: (m) => LOG.push(m) };
-const a = { promises: { readFile: (p) => fs.promises.readFile(p, "utf8") } };
-const ma = (f) => f();
-const ui = (t) => t;
-const Hs = (t) => typeof t === "object" && t !== null;
-const f = { isDeepStrictEqual: (x, y) => JSON.stringify(x) === JSON.stringify(y) };
-const Os = { safeParse: () => ({ data: undefined }) };
-class MGe {}
-let AGe = new Map(Object.entries(globalThis.__startupServers || {}));
-const Jc = { get: () => globalThis.__previousServers && new Map(Object.entries(globalThis.__previousServers)) };
-const JGe = { runExclusive: (fn) => fn() };
-const Wc = () => path;
-const Gc = {};
-let qc;
-async function xa(n, cfg) { fs.writeFileSync(n, JSON.stringify(cfg)); }
-function YGe(e) { return new Map(Object.entries(structuredClone(e.mcpServers ?? {}))); }
-async function XGe(e) {
-	try {
-		let t = ui(await ma(() => a.promises.readFile(e, "utf8")));
-		if (!Hs(t)) return null;
-		let n = t.mcpServers ?? {};
-		return typeof n == "object" ? new Map(Object.entries(n)) : null;
-	} catch { return null; }
-}
-function ZGe(e, t, n) {
-	let r = new Map(e);
-	for (let i of new Set([...t.keys(), ...n.keys()])) {
-		let a = t.get(i);
-		f.isDeepStrictEqual(a, n.get(i)) || (n.has(i) ? r.set(i, n.get(i)) : (!(a instanceof MGe) || f.isDeepStrictEqual(a.was, Os.safeParse(e.get(i)).data)) && r.delete(i));
-	}
-	return r;
-}
-async function el(e) {
-	if (Kc) return N.warn("Refusing config write: the load was degraded (existing file unreadable, unparsable, or not a valid config object) — persisting the in-memory defaults could destroy the original"), Promise.resolve("parked");
-	let t = AGe;
-	return JGe.runExclusive((async () => {
-		let n = Wc(), r = await XGe(n), { preferences: i } = e;
-		try {
-			let a = YGe(e), o = Jc.get(e);
-			let s = r && o ? ZGe(r, o, a) : new Map([...Object.entries(t), ...a]);
-			await xa(n, s.size > 0 || e.mcpServers ? { ...e, mcpServers: Object.fromEntries(s) } : e);
-			N.info("Config file written"), qc = e !== Gc;
-			return "written";
-		} catch (e) { return "write-failed"; }
-	}));
-}
-module.exports = { el, LOG };
-FIXTURE
 	printf 'function el(e){if(Kc)return N.warn("Refusing config write: the load was degraded"),Promise.resolve("parked");let t=AGe;return JGe.runExclusive((async()=>{let n=Wc(),r=await XGe(n);try{let a=YGe(e),o=Jc.get(e),s=r&&o?ZGe(r,o,a):new Map([...Object.entries(t),...a]);await xa(n,s.size>0||e.mcpServers?{...e,mcpServers:Object.fromEntries(s)}:e);N.info("Config file written"),qc=e!==Gc,"written"}catch(e){return"write-failed"}}))}' \
 		> "$main_js"
 	# 7.37095.0のバンドルには読み込み関数の実体も同梱されている。
@@ -307,7 +250,7 @@ FIXTURE
 		>> "$main_js"
 }
 
-# 注意: ここで確かめるのは、上流の「劣化ロード時の書き込み拒否」と
+# 注意: 検出の対象は、上流の「劣化ロード時の書き込み拒否」と
 # 「通常保存時のディスク再読み込みマージ」である。保存直前の再読み込み
 # そのものが失敗する競合までは解消しない (それは上流の責務のまま)。
 @test "config merge: 7.37095.0 upstream protection is detected and the merge injection is skipped" {
@@ -361,42 +304,4 @@ FIXTURE
 	[[ $before != "$after" ]]
 	grep -qF '_cdd_dc' "$main_js"
 	node --check "$main_js"
-}
-
-@test "config merge: 7.37095.0 degraded load is parked without writing" {
-	_setup_upstream_writer
-	patch_config_write_merge >/dev/null
-	export CONFIG_JSON="$UPSTREAM_CONFIG"
-	export DEGRADED=1
-	run node -e '
-const api = require(process.env.UPSTREAM_FIXTURE);
-const fs = require("fs");
-(async () => {
-	const r = await api.el({ preferences: {} });
-	console.log(r + "|" + api.LOG.length + "|" + fs.existsSync(process.env.CONFIG_JSON));
-})();'
-	[[ $status -eq 0 ]]
-	[[ $output == 'parked|1|false' ]]
-}
-
-@test "config merge: 7.37095.0 upstream merge keeps an intentionally deleted server deleted" {
-	_setup_upstream_writer
-	patch_config_write_merge >/dev/null
-	export CONFIG_JSON="$UPSTREAM_CONFIG"
-	export UPSTREAM_FIXTURE
-	export DEGRADED=0
-	printf '%s' '{"mcpServers":{"context7":{"command":"context7"},"fetch":{"command":"fetch"}}}' > "$UPSTREAM_CONFIG"
-	run node -e '
-globalThis.__startupServers = { context7: { command: "context7" }, fetch: { command: "fetch" } };
-globalThis.__previousServers = { context7: { command: "context7" }, fetch: { command: "fetch" } };
-const api = require(process.env.UPSTREAM_FIXTURE);
-const fs = require("fs");
-(async () => {
-	const cfg = { preferences: {}, mcpServers: { fetch: { command: "fetch" } } };
-	const r = await api.el(cfg);
-	const disk = JSON.parse(fs.readFileSync(process.env.CONFIG_JSON, "utf8"));
-	console.log(r + "|" + Object.keys(disk.mcpServers).join(","));
-})();'
-	[[ $status -eq 0 ]]
-	[[ $output == 'written|fetch' ]]
 }

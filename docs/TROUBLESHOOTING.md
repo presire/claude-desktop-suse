@@ -78,18 +78,46 @@ Read the structured JSONL result and the retained `log_path` before rerunning. T
 
 ### Organization plugins disappeared after upgrading to 18.x
 
-`claude-desktop --doctor` shows
-`[WARN] Org plugins: found legacy /etc/claude/org-plugins` when plugins are
-only in the location used by builds up to 7.37095.0. Claude 18.35363.2 reads
-only `/etc/claude-desktop/org-plugins` on Linux. Move the directory once:
+Claude 18.35363.2 and later read organization plugins only from
+`/etc/claude-desktop/org-plugins` on Linux. Builds up to 7.37095.0 used
+`/etc/claude/org-plugins`; the RPM does not move or remove either directory
+for you.
+
+`claude-desktop --doctor` checks the old directory when it exists. It shows
+`[WARN] Org plugins: found legacy /etc/claude/org-plugins` when only the old
+directory exists. When both directories exist, it compares everything inside
+the old directory (including subfolders, dotfiles and dangling symlinks) and
+warns with the paths that are missing from the new directory or differ there.
+It reports that the old directory can be removed only once everything in it
+exists unchanged in the new directory. A warning never counts as a doctor
+failure.
+
+If only the old directory exists, move it once:
 
 ```bash
 sudo mkdir -p /etc/claude-desktop
 sudo mv /etc/claude/org-plugins /etc/claude-desktop/org-plugins
 ```
 
-The RPM does not move it for you. See
-[Organization Plugins](CONFIGURATION.md#organization-plugins).
+If both directories exist, do not use `mv`: moving the old directory into
+an existing new directory nests it at
+`/etc/claude-desktop/org-plugins/org-plugins`, where it is still not read.
+Copy the contents without overwriting existing entries instead:
+
+```bash
+sudo cp -an -- /etc/claude/org-plugins/. /etc/claude-desktop/org-plugins/
+```
+
+This keeps the new version of files that differ. Compare them before you
+remove the old directory:
+
+```bash
+sudo diff -r -- /etc/claude/org-plugins /etc/claude-desktop/org-plugins
+```
+
+If `--doctor` reports that the legacy directory is unreadable, fix its
+permissions (for example `sudo chmod a+rx /etc/claude/org-plugins`) and
+rerun. See [Organization Plugins](CONFIGURATION.md#organization-plugins).
 
 ### In-app Topbar Not Displaying After Upgrade
 
@@ -190,8 +218,10 @@ continues:
   this build.
 - `Warning: cowork-plugin-shim.sh not found` — not shipped in current
   releases; nothing to stage.
-- `Warning: smol-bin VHDX not found` — the KVM Cowork backend then reaches the
-  SDK through virtiofs. The default bwrap backend is unaffected.
+- `Warning: smol-bin VHDX not found` — the KVM Cowork backend cannot start
+  without this image; see
+  [Cowork KVM backend does not start](#cowork-kvm-backend-does-not-start).
+  The default bwrap backend is unaffected.
 
 `Removed Windows-only native module: ...` lines are expected: the nupkg ships
 Windows PE `*.node` files (node-pty `conpty`, the `claude-native` binding,
@@ -234,10 +264,10 @@ and the launcher heal against the new bundle, then update the tripwire.
 bundle` means the pinned release no longer contains
 `case "linux": return "/etc/claude-desktop/org-plugins"` inside a
 `switch (process.platform) { ... }` body (the same text in a comment or in
-settings metadata does not count). Claude 18.35363.2
-ships that case itself, so the SUSE org-plugins patch was retired. Before
-shipping, check whether upstream moved the path or dropped Linux support,
-then restore a patch or update the tripwire and
+settings metadata does not count). Claude 18.35363.2 and later, including
+the pinned 19.39161.7, ship that case themselves, so the SUSE org-plugins
+patch was retired. Before shipping, check whether upstream moved the path
+or dropped Linux support, then restore a patch or update the tripwire and
 [Organization Plugins](CONFIGURATION.md#organization-plugins).
 
 `JS parse check: the patch stage left unparsable JavaScript:` lists each
@@ -375,28 +405,42 @@ fail. `--doctor` will report this with an AppArmor hint.
 for bwrap. See the upstream [AppArmor workaround documentation](https://github.com/aaddrick/claude-desktop-debian/issues/351)
 for the exact profile content.
 
-### Cowork KVM backend falls back to virtio-9p (virtiofsd not found)
+### Cowork KVM backend does not start
 
-The KVM backend shares the home directory through `virtiofsd` when the
-binary is available and falls back to QEMU's built-in virtio-9p otherwise
-(lower performance). `virtiofsd` usually lives outside `PATH`
-(`/usr/libexec/virtiofsd`, `/usr/lib/qemu/virtiofsd`, or
-`/usr/lib/virtiofsd`), so the daemon probes those absolute paths after
-`PATH`; no symlink is needed.
+The KVM backend is used when `COWORK_VM_BACKEND=kvm` selects it, and also
+automatically when `bwrap` is not installed and `/dev/kvm`,
+`qemu-system-x86_64` and `/dev/vhost-vsock` are usable. If you did not mean to
+use it, install the default backend with `sudo zypper install bubblewrap`.
 
-Install the package and re-run the doctor:
+It needs two things that the other backends do not. Without either, `startVM`
+fails and names the missing part:
 
-```bash
-sudo zypper install virtiofsd
-claude-desktop --doctor
-```
+- `virtiofsd not found` — the VM mounts host folders over virtiofs only. Install
+  the package and re-run the doctor:
 
-The doctor uses the same probe order and prints
-`virtiofsd: found at <path>`. A missing binary is only a warning when
-`COWORK_VM_BACKEND=kvm` selects the KVM backend; otherwise it is
+  ```bash
+  sudo zypper install virtiofsd
+  claude-desktop --doctor
+  ```
+
+- `smol-bin not found` — the VM updates its own tools from this disk image at
+  boot and restarts forever without it. The Windows package this build uses does
+  not contain the image, and the VM image download is disabled on Linux, so you
+  have to place `smol-bin.qcow2` next to `rootfs.qcow2` yourself, in
+  `~/.local/share/claude-desktop/vm/` or in the app's VM bundle directory. If
+  you do not have these images, use the default bwrap backend.
+
+`VM guest did not become ready in time` means that the VM started but its
+tools did not answer within 90 seconds. The VM is stopped again, so the next
+attempt starts from scratch.
+
+`virtiofsd` usually lives outside `PATH` (`/usr/libexec/virtiofsd`,
+`/usr/lib/qemu/virtiofsd`, or `/usr/lib/virtiofsd`), so the daemon probes those
+absolute paths after `PATH`; no symlink is needed. The doctor uses the same
+probe order and prints `virtiofsd: found at <path>`. A missing binary is only a
+warning when the KVM backend is the one in use; otherwise it is
 informational. If `COWORK_VM_VIRTIOFSD_BIN` is set, it must point at an
-executable file: the daemon does not fall back to other locations in that
-case.
+executable file: the daemon does not fall back to other locations in that case.
 
 ### Cowork disk cleanup is empty on the host and bwrap backends
 

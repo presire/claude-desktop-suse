@@ -82,46 +82,33 @@ sha_of() {
 	sha256sum "$1" | cut -d' ' -f1
 }
 
-@test "warm gate: null-safe 1.21459.0 shape is widened to a Linux short-circuit" {
-	write_warm_fixture "$NULLSAFE_WARM"
-	run patch_cowork_linux
-	[[ $status -eq 0 ]]
-	[[ $output == *'Applied 11 cowork patches'* ]]
-	[[ $output != *'VM-download block partial'* ]]
-
-	grep -qP -- "$WARM_MARKER" "$main_js"
-	grep -qF -- \
-		'if(process.platform==="linux"||!n||n.status!=="supported"){' \
-		"$main_js"
-	node --check "$main_js"
-}
-
-@test "warm gate: direct 1.44121.4 shape is widened to a Linux short-circuit" {
-	write_warm_fixture "$DIRECT_WARM"
-	run patch_cowork_linux
-	[[ $status -eq 0 ]]
-	[[ $output == *'Applied 11 cowork patches'* ]]
-	[[ $output != *'VM-download block partial'* ]]
-
-	grep -qP -- "$WARM_MARKER" "$main_js"
-	grep -qF -- \
-		'if(process.platform==="linux"||t.status!=="supported"){' \
-		"$main_js"
-	node --check "$main_js"
-}
-
-@test "warm gate: legacy null-safe shape with await/return body is widened" {
-	write_warm_fixture \
+@test "warm gate: every upstream shape is widened to a Linux short-circuit" {
+	local -a labels=('null-safe 1.21459.0' 'direct 1.44121.4' 'legacy null-safe')
+	local -a bodies=(
+		"$NULLSAFE_WARM"
+		"$DIRECT_WARM"
 		'let t=await ugn();if(!t||t.status!=="supported"){await ugn();J.info("[warm] Skipping VM warm download");return}'
-	run patch_cowork_linux
-	[[ $status -eq 0 ]]
-	[[ $output == *'Applied 11 cowork patches'* ]]
-
-	grep -qP -- "$WARM_MARKER" "$main_js"
-	grep -qF -- \
-		'if(process.platform==="linux"||!t||t.status!=="supported"){' \
-		"$main_js"
-	node --check "$main_js"
+	)
+	local -a widened=(
+		'if(process.platform==="linux"||!n||n.status!=="supported"){'
+		'if(process.platform==="linux"||t.status!=="supported"){'
+		'if(process.platform==="linux"||!t||t.status!=="supported"){'
+	)
+	local i
+	for i in "${!labels[@]}"; do
+		write_warm_fixture "${bodies[i]}"
+		run patch_cowork_linux
+		[[ $status -eq 0 &&
+			$output == *'Applied 11 cowork patches'* &&
+			$output != *'VM-download block partial'* ]] &&
+			grep -qP -- "$WARM_MARKER" "$main_js" &&
+			grep -qF -- "${widened[i]}" "$main_js" &&
+			node --check "$main_js" || {
+			echo "case: ${labels[i]}"
+			echo "$output"
+			return 1
+		}
+	done
 }
 
 @test "warm gate: only the check nearest the warm log is widened" {
@@ -143,27 +130,22 @@ sha_of() {
 }
 
 @test "warm gate: an already widened bundle is not patched twice" {
-	write_warm_fixture \
-		'let t=await ugn();if(process.platform==="linux"||t.status!=="supported"){J.info("[warm] Skipping VM warm download");return}'
-	run patch_cowork_linux
-	[[ $status -eq 0 ]]
-	[[ $output == *'Warm-download Linux block already applied'* ]]
-	[[ $output != *'VM-download block partial'* ]]
-
-	grep -qP -- "$WARM_MARKER" "$main_js"
-	node --check "$main_js"
-}
-
-@test "warm gate: an already widened null-safe bundle is not patched twice" {
-	write_warm_fixture \
-		'let t=await ugn();if(process.platform==="linux"||!t||t.status!=="supported"){J.info("[warm] Skipping VM warm download");return}'
-	run patch_cowork_linux
-	[[ $status -eq 0 ]]
-	[[ $output == *'Warm-download Linux block already applied'* ]]
-	[[ $output != *'VM-download block partial'* ]]
-
-	grep -qP -- "$WARM_MARKER" "$main_js"
-	node --check "$main_js"
+	local -a guards=('t.status!=="supported"' '!t||t.status!=="supported"')
+	local guard
+	for guard in "${guards[@]}"; do
+		write_warm_fixture \
+			"let t=await ugn();if(process.platform===\"linux\"||$guard){J.info(\"[warm] Skipping VM warm download\");return}"
+		run patch_cowork_linux
+		[[ $status -eq 0 &&
+			$output == *'Warm-download Linux block already applied'* &&
+			$output != *'VM-download block partial'* ]] &&
+			grep -qP -- "$WARM_MARKER" "$main_js" &&
+			node --check "$main_js" || {
+			echo "case: $guard"
+			echo "$output"
+			return 1
+		}
+	done
 }
 
 @test "warm gate: patching twice is byte-idempotent" {

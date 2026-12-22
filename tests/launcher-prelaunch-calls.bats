@@ -455,7 +455,7 @@ command_words() {
 
 	for script in "${PACKAGING_SCRIPTS[@]}"; do
 		while read -r word; do
-			[[ $word =~ ^[A-Za-z_][A-Za-z0-9_]*\+?= ]] && continue
+			[[ $word =~ ^[[:alpha:]_][[:alnum:]_]*\+?= ]] && continue
 			[[ -n ${shell_words[$word]:-} ]] && continue
 			checked=$((checked + 1))
 			[[ -n ${provided[$word]:-} ]] && continue

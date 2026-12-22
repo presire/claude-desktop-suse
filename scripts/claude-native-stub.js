@@ -54,6 +54,7 @@ const { promisify } = require('util');
 const fsp = fs.promises;
 const fsOpen = promisify(fs.open);
 const fsClose = promisify(fs.close);
+const fsFstat = promisify(fs.fstat);
 const { O_RDONLY, O_DIRECTORY, O_NOFOLLOW } = fs.constants;
 
 function fsError(code, message) {
@@ -81,6 +82,56 @@ function checkSegments(segments) {
   }
 }
 
+// A link target has to stay below the root: relative, and ".." only as a
+// leading run no longer than the link's own depth (a later ".." could step
+// out through a symlinked component). The bundle filters the targets it
+// keeps (relative node_modules links) by the same rule.
+function checkLinkTarget(segments, target) {
+  if (typeof target !== 'string' || target === '' || target.includes('\0')) {
+    throw fsError('EINVAL', `invalid link target: ${JSON.stringify(target)}`);
+  }
+  const parts = target.split('/').filter((p) => p !== '' && p !== '.');
+  const ups = parts.filter((p) => p === '..').length;
+  if (target.startsWith('/') || parts.lastIndexOf('..') >= ups ||
+      ups >= segments.length) {
+    throw fsError('EXDEV', 'link target escapes the root directory');
+  }
+}
+
+// The same rule once the symlinks already on the target's way are followed:
+// "pre/x" leaves the root when pre points out of it. Parts that do not exist
+// yet are taken as they are written.
+async function checkLinkResolution(rootFd, segments, target) {
+  const escapes = () =>
+    fsError('EXDEV', 'link target escapes the root directory');
+  const split = (p) => p.split('/').filter((s) => s !== '' && s !== '.');
+  const at = segments.slice(0, -1);
+  let rest = split(target);
+  let hops = 0;
+  while (rest.length > 0) {
+    const part = rest.shift();
+    if (part === '..') {
+      if (at.length === 0) throw escapes();
+      at.pop();
+      continue;
+    }
+    at.push(part);
+    let next;
+    try {
+      next = await atLeaf(rootFd, at, async (p) =>
+        (await fsp.lstat(p)).isSymbolicLink() ? fsp.readlink(p) : null);
+    } catch (err) {
+      if (err.code !== 'ENOENT' && err.code !== 'ENOTDIR') throw err;
+      next = null;
+    }
+    if (next === null) continue;
+    if (next.startsWith('/')) throw escapes();
+    if (++hops > 40) throw fsError('ELOOP', 'too many links in the target');
+    at.pop();
+    rest = [...split(next), ...rest];
+  }
+}
+
 async function atLeaf(rootFd, segments, fn) {
   checkSegments(segments);
   let dirFd = rootFd;
@@ -94,6 +145,72 @@ async function atLeaf(rootFd, segments, fn) {
     return await fn(atFd(dirFd, segments[segments.length - 1]));
   } finally {
     if (dirFd !== rootFd) await fsClose(dirFd).catch(() => undefined);
+  }
+}
+
+// Post-open check of an existing file: the fd must still be the only name of
+// a regular file, and that name must be the one asked for. Same rules and
+// "EMLINK: <reason>" messages as the check the bundle runs itself on Windows.
+async function verifyLeaf(rootFd, segments, fd) {
+  const opened = await fsFstat(fd, { bigint: true });
+  if (!opened.isFile() || opened.nlink === 0n) return;
+  if (opened.nlink > 1n) {
+    throw fsError('EMLINK', `handle-links:${opened.nlink}`);
+  }
+  // A file deleted since it was opened has no name left to disagree with.
+  const refuse = async (reason) => {
+    if ((await fsFstat(fd, { bigint: true })).nlink !== 0n) {
+      throw fsError('EMLINK', reason);
+    }
+  };
+  let entry;
+  try {
+    entry = await atLeaf(rootFd, segments,
+      (p) => fsp.lstat(p, { bigint: true }));
+  } catch (err) {
+    if (err.code !== 'ENOENT' && err.code !== 'ENOTDIR') throw err;
+    return refuse('name-gone');
+  }
+  if (!entry.isFile()) return refuse('name-not-regular');
+  if (entry.dev !== opened.dev || entry.ino !== opened.ino) {
+    return refuse('name-other');
+  }
+  if (entry.nlink !== 1n) {
+    return refuse(entry.nlink === 0n
+      ? 'name-gone' : `name-links:${entry.nlink}`);
+  }
+}
+
+// rename() that fails with EEXIST instead of replacing. Node has no
+// renameat2(RENAME_NOREPLACE), so a file is linked to the new name first,
+// which is atomic. Directories, and filesystems without hard links, claim
+// the new name with an exclusive create and rename onto that placeholder.
+async function renameOntoFree(src, dst) {
+  const isDir = (await fsp.lstat(src)).isDirectory();
+  if (!isDir) {
+    try {
+      await fsp.link(src, dst);
+    } catch (err) {
+      if (err.code !== 'EPERM' && err.code !== 'ENOTSUP') throw err;
+      return claimAndRename(src, dst, isDir);
+    }
+    // Drop the old name only while it is still the file just linked.
+    const [was, now] = await Promise.all([src, dst].map((p) =>
+      fsp.lstat(p, { bigint: true })));
+    if (was.dev === now.dev && was.ino === now.ino) await fsp.unlink(src);
+    return undefined;
+  }
+  return claimAndRename(src, dst, isDir);
+}
+
+async function claimAndRename(src, dst, isDir) {
+  if (isDir) await fsp.mkdir(dst);
+  else await fsClose(await fsOpen(dst, 'wx'));
+  try {
+    await fsp.rename(src, dst);
+  } catch (err) {
+    await (isDir ? fsp.rmdir(dst) : fsp.unlink(dst)).catch(() => undefined);
+    throw err;
   }
 }
 
@@ -164,6 +281,14 @@ module.exports = {
   enumRegistrySubkeys: () => [],
   enumRegistryValues: () => [],
 
+  // Called from app 'quit' with (exitCode, timeoutMs): on Windows a watchdog
+  // that ends a process stuck in teardown. No-op on Linux: Electron is
+  // already quitting, and the stub must neither terminate nor delay it.
+  exitWithin: () => {},
+  // Keeps a new worktree's .ts files away from Windows Search. Linux has no
+  // such indexer, so there is nothing to walk.
+  leaveTypeScriptOutOfSearch: async () => {},
+
   openRootDir: (dirPath) => fsOpen(dirPath, O_RDONLY | O_DIRECTORY),
   openBeneath: (rootFd, segments, flags, mode) =>
     atLeaf(rootFd, segments, (p) => fsOpen(p, flags | O_NOFOLLOW, mode)),
@@ -172,12 +297,38 @@ module.exports = {
   renameBeneath: (rootFd, from, to) =>
     atLeaf(rootFd, from, (src) =>
       atLeaf(rootFd, to, (dst) => fsp.rename(src, dst))),
+  renameBeneathOntoFreeName: (rootFd, from, to) =>
+    atLeaf(rootFd, from, (src) =>
+      atLeaf(rootFd, to, (dst) => renameOntoFree(src, dst))),
+  linkBeneath: (rootFd, from, to) =>
+    atLeaf(rootFd, from, (src) =>
+      atLeaf(rootFd, to, async (dst) => {
+        // A relative link means something else at another depth.
+        if ((await fsp.lstat(src)).isSymbolicLink()) {
+          throw fsError('ELOOP', 'the source is a symbolic link');
+        }
+        return fsp.link(src, dst);
+      })),
+  verifyLeafBeneath: verifyLeaf,
   unlinkBeneath: (rootFd, segments) =>
     atLeaf(rootFd, segments, (p) => fsp.unlink(p)),
   rmdirBeneath: (rootFd, segments) =>
     atLeaf(rootFd, segments, (p) => fsp.rmdir(p)),
   statBeneath: (rootFd, segments) =>
     atLeaf(rootFd, segments, (p) => fsp.lstat(p)),
+  // symlink(2) never follows or replaces an existing leaf (EEXIST).
+  symlinkBeneath: (rootFd, segments, target) =>
+    atLeaf(rootFd, segments, async (p) => {
+      checkLinkTarget(segments, target);
+      await checkLinkResolution(rootFd, segments, target);
+      return fsp.symlink(target, p);
+    }),
+
+  // DER certificates of the OS trust store. The bundle writes them into the
+  // CA file it hands to uv and to MCP servers on Node.
+  readTrustedRoots: async () =>
+    require('tls').getCACertificates('system').map((pem) =>
+      Buffer.from(pem.replace(/-----[^-]+-----|\s/g, ''), 'base64')),
 
   // Rows for rootPid and its descendants.
   readProcessTree: async (rootPid) => {
@@ -255,6 +406,10 @@ module.exports = {
     const win = getWindow();
     if (win) win.setProgressBar(-1);
   },
+
+  // Electron on Linux gives no hook for the orientation of the print() dialog.
+  // false makes the bundle log that it could not be set.
+  setNextPrintLandscape: () => false,
 
   setOverlayIcon: () => {},
   clearOverlayIcon: () => {},

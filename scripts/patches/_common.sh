@@ -38,6 +38,8 @@
 #
 _resolve_main_js() {
 	local index_js_path="${1:-}"
+	# tr_TRでは[A-Za-z]がiに一致せず、正しいチャンク名を拒否するため固定する
+	local LC_ALL=C
 
 	if [[ -z $index_js_path ]]; then
 		echo '_resolve_main_js: index.js path is required' >&2
@@ -512,14 +514,14 @@ _check_patch_stage_idempotent() {
 # 単なるdeclareでは関数内のローカル配列になってしまう
 declare -gA _PATCH_EFFECT_ALLOWLIST=(
 	[extract_electron_variable]='records the minified electron identifier in globals only; writes no file'
-	[fix_native_theme_references]='18.35363.2 emits only the correct nativeTheme owner, so there is nothing to rewrite'
-	[patch_tray_menu_handler]='18.35363.2 already updates the Tray in place, making the DBus mutex and delay obsolete'
-	[patch_tray_inplace_update]='18.35363.2 already has the in-place setImage path this fast path would inject'
-	[patch_menu_bar_default]='18.35363.2 already defaults menuBarEnabled:!0 in its defaults map'
-	[patch_linux_claude_code]='18.35363.2 already maps linux-x64/linux-arm64 to the bundled Claude Code binary'
-	[patch_virtiofsd_probe]='the Windows-derived 18.35363.2 bundle contains no virtiofsd probe to un-gate'
-	[patch_config_write_merge]='18.35363.2 refuses degraded-load writes and re-merges on-disk mcpServers, so the legacy merge would revive servers deleted in Settings'
-	[patch_pe_sidecar_linux_guard]='the Windows-derived 18.35363.2 bundle may ship without the GitHub builtin MCP sidecar, leaving no .exe spawn to guard'
+	[fix_native_theme_references]='19.39161.7 emits only the correct nativeTheme owner, so there is nothing to rewrite'
+	[patch_tray_menu_handler]='19.39161.7 already updates the Tray in place, making the DBus mutex and delay obsolete'
+	[patch_tray_inplace_update]='19.39161.7 already has the in-place setImage path this fast path would inject'
+	[patch_menu_bar_default]='19.39161.7 already defaults menuBarEnabled:!0 in its defaults map'
+	[patch_linux_claude_code]='19.39161.7 already maps linux-x64/linux-arm64 to the bundled Claude Code binary'
+	[patch_virtiofsd_probe]='the Windows-derived 19.39161.7 bundle contains no virtiofsd probe to un-gate'
+	[patch_config_write_merge]='19.39161.7 refuses degraded-load writes and re-merges on-disk mcpServers, so the legacy merge would revive servers deleted in Settings'
+	[patch_pe_sidecar_linux_guard]='the Windows-derived 19.39161.7 bundle may ship without the GitHub builtin MCP sidecar, leaving no .exe spawn to guard'
 )
 
 # パッチがレビュー済みの「何も変更しない」分岐に入ったことを示すフラグ

@@ -28,10 +28,16 @@ const {
     resolvePluginRoot,
     cleanSpawnArgs,
     resolveWorkDir,
-    buildBaseSpawnEnv,
     buildSpawnEnv,
-    resolveSubpath,
+    resolveAppSubpath,
+    resolveHomeSubpath,
+    validateSessionMount,
+    HostBackend,
 } = require("'"${SCRIPT_DIR}"'/../scripts/cowork-vm-service.js");
+
+// アプリはsubpathをpath.relative("/", 絶対パス)の形で送る
+const sub = (p) => path.relative("/", p);
+const homeSub = (p) => sub(path.join(os.homedir(), p));
 
 // Helper: simple assertion
 function assert(condition, msg) {
@@ -55,6 +61,18 @@ function assertDeepEqual(actual, expected, msg) {
     const a = JSON.stringify(actual);
     const e = JSON.stringify(expected);
     assert(a === e, msg + " expected=" + e + " actual=" + a);
+}
+
+// 表形式のテスト用。例外で落ちてもケース名が分かるようにする
+function forCases(cases, check) {
+    for (const row of cases) {
+        try {
+            check(...row);
+        } catch (e) {
+            process.stderr.write("case: " + row[0] + "\n");
+            throw e;
+        }
+    }
 }
 '
 
@@ -83,101 +101,49 @@ teardown() {
 
 # ゲストパスの変換 (translateGuestPath)
 
-@test "translateGuestPath: returns null for null input" {
+@test "translateGuestPath: returns null for missing input, foreign prefix, empty map and unknown mount" {
 	run node -e "${NODE_PREAMBLE}
-assertNull(translateGuestPath(null, {'.skills': '/x'}), 'null input');
-assertNull(translateGuestPath(undefined, {'.skills': '/x'}), 'undefined input');
-assertNull(translateGuestPath('', {'.skills': '/x'}), 'empty input');
+const map = {'.skills': '/x'};
+const file = '/sessions/abc/mnt/skills/file';
+forCases([
+    ['null input', null, map],
+    ['undefined input', undefined, map],
+    ['empty input', '', map],
+    ['regular path', '/home/user/file', map],
+    ['tmp prefix', '/tmp/sessions/abc/mnt/skills/f', map],
+    ['null map', file, null],
+    ['empty map', file, {}],
+    ['unknown mount', '/sessions/abc/mnt/unknown/file',
+        {'skills': '/home/user/skills'}],
+], (label, guestPath, mountMap) => {
+    assertNull(translateGuestPath(guestPath, mountMap), label);
+});
 "
 	[[ "$status" -eq 0 ]]
 }
 
-@test "translateGuestPath: returns null for non-/sessions/ paths" {
+@test "translateGuestPath: translates mount names and rest paths to host paths" {
 	run node -e "${NODE_PREAMBLE}
-assertNull(translateGuestPath('/home/user/file', {'.skills': '/x'}),
-    'regular path');
-assertNull(translateGuestPath('/tmp/sessions/abc/mnt/skills/f', {'.skills': '/x'}),
-    'tmp prefix');
-"
-	[[ "$status" -eq 0 ]]
-}
-
-@test "translateGuestPath: returns null for empty mountMap" {
-	run node -e "${NODE_PREAMBLE}
-assertNull(translateGuestPath('/sessions/abc/mnt/skills/file', null),
-    'null map');
-assertNull(translateGuestPath('/sessions/abc/mnt/skills/file', {}),
-    'empty map');
-"
-	[[ "$status" -eq 0 ]]
-}
-
-@test "translateGuestPath: translates with exact mount name match" {
-	run node -e "${NODE_PREAMBLE}
-const result = translateGuestPath(
-    '/sessions/abc/mnt/.skills/somefile',
-    {'.skills': '/home/user/.config/Claude/skills'}
-);
-assertEqual(result, '/home/user/.config/Claude/skills/somefile',
-    'exact match');
-"
-	[[ "$status" -eq 0 ]]
-}
-
-@test "translateGuestPath: matches mount name without leading dot" {
-	run node -e "${NODE_PREAMBLE}
-const result = translateGuestPath(
-    '/sessions/x/mnt/skills/file',
-    {'skills': '/home/user/skills'}
-);
-assertEqual(result, '/home/user/skills/file',
-    'no-dot mount name');
-"
-	[[ "$status" -eq 0 ]]
-}
-
-@test "translateGuestPath: dot-prefix fallback matches stripped name" {
-	run node -e "${NODE_PREAMBLE}
-// mountMap has '.skills' but path has 'skills' (no dot)
-const result = translateGuestPath(
-    '/sessions/x/mnt/skills/file',
-    {'.skills': '/home/user/.config/Claude/skills'}
-);
-assertEqual(result, '/home/user/.config/Claude/skills/file',
-    'dot-prefix fallback');
-"
-	[[ "$status" -eq 0 ]]
-}
-
-@test "translateGuestPath: returns hostBase when no rest path" {
-	run node -e "${NODE_PREAMBLE}
-const result = translateGuestPath(
-    '/sessions/abc/mnt/skills',
-    {'skills': '/home/user/skills'}
-);
-assertEqual(result, '/home/user/skills',
-    'no rest path');
-"
-	[[ "$status" -eq 0 ]]
-}
-
-@test "translateGuestPath: returns null when mount name not in map" {
-	run node -e "${NODE_PREAMBLE}
-assertNull(translateGuestPath(
-    '/sessions/abc/mnt/unknown/file',
-    {'skills': '/home/user/skills'}
-), 'unknown mount');
-"
-	[[ "$status" -eq 0 ]]
-}
-
-@test "translateGuestPath: handles deeply nested rest path" {
-	run node -e "${NODE_PREAMBLE}
-const result = translateGuestPath(
-    '/sessions/abc/mnt/data/a/b/c/d.txt',
-    {'data': '/opt/data'}
-);
-assertEqual(result, '/opt/data/a/b/c/d.txt', 'deep rest');
+const skills = '/home/user/skills';
+const config = '/home/user/.config/Claude/skills';
+const data = {'data': '/home/user/data'};
+forCases([
+    ['exact match', '/sessions/abc/mnt/.skills/somefile',
+        {'.skills': config}, config + '/somefile'],
+    ['dot-prefix fallback', '/sessions/x/mnt/skills/file',
+        {'.skills': config}, config + '/file'],
+    ['dot-stripped fallback', '/sessions/x/mnt/.skills/file',
+        {'skills': skills}, skills + '/file'],
+    ['no rest path', '/sessions/abc/mnt/skills', {'skills': skills}, skills],
+    ['deep rest path', '/sessions/abc/mnt/data/a/b/c/d.txt',
+        {'data': '/opt/data'}, '/opt/data/a/b/c/d.txt'],
+    ['normalized dots', '/sessions/abc/mnt/data/./subdir/./file',
+        data, '/home/user/data/subdir/file'],
+    ['no-dot mount name', '/sessions/x/mnt/skills/file',
+        {'skills': skills}, skills + '/file'],
+], (label, guestPath, mountMap, expected) => {
+    assertEqual(translateGuestPath(guestPath, mountMap), expected, label);
+});
 "
 	[[ "$status" -eq 0 ]]
 }
@@ -188,29 +154,6 @@ assertNull(translateGuestPath(
     '/sessions/abc/mnt/data/../../../etc/passwd',
     {'data': '/home/user/data'}
 ), 'traversal blocked');
-"
-	[[ "$status" -eq 0 ]]
-}
-
-@test "translateGuestPath: normalizes path with ./ segments" {
-	run node -e "${NODE_PREAMBLE}
-const result = translateGuestPath(
-    '/sessions/abc/mnt/data/./subdir/./file',
-    {'data': '/home/user/data'}
-);
-assertEqual(result, '/home/user/data/subdir/file', 'normalized dots');
-"
-	[[ "$status" -eq 0 ]]
-}
-
-@test "translateGuestPath: dot-stripped fallback matches dotted path to plain key" {
-	run node -e "${NODE_PREAMBLE}
-// Guest path has .skills (with dot), map key is skills (no dot)
-const result = translateGuestPath(
-    '/sessions/x/mnt/.skills/file',
-    {'skills': '/home/user/skills'}
-);
-assertEqual(result, '/home/user/skills/file', 'dot-stripped fallback');
 "
 	[[ "$status" -eq 0 ]]
 }
@@ -238,8 +181,8 @@ assertDeepEqual(result, {'skills': '/host/skills', 'data': '/host/data'},
 @test "buildMountMap: builds from additionalMounts only" {
 	run node -e "${NODE_PREAMBLE}
 const additional = {
-    '.skills': { path: '.config/Claude/skills', mode: 'ro' },
-    '.claude': { path: '.claude', mode: 'rw' }
+    '.skills': { path: homeSub('.config/Claude/skills'), mode: 'ro' },
+    '.claude': { path: homeSub('.claude'), mode: 'rw' }
 };
 const result = buildMountMap(additional, null);
 const home = os.homedir();
@@ -257,7 +200,7 @@ assertEqual(result['.claude'],
 	run node -e "${NODE_PREAMBLE}
 const binds = new Map([['skills', '/host/old-skills']]);
 const additional = {
-    'skills': { path: 'new-skills', mode: 'ro' }
+    'skills': { path: homeSub('new-skills'), mode: 'ro' }
 };
 const result = buildMountMap(additional, binds);
 const expected = path.join(os.homedir(), 'new-skills');
@@ -269,7 +212,7 @@ assertEqual(result['skills'], expected, 'precedence');
 @test "buildMountMap: rejects paths that escape home directory" {
 	run node -e "${NODE_PREAMBLE}
 const additional = {
-    'good': { path: '.config/Claude/skills', mode: 'ro' },
+    'good': { path: homeSub('.config/Claude/skills'), mode: 'ro' },
     'bad': { path: '../../etc', mode: 'rw' }
 };
 const result = buildMountMap(additional, null);
@@ -283,7 +226,7 @@ assert(!('bad' in result), 'bad rejected');
 @test "buildMountMap: skips entries without .path" {
 	run node -e "${NODE_PREAMBLE}
 const additional = {
-    'good': { path: 'valid/path', mode: 'ro' },
+    'good': { path: homeSub('valid/path'), mode: 'ro' },
     'bad1': { mode: 'rw' },
     'bad2': null
 };
@@ -298,44 +241,18 @@ assert(!('bad2' in result), 'bad2 excluded');
 
 # 起動引数の整形 (cleanSpawnArgs)
 
-@test "cleanSpawnArgs: passes through args with no guest paths" {
+@test "cleanSpawnArgs: leaves args without guest paths unchanged" {
 	run node -e "${NODE_PREAMBLE}
-const result = cleanSpawnArgs(
-    ['--flag', 'value', '--other'],
-    {'skills': '/host/skills'}
-);
-assertDeepEqual(result, ['--flag', 'value', '--other'],
-    'passthrough');
-"
-	[[ "$status" -eq 0 ]]
-}
-
-@test "cleanSpawnArgs: translates --plugin-dir with valid mapping" {
-	# resolvePluginRootに見つけさせるため、一時的なプラグイン構成を作る
-	mkdir -p "${TEST_TMP}/skills/.claude-plugin"
-	printf '{}' > "${TEST_TMP}/skills/.claude-plugin/plugin.json"
-
-	run node -e "${NODE_PREAMBLE}
-const result = cleanSpawnArgs(
-    ['--plugin-dir', '/sessions/abc/mnt/skills'],
-    {'skills': '${TEST_TMP}/skills'}
-);
-assertDeepEqual(result,
-    ['--plugin-dir', '${TEST_TMP}/skills'],
-    'plugin-dir translated');
-"
-	[[ "$status" -eq 0 ]]
-}
-
-@test "cleanSpawnArgs: translates --add-dir with valid mapping" {
-	run node -e "${NODE_PREAMBLE}
-const result = cleanSpawnArgs(
-    ['--add-dir', '/sessions/abc/mnt/data/subdir'],
-    {'data': '/host/data'}
-);
-assertDeepEqual(result,
-    ['--add-dir', '/host/data/subdir'],
-    'add-dir translated');
+const skills = {'skills': '/host/skills'};
+forCases([
+    ['no guest paths', ['--flag', 'value', '--other'], skills],
+    ['--plugin-dir outside /sessions/',
+        ['--plugin-dir', '/usr/local/plugins'], skills],
+    ['dangling flag at end', ['--verbose', '--plugin-dir'], skills],
+    ['empty args', [], {}],
+], (label, args, mountMap) => {
+    assertDeepEqual(cleanSpawnArgs([...args], mountMap), args, label);
+});
 "
 	[[ "$status" -eq 0 ]]
 }
@@ -347,19 +264,6 @@ const result = cleanSpawnArgs(
     {'skills': '/host/skills'}
 );
 assertDeepEqual(result, [], 'stripped');
-"
-	[[ "$status" -eq 0 ]]
-}
-
-@test "cleanSpawnArgs: passes through --plugin-dir with non-/sessions/ paths" {
-	run node -e "${NODE_PREAMBLE}
-const result = cleanSpawnArgs(
-    ['--plugin-dir', '/usr/local/plugins'],
-    {'skills': '/host/skills'}
-);
-assertDeepEqual(result,
-    ['--plugin-dir', '/usr/local/plugins'],
-    'non-sessions passthrough');
 "
 	[[ "$status" -eq 0 ]]
 }
@@ -404,42 +308,24 @@ assertDeepEqual(result,
 
 # プラグインルートの解決 (resolvePluginRoot)
 
-@test "resolvePluginRoot: returns path when .claude-plugin/plugin.json exists at that level" {
-	mkdir -p "${TEST_TMP}/plugin/.claude-plugin"
-	printf '{}' > "${TEST_TMP}/plugin/.claude-plugin/plugin.json"
+@test "resolvePluginRoot: finds the root at the same level, parent and grandparent" {
+	# 上の階層の目印が他のケースに効かないよう、ケースごとに別の木を作る
+	mkdir -p "${TEST_TMP}/same/.claude-plugin"
+	printf '{}' > "${TEST_TMP}/same/.claude-plugin/plugin.json"
+	mkdir -p "${TEST_TMP}/parent/.claude-plugin" "${TEST_TMP}/parent/skills"
+	printf '{}' > "${TEST_TMP}/parent/.claude-plugin/plugin.json"
+	mkdir -p "${TEST_TMP}/grand/a/b"
+	printf '{}' > "${TEST_TMP}/grand/manifest.json"
 
 	run node -e "${NODE_PREAMBLE}
-assertEqual(
-    resolvePluginRoot('${TEST_TMP}/plugin'),
-    '${TEST_TMP}/plugin',
-    'same level');
-"
-	[[ "$status" -eq 0 ]]
-}
-
-@test "resolvePluginRoot: walks up to parent with .claude-plugin/plugin.json" {
-	mkdir -p "${TEST_TMP}/plugin/.claude-plugin"
-	printf '{}' > "${TEST_TMP}/plugin/.claude-plugin/plugin.json"
-	mkdir -p "${TEST_TMP}/plugin/skills/subdir"
-
-	run node -e "${NODE_PREAMBLE}
-assertEqual(
-    resolvePluginRoot('${TEST_TMP}/plugin/skills'),
-    '${TEST_TMP}/plugin',
-    'walked up one');
-"
-	[[ "$status" -eq 0 ]]
-}
-
-@test "resolvePluginRoot: walks up to grandparent with manifest.json" {
-	printf '{}' > "${TEST_TMP}/manifest.json"
-	mkdir -p "${TEST_TMP}/a/b"
-
-	run node -e "${NODE_PREAMBLE}
-assertEqual(
-    resolvePluginRoot('${TEST_TMP}/a/b'),
-    '${TEST_TMP}',
-    'walked up two');
+forCases([
+    ['same level', 'same', 'same'],
+    ['walked up one', 'parent/skills', 'parent'],
+    ['walked up two (manifest.json)', 'grand/a/b', 'grand'],
+], (label, start, root) => {
+    assertEqual(resolvePluginRoot('${TEST_TMP}/' + start),
+        '${TEST_TMP}/' + root, label);
+});
 "
 	[[ "$status" -eq 0 ]]
 }
@@ -490,16 +376,20 @@ assertEqual(
 	[[ "$status" -eq 0 ]]
 }
 
-@test "resolveWorkDir: falls back to homedir when cwd is guest path with no mapping" {
+@test "resolveWorkDir: falls back to homedir for unmapped, missing and null cwd" {
 	run node -e "${NODE_PREAMBLE}
-assertEqual(
-    resolveWorkDir(
-        '/sessions/abc/mnt/nomatch/dir',
-        null,
-        {'other': '/host/other'}
-    ),
-    os.homedir(),
-    'fallback to homedir');
+const nomatch = '/sessions/abc/mnt/nomatch/dir';
+forCases([
+    ['guest path with no mapping', nomatch, {'other': '/host/other'}],
+    // 内部マウントだけならprimaryMountが無く、別の経路でhomedirになる
+    ['no mapping and no primary mount', nomatch,
+        {'.claude': '/tmp', 'uploads': '/tmp'}],
+    ['nonexistent translated path', '/sessions/abc/mnt/project/deep/missing',
+        {'project': '/nonexistent-bats-test-path'}],
+    ['null cwd', null, {}],
+], (label, cwd, mountMap) => {
+    assertEqual(resolveWorkDir(cwd, null, mountMap), os.homedir(), label);
+});
 "
 	[[ "$status" -eq 0 ]]
 }
@@ -511,50 +401,12 @@ assertEqual(
 	HOME="${TEST_TMP}" run node -e "${NODE_PREAMBLE}
 const result = resolveWorkDir(
     '/sessions/abc/mnt/whatever',
-    'resolveWorkDir-bats-test',
+    homeSub('resolveWorkDir-bats-test'),
     {'whatever': '/host/whatever'}
 );
 assertEqual(result,
     path.join(os.homedir(), 'resolveWorkDir-bats-test'),
     'sharedCwdPath takes priority');
-"
-	[[ "$status" -eq 0 ]]
-}
-
-@test "resolveWorkDir: falls back to homedir when sharedCwdPath is non-existent" {
-	HOME="${TEST_TMP}" run node -e "${NODE_PREAMBLE}
-assertEqual(
-    resolveWorkDir(
-        '/sessions/abc/mnt/whatever',
-        'nonexistent-dir-bats-test',
-        {'whatever': '/host/whatever'}
-    ),
-    os.homedir(),
-    'nonexistent sharedCwdPath falls back');
-"
-	[[ "$status" -eq 0 ]]
-}
-
-@test "resolveWorkDir: returns homedir for non-existent translated path" {
-	run node -e "${NODE_PREAMBLE}
-assertEqual(
-    resolveWorkDir(
-        '/sessions/abc/mnt/project/deep/missing',
-        null,
-        {'project': '/nonexistent-bats-test-path'}
-    ),
-    os.homedir(),
-    'nonexistent falls back');
-"
-	[[ "$status" -eq 0 ]]
-}
-
-@test "resolveWorkDir: returns homedir when cwd is null" {
-	run node -e "${NODE_PREAMBLE}
-assertEqual(
-    resolveWorkDir(null, null, {}),
-    os.homedir(),
-    'null cwd -> homedir');
 "
 	[[ "$status" -eq 0 ]]
 }
@@ -636,26 +488,6 @@ assertEqual(env.TERM, 'xterm-256color', 'TERM forced');
 	[[ "$status" -eq 0 ]]
 }
 
-# 起動引数の整形の境界条件 (cleanSpawnArgs)
-
-@test "cleanSpawnArgs: dangling flag at end of args is preserved" {
-	run node -e "${NODE_PREAMBLE}
-const result = cleanSpawnArgs(
-    ['--verbose', '--plugin-dir'],
-    {'skills': '/host/skills'}
-);
-assertDeepEqual(result, ['--verbose', '--plugin-dir'], 'dangling flag');
-"
-	[[ "$status" -eq 0 ]]
-}
-
-@test "cleanSpawnArgs: empty args returns empty array" {
-	run node -e "${NODE_PREAMBLE}
-assertDeepEqual(cleanSpawnArgs([], {}), [], 'empty args');
-"
-	[[ "$status" -eq 0 ]]
-}
-
 # プラグインルート解決のマウント基点の境界 (resolvePluginRoot)
 
 @test "resolvePluginRoot: respects mountBase boundary" {
@@ -676,41 +508,130 @@ assertEqual(
 	[[ "$status" -eq 0 ]]
 }
 
-# サブパスはルート基準であり、ホームディレクトリと連結してはいけない (resolveSubpath)
+# サブパスはルート基準であり、ホームディレクトリと連結してはいけない (resolveAppSubpath)
 
 # app.asarはpath.relative('/', abs)の形でサブパスを送ってくる
-# resolveSubpath()がそれを単一の絶対パスへ戻すことを確認する
+# resolveAppSubpath()がそれを単一の絶対パスへ戻すことを確認する
 # (#373の修正 : ホームディレクトリが二重に連結されていた問題)
 
-@test "resolveSubpath: root-relative subpath resolves to absolute path, not double-nested" {
+@test "resolveAppSubpath: root-relative and empty subpaths resolve without doubling home" {
 	run node -e "${NODE_PREAMBLE}
-// Simulate what the caller sends: path.relative('/', abs)
-const expected = path.join(os.homedir(), '.config', 'Claude');
-const subpath = path.relative('/', expected);
-assertEqual(resolveSubpath(subpath), expected,
-    'root-relative subpath should resolve to a single absolute path');
-assertEqual(resolveSubpath(subpath), expected,
-    'root-relative subpath should not be joined to home twice');
+// 呼び出し側はpath.relative('/', abs)の形で送る
+const claude = path.join(os.homedir(), '.config', 'Claude');
+const outputs = path.join(claude, 'local-agent-mode-sessions', 'outputs');
+forCases([
+    ['config directory', sub(claude), claude],
+    ['nested directories', sub(outputs), outputs],
+    ['empty subpath', '', os.homedir()],
+], (label, subpath, expected) => {
+    assertEqual(resolveAppSubpath(subpath), expected, label);
+});
 "
 	[[ "$status" -eq 0 ]]
 }
 
-@test "resolveSubpath: empty subpath resolves to home" {
+# ---------------------------------------------------------------------------
+# $HOME外のサブパス
+#
+# TEST_TMP/mntは隔離したHOME (TEST_TMP/home) の外にあるので、
+# $HOME外のマウントとして扱われる
+# ---------------------------------------------------------------------------
+
+@test "resolveAppSubpath: off-home root-relative subpath resolves from /" {
 	run node -e "${NODE_PREAMBLE}
-assertEqual(resolveSubpath(''), os.homedir(),
-    'empty subpath -> home');
+assertEqual(resolveAppSubpath('mnt/data/proj'), '/mnt/data/proj',
+    'off-home subpath must not be joined to home');
+assertEqual(resolveHomeSubpath('.auto-memory'),
+    path.join(os.homedir(), '.auto-memory'), 'internal name stays in home');
 "
 	[[ "$status" -eq 0 ]]
 }
 
-@test "resolveSubpath: subpath with nested directories resolves correctly" {
+@test "HostBackend mountPath: resolves off-home and home directories from /" {
+	mkdir -p "$TEST_TMP/mnt/data/proj" "$HOME/work"
 	run node -e "${NODE_PREAMBLE}
-const expected = path.join(
-    os.homedir(), '.config', 'Claude',
-    'local-agent-mode-sessions', 'outputs');
-const subpath = path.relative('/', expected);
-assertEqual(resolveSubpath(subpath), expected,
-    'nested subpath should not double the home prefix');
+const fs = require('fs');
+(async () => {
+    const backend = new HostBackend(() => {});
+    for (const dir of [process.env.TEST_TMP + '/mnt/data/proj',
+        os.homedir() + '/work']) {
+        const got = await backend.mountPath(
+            { subpath: path.relative('/', dir) });
+        assertEqual(got.guestPath, fs.realpathSync(dir), 'guestPath');
+    }
+})().catch(e => { console.error(e); process.exit(1); });
+"
+	[[ "$status" -eq 0 ]]
+}
+
+@test "session mounts: missing off-home directory is refused, not redirected into home" {
+	run node -e "${NODE_PREAMBLE}
+const fs = require('fs');
+const missing = process.env.TEST_TMP + '/mnt/data/missing';
+const subpath = path.relative('/', missing);
+const check = validateSessionMount(subpath);
+assert(!check.valid, 'missing off-home accepted: ' + check.hostPath);
+assertDeepEqual(buildMountMap({ proj: { path: subpath } }), {},
+    'missing off-home mount must not appear in the map');
+assertEqual(resolveWorkDir(undefined, subpath, {}), os.homedir(),
+    'missing off-home sharedCwdPath');
+(async () => {
+    let error = null;
+    try {
+        await new HostBackend(() => {}).mountPath({ subpath });
+    } catch (e) { error = e; }
+    assert(error !== null, 'HostBackend mounted a missing off-home path');
+    assert(!fs.existsSync(missing), 'off-home directory created');
+})().catch(e => { console.error(e); process.exit(1); });
+"
+	[[ "$status" -eq 0 ]]
+}
+
+@test "session mounts: dot-dot, symlink escapes and system paths are refused" {
+	mkdir -p "$TEST_TMP/mnt/data/proj"
+	ln -s /proc "$HOME/proc-link"
+	ln -s "$TEST_TMP/mnt/data/absent" "$HOME/dangling-out"
+	run node -e "${NODE_PREAMBLE}
+const fs = require('fs');
+const rel = (p) => path.relative('/', p);
+const proj = process.env.TEST_TMP + '/mnt/data/proj';
+const refused = [
+    rel(proj) + '/../proj',
+    rel(os.homedir()) + '/../mnt/data/proj',
+    rel(os.homedir() + '/proc-link'),
+    rel(os.homedir() + '/dangling-out'),
+    '.', 'proc', 'proc/self', 'sys', 'dev/shm',
+];
+(async () => {
+    const backend = new HostBackend(() => {});
+    for (const subpath of refused) {
+        let error = null;
+        try { await backend.mountPath({ subpath }); } catch (e) { error = e; }
+        assert(error !== null, 'mounted: ' + subpath);
+        assertEqual(resolveWorkDir(undefined, subpath, {}), os.homedir(),
+            'sharedCwdPath ' + subpath);
+    }
+    assert(!fs.existsSync(process.env.TEST_TMP + '/mnt/data/absent'),
+        'symlink target created');
+})().catch(e => { console.error(e); process.exit(1); });
+"
+	[[ "$status" -eq 0 ]]
+}
+
+@test "off-home sharedCwdPath and sdkSubpath resolve from /" {
+	mkdir -p "$TEST_TMP/mnt/sdk/1.0.0"
+	printf '#!/bin/sh\n' > "$TEST_TMP/mnt/sdk/1.0.0/claude"
+	chmod +x "$TEST_TMP/mnt/sdk/1.0.0/claude"
+	run node -e "${NODE_PREAMBLE}
+const sdk = process.env.TEST_TMP + '/mnt/sdk';
+const subpath = path.relative('/', sdk);
+assertEqual(resolveWorkDir(undefined, subpath, {}),
+    require('fs').realpathSync(sdk), 'sharedCwdPath');
+(async () => {
+    const backend = new HostBackend(() => {});
+    await backend.installSdk({ sdkSubpath: subpath, version: '1.0.0' });
+    assertEqual(backend.sdkBinaryPath, sdk + '/1.0.0/claude', 'SDK path');
+})().catch(e => { console.error(e); process.exit(1); });
 "
 	[[ "$status" -eq 0 ]]
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# shellcheck disable=SC2317,SC2329 # wgetのスタブは読み込んだsetup側スクリプトから呼ばれる(shellcheck 0.10未満ではSC2317)
+# shellcheck disable=SC2030,SC2031,SC2317,SC2329 # @testごとのサブシェル内でのLC_ALL変更は意図したもの、wgetのスタブは読み込んだsetup側スクリプトから呼ばれる(shellcheck 0.10未満ではSC2317)
 #
 # @file claude-version-pin.bats
 # @brief 既定のClaude固定バージョン(D-005)の解決とハッシュ検証を確認する
@@ -10,6 +10,15 @@
 #
 
 SCRIPT_DIR="$(cd "$(dirname "${BATS_TEST_FILENAME}")/../scripts" && pwd)"  # 対象スクリプトがあるディレクトリ
+
+#
+# @brief tr_TR.UTF-8ロケールがインストールされているか確認する
+# @note 無い環境ではtr_TR固有の検証だけをスキップする
+#
+require_tr_locale() {
+	locale -a 2>/dev/null | grep -qixE 'tr_TR\.utf-?8' \
+		|| skip 'tr_TR.UTF-8 locale not installed'
+}
 
 #
 # @brief 検証に使う状態を用意し、対象スクリプトとwgetのスタブを読み込む
@@ -186,4 +195,35 @@ teardown() {
 	run parse_arguments --claude-version newest
 	[[ $status -eq 1 ]]
 	[[ $output == *"or 'latest'"* ]]
+}
+
+@test "ascii_lower lowercases ASCII letters" {
+	[[ $(ascii_lower 'APPIMAGE') == appimage ]]
+	[[ $(ascii_lower 'NIRI') == niri ]]
+}
+
+@test "ascii_lower turns uppercase I into i under tr_TR" {
+	require_tr_locale
+	export LC_ALL=tr_TR.UTF-8
+	[[ $(ascii_lower 'I') == i ]]
+	[[ $(ascii_lower 'NIRI') == niri ]]
+}
+
+@test "parse_arguments normalizes uppercase options with the ASCII helper" {
+	cd "$TEST_TMP"
+	[[ $(type -t ascii_lower) == function ]]
+	run parse_arguments --build APPIMAGE --clean NO
+	[[ $status -eq 0 ]]
+	[[ $output == *'Selected build format: appimage'* ]]
+	[[ $output == *'Cleanup intermediate files: no'* ]]
+}
+
+@test "parse_arguments normalizes uppercase APPIMAGE under tr_TR" {
+	require_tr_locale
+	export LC_ALL=tr_TR.UTF-8
+	cd "$TEST_TMP"
+	run parse_arguments --build APPIMAGE --clean NO
+	[[ $status -eq 0 ]]
+	[[ $output == *'Selected build format: appimage'* ]]
+	[[ $output == *'Cleanup intermediate files: no'* ]]
 }

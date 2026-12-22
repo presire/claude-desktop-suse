@@ -146,3 +146,248 @@ teardown() {
 	[[ $status -eq 0 ]]
 	[[ $output == 'number,,true,' ]]
 }
+
+@test "native stub: quit watchdog and search exclusion neither throw nor end the process" {
+	run node -e '
+		const n = require(process.env.STUB_JS);
+		(async () => {
+			n?.exitWithin(0, 15000);
+			await n?.leaveTypeScriptOutOfSearch(process.env.TEST_TMP);
+			console.log("alive");
+			process.exitCode = 7;
+		})().catch((e) => { console.error(e); process.exit(1); });
+	'
+	[[ $status -eq 7 ]]
+	[[ $output == 'alive' ]]
+}
+
+@test "native stub: print orientation reports synchronously that it was not set" {
+	run node -e '
+		const n = require(process.env.STUB_JS);
+		console.log([n?.setNextPrintLandscape(true), n?.setNextPrintLandscape(false)].join(","));
+	'
+	[[ $status -eq 0 ]]
+	[[ $output == 'false,false' ]]
+}
+
+@test "native stub: symlinkBeneath creates relative links that stay below the root" {
+	mkdir -p "$TEST_TMP/root/packages/a" "$TEST_TMP/root/app/node_modules/@s"
+	printf 'a' > "$TEST_TMP/root/packages/a/name"
+	run node -e '
+		const fs = require("fs");
+		const n = require(process.env.STUB_JS);
+		(async () => {
+			const top = process.env.TEST_TMP + "/root";
+			const root = await n.openRootDir(top);
+			const out = [];
+			for (const [segs, target] of [
+				[["app", "node_modules", "a"], "../../packages/a"],
+				[["app", "node_modules", "@s", "a"], "../../../packages/a"],
+				[["app", "node_modules", "top"], "../.."],
+				[["app", "here"], "./node_modules"],
+			]) {
+				await n.symlinkBeneath(root, [...segs], target);
+				const link = [top, ...segs].join("/");
+				out.push(fs.readlinkSync(link) === target && fs.statSync(link).isDirectory());
+			}
+			out.push(fs.readFileSync(top + "/app/node_modules/a/name", "utf8"));
+			console.log(out.join(","));
+		})().catch((e) => { console.error(e); process.exit(1); });
+	'
+	[[ $status -eq 0 ]]
+	[[ $output == 'true,true,true,true,a' ]]
+}
+
+@test "native stub: symlinkBeneath refuses symlinked parents, escapes and existing entries" {
+	mkdir -p "$TEST_TMP/root/real/sub" "$TEST_TMP/outside"
+	ln -s ../outside "$TEST_TMP/root/dirlink"
+	printf 'x' > "$TEST_TMP/root/real/file"
+	run node -e '
+		const n = require(process.env.STUB_JS);
+		const code = (e) => /^([A-Z]{3,12}): /.exec(String(e.message))?.[1];
+		(async () => {
+			const root = await n.openRootDir(process.env.TEST_TMP + "/root");
+			const out = [];
+			for (const [segs, target] of [
+				[["dirlink", "new"], "x"],
+				[["real", "..", "new"], "x"],
+				[["..", "new"], "x"],
+				[["real", "new"], process.env.TEST_TMP + "/outside"],
+				[["real", "new"], "../../outside"],
+				[["real", "new"], "sub/../../../outside"],
+				[["new"], ".."],
+				[["real", "new"], ""],
+				[["real", "new"], undefined],
+				[["real", "file"], "sub"],
+				[["real", "sub"], "file"],
+				[["dirlink"], "real"],
+			]) {
+				try {
+					await n.symlinkBeneath(root, segs, target);
+					out.push("linked");
+				} catch (e) {
+					out.push(code(e) === e.code ? e.code : "bad-message");
+				}
+			}
+			console.log(out.join(","));
+		})().catch((e) => { console.error(e); process.exit(1); });
+	'
+	[[ $status -eq 0 ]]
+	[[ $output == 'ENOTDIR,EXDEV,EXDEV,EXDEV,EXDEV,EXDEV,EXDEV,EINVAL,EINVAL,EEXIST,EEXIST,EEXIST' ]]
+	# 拒否された呼び出しは何も作らず、既存の項目も置き換えない
+	[[ -z $(find "$TEST_TMP/outside" -mindepth 1) ]]
+	[[ ! -e $TEST_TMP/new && ! -L $TEST_TMP/root/real/new && ! -L $TEST_TMP/root/new ]]
+	[[ $(< "$TEST_TMP/root/real/file") == 'x' && ! -L $TEST_TMP/root/real/file ]]
+	[[ -d $TEST_TMP/root/real/sub && ! -L $TEST_TMP/root/real/sub ]]
+	[[ $(readlink "$TEST_TMP/root/dirlink") == '../outside' ]]
+}
+
+@test "native stub: verifyLeafBeneath accepts the opened file and refuses a changed or shared name" {
+	mkdir -p "$TEST_TMP/root/d"
+	run node -e '
+		const fs = require("fs");
+		const n = require(process.env.STUB_JS);
+		(async () => {
+			const top = process.env.TEST_TMP + "/root";
+			const root = await n.openRootDir(top);
+			const out = [];
+			const steps = {
+				same: () => {},
+				deleted: (p) => fs.unlinkSync(p),
+				moved: (p) => fs.renameSync(p, p + ".old"),
+				replaced: (p) => { fs.renameSync(p, p + ".old"); fs.writeFileSync(p, "new"); },
+				symlinked: (p) => { fs.renameSync(p, p + ".old"); fs.symlinkSync(p + ".old", p); },
+				shared: (p) => fs.linkSync(p, p + ".2"),
+			};
+			for (const [name, change] of Object.entries(steps)) {
+				const segs = ["d", name];
+				fs.writeFileSync([top, ...segs].join("/"), "x");
+				const fd = await n.openBeneath(root, segs, fs.constants.O_RDONLY);
+				change([top, ...segs].join("/"));
+				out.push(await n.verifyLeafBeneath(root, segs, fd).then(() => "ok", (e) => e.message));
+				fs.closeSync(fd);
+			}
+			console.log(out.join("|"));
+		})().catch((e) => { console.error(e); process.exit(1); });
+	'
+	[[ $status -eq 0 ]]
+	[[ $output == 'ok|ok|EMLINK: name-gone|EMLINK: name-other|EMLINK: name-not-regular|EMLINK: handle-links:2' ]]
+}
+
+@test "native stub: renameBeneathOntoFreeName and linkBeneath never replace an entry" {
+	mkdir -p "$TEST_TMP/root/dir/sub" "$TEST_TMP/root/empty" "$TEST_TMP/outside"
+	printf 'a' > "$TEST_TMP/root/a"
+	printf 'b' > "$TEST_TMP/root/b"
+	ln -s ../outside "$TEST_TMP/root/out"
+	run node -e '
+		const n = require(process.env.STUB_JS);
+		(async () => {
+			const root = await n.openRootDir(process.env.TEST_TMP + "/root");
+			const out = [];
+			for (const [fn, from, to] of [
+				["renameBeneathOntoFreeName", ["a"], ["b"]],
+				["renameBeneathOntoFreeName", ["dir"], ["empty"]],
+				["renameBeneathOntoFreeName", ["a"], ["out", "a"]],
+				["renameBeneathOntoFreeName", ["gone"], ["new"]],
+				["linkBeneath", ["a"], ["b"]],
+				["linkBeneath", ["a"], ["out", "a"]],
+				["renameBeneathOntoFreeName", ["a"], ["a2"]],
+				["renameBeneathOntoFreeName", ["dir"], ["dir2"]],
+				["linkBeneath", ["b"], ["b2"]],
+			]) out.push(await n[fn](root, from, to).then(() => "ok", (e) => e.code));
+			console.log(out.join(","));
+		})().catch((e) => { console.error(e); process.exit(1); });
+	'
+	[[ $status -eq 0 ]]
+	[[ $output == 'EEXIST,EEXIST,ENOTDIR,ENOENT,EEXIST,ENOTDIR,ok,ok,ok' ]]
+	[[ $(< "$TEST_TMP/root/a2") == 'a' && ! -e $TEST_TMP/root/a ]]
+	[[ -d $TEST_TMP/root/dir2/sub && ! -e $TEST_TMP/root/dir ]]
+	[[ $TEST_TMP/root/b -ef $TEST_TMP/root/b2 && $(< "$TEST_TMP/root/b") == 'b' ]]
+	[[ -z $(find "$TEST_TMP/outside" -mindepth 1) ]]
+}
+
+@test "native stub: readTrustedRoots returns the OS certificates as DER buffers" {
+	run node -e '
+		const { X509Certificate } = require("crypto");
+		const tls = require("tls");
+		const pem = tls.rootCertificates.slice(0, 2);
+		tls.getCACertificates = (type) => (type === "system" ? pem : []);
+		const n = require(process.env.STUB_JS);
+		(async () => {
+			const roots = await n.readTrustedRoots();
+			console.log(roots.length, roots.every((der, i) => Buffer.isBuffer(der) &&
+				new X509Certificate(der).fingerprint256 === new X509Certificate(pem[i]).fingerprint256));
+		})().catch((e) => { console.error(e); process.exit(1); });
+	'
+	[[ $status -eq 0 ]]
+	[[ $output == '2 true' ]]
+}
+
+@test "native stub: links cannot leave the root through an existing link or another depth" {
+	mkdir -p "$TEST_TMP/root/sub/deep" "$TEST_TMP/outside"
+	ln -s ../outside "$TEST_TMP/root/out"
+	ln -s sub "$TEST_TMP/root/in"
+	ln -s loop "$TEST_TMP/root/loop"
+	ln -s ../../outside "$TEST_TMP/root/sub/deep/rel"
+	run node -e '
+		const n = require(process.env.STUB_JS);
+		(async () => {
+			const root = await n.openRootDir(process.env.TEST_TMP + "/root");
+			const out = [];
+			for (const [segs, target] of [
+				[["via"], "out/secret"], [["via"], "in/../out"], [["via"], "loop/x"],
+				[["ok1"], "in/deep"], [["ok2"], "sub/not-yet/file"],
+			]) out.push(await n.symlinkBeneath(root, segs, target).then(() => "ok", (e) => e.code));
+			out.push(await n.linkBeneath(root, ["sub", "deep", "rel"], ["rel"]).then(() => "ok", (e) => e.code));
+			console.log(out.join(","));
+		})().catch((e) => { console.error(e); process.exit(1); });
+	'
+	[[ $status -eq 0 ]]
+	[[ $output == 'EXDEV,EXDEV,ELOOP,ok,ok,ELOOP' ]]
+	[[ ! -L $TEST_TMP/root/via && ! -L $TEST_TMP/root/rel ]]
+}
+
+@test "native stub: renameBeneathOntoFreeName keeps an entry that appears during the call" {
+	# 移動元を調べた直後に、別の処理が移動先を作った状態にする
+	# ハードリンクを使えないファイルシステムはlinkの失敗で再現する
+	run node -e '
+		const fs = require("fs");
+		const fsp = fs.promises;
+		const top = process.env.TEST_TMP + "/root";
+		const lstat = fsp.lstat;
+		let race = null;
+		fsp.lstat = async (p, o) => {
+			const st = await lstat(p, o).catch((e) => e);
+			if (race) { const r = race; race = null; r(); }
+			if (st instanceof Error) throw st;
+			return st;
+		};
+		const link = fsp.link;
+		let noLinks = false;
+		fsp.link = async (...a) => {
+			if (noLinks) throw Object.assign(new Error("EPERM"), { code: "EPERM" });
+			return link(...a);
+		};
+		const n = require(process.env.STUB_JS);
+		(async () => {
+			fs.mkdirSync(top + "/dir", { recursive: true });
+			fs.writeFileSync(top + "/dir/x", "x");
+			fs.writeFileSync(top + "/file", "f");
+			const root = await n.openRootDir(top);
+			const move = (a, b) => n.renameBeneathOntoFreeName(root, [a], [b])
+				.then(() => "ok", (e) => e.code);
+			const out = [];
+			race = () => fs.mkdirSync(top + "/newdir");
+			out.push(await move("dir", "newdir"), fs.readdirSync(top + "/newdir").length);
+			noLinks = true;
+			race = () => fs.writeFileSync(top + "/newfile", "other");
+			out.push(await move("file", "newfile"), fs.readFileSync(top + "/newfile", "utf8"));
+			out.push(await move("file", "free"), fs.readFileSync(top + "/free", "utf8"));
+			out.push(await move("dir", "freedir"), fs.readdirSync(top + "/freedir").length);
+			out.push(await move("gone", "never"), fs.existsSync(top + "/never"));
+			console.log(out.join(","));
+		})().catch((e) => { console.error(e); process.exit(1); });
+	'
+	[[ $status -eq 0 ]]
+	[[ $output == 'EEXIST,0,EEXIST,other,ok,f,ok,1,ENOENT,false' ]]
+}

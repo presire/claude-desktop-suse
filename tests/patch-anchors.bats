@@ -97,28 +97,25 @@ QW_TAIL='function n1(){return!0}isWindowFocused:()=>!!n1();_.info("[QuickEntry] 
 # quick-window パート1 : QUICK_ENTRYタグ付きアンカーと旧形式のフォールバック
 # =============================================================================
 
-@test "quick-window: tagged double-quoted shape extracts the var" {
-	write_fixture 'Il.QUICK_ENTRY),er.setAlwaysOnTop(!0,"pop-up-menu"),er.webContents;N6()||er.hide();'"$QW_TAIL"
-	run patch_quick_window
-	[[ $status -eq 0 ]]
-	[[ $output == *'Found quick window variable: er'* ]]
-	grep -qF 'er.blur(),er.hide()' "$main_js"
-}
-
-@test "quick-window: tagged backtick shape extracts the var" {
-	write_fixture 'n.n.QUICK_ENTRY),R.setAlwaysOnTop(!0,`pop-up-menu`),R.webContents;N6()||R.hide();'"$QW_TAIL"
-	run patch_quick_window
-	[[ $status -eq 0 ]]
-	[[ $output == *'Found quick window variable: R'* ]]
-	grep -qF 'R.blur(),R.hide()' "$main_js"
-}
-
-@test "quick-window: tagged single-quoted shape extracts the var" {
-	write_fixture "Il.QUICK_ENTRY),Sa.setAlwaysOnTop(!0,'pop-up-menu'),Sa.webContents;N6()||Sa.hide();${QW_TAIL}"
-	run patch_quick_window
-	[[ $status -eq 0 ]]
-	[[ $output == *'Found quick window variable: Sa'* ]]
-	grep -qF 'Sa.blur(),Sa.hide()' "$main_js"
+@test "quick-window: tagged quote and whitespace variants extract the var" {
+	# 3つ組 : ケース名、期待する変数名、アンカーになる呼び出し
+	local -a cases=(
+		double-quoted er 'Il.QUICK_ENTRY),er.setAlwaysOnTop(!0,"pop-up-menu")'
+		backtick R 'n.n.QUICK_ENTRY),R.setAlwaysOnTop(!0,`pop-up-menu`)'
+		single-quoted Sa "Il.QUICK_ENTRY),Sa.setAlwaysOnTop(!0,'pop-up-menu')"
+		spaced-args er 'Il.QUICK_ENTRY),er.setAlwaysOnTop( !0 , "pop-up-menu" )'
+	)
+	local i var
+	for (( i = 0; i < ${#cases[@]}; i += 3 )); do
+		var=${cases[i + 1]}
+		write_fixture "${cases[i + 2]},${var}.webContents;N6()||${var}.hide();${QW_TAIL}"
+		run patch_quick_window
+		if [[ $status -ne 0 || $output != *"Found quick window variable: $var"* ]] ||
+			! grep -qF "${var}.blur(),${var}.hide()" "$main_js"; then
+			echo "case: ${cases[i]}: $output"
+			return 1
+		fi
+	done
 }
 
 @test "quick-window: legacy bare shape still works when the tag is absent" {
@@ -127,14 +124,6 @@ QW_TAIL='function n1(){return!0}isWindowFocused:()=>!!n1();_.info("[QuickEntry] 
 	[[ $status -eq 0 ]]
 	[[ $output == *'Found quick window variable: Sa'* ]]
 	grep -qF 'Sa.blur(),Sa.hide()' "$main_js"
-}
-
-@test "quick-window: whitespace around the call args is tolerated" {
-	write_fixture 'Il.QUICK_ENTRY),er.setAlwaysOnTop( !0 , "pop-up-menu" ),er.webContents;N6()||er.hide();'"$QW_TAIL"
-	run patch_quick_window
-	[[ $status -eq 0 ]]
-	[[ $output == *'Found quick window variable: er'* ]]
-	grep -qF 'er.blur(),er.hide()' "$main_js"
 }
 
 @test "quick-window: duplicate tagged anchors fail closed" {
@@ -189,20 +178,6 @@ QW_TAIL='function n1(){return!0}isWindowFocused:()=>!!n1();_.info("[QuickEntry] 
 	[[ $output != *'WARNING'* ]]
 	grep -qF 'AJ.blur(),AJ.hide()' "$main_js"
 	grep -qF '(!B||B.isDestroyed()?!1:B.isVisible())' "$main_js"
-}
-
-@test "quick-window: ambiguous show sites fail closed after part 1" {
-	# アンカーより後ろにshow()の呼び出しが2箇所ある
-	# 1つ目を書き換えると恣意的な位置に当たるため、パート2は構造的な証明を
-	# 諦めてビルドを失敗させる (パート1は曖昧さがないのでそのまま適用される)
-	write_fixture 'Il.QUICK_ENTRY),er.setAlwaysOnTop(!0,"pop-up-menu"),er.webContents;N6()||er.hide();_.info("[QuickEntry] Creating new chat with submit_quick_entry");a()||b.show();c()||d.show()'
-	run patch_quick_window
-	[[ $status -ne 0 ]]
-	[[ $output == *'[FAIL] Quick window Part 2 could not be proven'* ]]
-	[[ $output == *'2 raw and 0 patched show() sites near'* ]]
-	grep -qF 'er.blur(),er.hide()' "$main_js"
-	# どちらのshow()呼び出しも可視性の判定を挟まずバイト列のまま残る
-	grep -qF 'a()||b.show();c()||d.show()' "$main_js"
 }
 
 # パッチ前のfixtureの共通部分 : アンカーの直前までと、ログアンカー、パッチ後の期待値
@@ -263,13 +238,29 @@ QW_GATED='((process.env.XDG_CURRENT_DESKTOP||"").toLowerCase().includes("kde")?(
 	[[ $(sha_of "$main_js") == "$before" ]]
 }
 
-@test "quick-window: a mix of raw and patched show() sites fails closed" {
-	write_fixture "${QW_HEAD}${QW_LOG}${QW_GATED};a()||b.show()"
-	run patch_quick_window
-	[[ $status -ne 0 ]]
-	[[ $output == *'1 raw and 1 patched show() sites near'* ]]
-	[[ $output == *'[FAIL] Quick window Part 2 could not be proven'* ]]
-	grep -qF "${QW_GATED};a()||b.show()" "$main_js"
+@test "quick-window: ambiguous or partly patched show() sites fail closed after part 1" {
+	# アンカーより後ろにshow()の呼び出しが2箇所あると、1つ目を書き換えれば
+	# 恣意的な位置に当たるため、パート2は構造的な証明を諦めてビルドを
+	# 失敗させる (パート1は曖昧さがないのでそのまま適用される)
+	# 3つ組 : ケース名、ログより後ろの内容、報告される件数
+	local -a cases=(
+		'two raw sites' 'a()||b.show();c()||d.show()' '2 raw and 0 patched'
+		'one raw and one patched' "${QW_GATED};a()||b.show()" '1 raw and 1 patched'
+	)
+	local i
+	for (( i = 0; i < ${#cases[@]}; i += 3 )); do
+		write_fixture "${QW_HEAD}${QW_LOG}${cases[i + 1]}"
+		run patch_quick_window
+		# どちらのshow()呼び出しも書き換えられずバイト列のまま残る
+		if [[ $status -eq 0 ]] ||
+			[[ $output != *'[FAIL] Quick window Part 2 could not be proven'* ]] ||
+			[[ $output != *"${cases[i + 2]} show() sites near"* ]] ||
+			! grep -qF 'er.blur(),er.hide()' "$main_js" ||
+			! grep -qF "${cases[i + 1]}" "$main_js"; then
+			echo "case: ${cases[i]}: $output"
+			return 1
+		fi
+	done
 }
 
 # =============================================================================
@@ -316,18 +307,25 @@ JS
 	[[ $status -eq 0 ]]
 }
 
-@test "file-manager-entries: accepts a renamed minified gate argument" {
-	write_fm_fixture 'function qho(q){return[n.default.join(Oho(),"kservices5/ServiceMenus",q)]}function Aho(){return!1}'
-	run patch_file_manager_entries_linux
-	[[ $status -eq 0 ]]
-	grep -qF 'function Aho(){return process.platform==="linux"}' "$main_js"
-}
-
-@test "file-manager-entries: accepts backticks and spaced gate body" {
-	write_fm_fixture 'function K(e){return[n.default.join(O(),`kio/servicemenus`,e),n.default.join(O(), `kservices5/ServiceMenus`,e)]} function G(){ return !1 }'
-	run patch_file_manager_entries_linux
-	[[ $status -eq 0 ]]
-	grep -qF 'function G(){ return process.platform==="linux" }' "$main_js"
+@test "file-manager-entries: accepts minified gate variants" {
+	# 3つ組 : ケース名、ゲートを含むfixture、パッチ後のゲート
+	local -a cases=(
+		'renamed gate argument'
+		'function qho(q){return[n.default.join(Oho(),"kservices5/ServiceMenus",q)]}function Aho(){return!1}'
+		'function Aho(){return process.platform==="linux"}'
+		'backticks and spaced gate body'
+		'function K(e){return[n.default.join(O(),`kio/servicemenus`,e),n.default.join(O(), `kservices5/ServiceMenus`,e)]} function G(){ return !1 }'
+		'function G(){ return process.platform==="linux" }'
+	)
+	local i
+	for (( i = 0; i < ${#cases[@]}; i += 3 )); do
+		write_fm_fixture "${cases[i + 1]}"
+		run patch_file_manager_entries_linux
+		if [[ $status -ne 0 ]] || ! grep -qF "${cases[i + 2]}" "$main_js"; then
+			echo "case: ${cases[i]}: $output"
+			return 1
+		fi
+	done
 }
 
 @test "file-manager-entries: second run is byte-identical" {
@@ -360,36 +358,31 @@ JS
 	[[ $once == "$after" ]]
 }
 
-@test "file-manager-entries: duplicate anchor fails closed without writing" {
-	write_fixture 'function k1(e){return[a.join("kservices5/ServiceMenus",e)]}function A(e){return!1}function k2(e){return[a.join("kservices5/ServiceMenus",e)]}function B(e){return!1}'
-	local before
-	before=$(sha_of "$main_js")
-	run patch_file_manager_entries_linux
-	[[ $status -ne 0 ]]
-	[[ $output == *'expected exactly one kservices5/ServiceMenus anchor'* ]]
-	local after
-	after=$(sha_of "$main_js")
-	[[ $before == "$after" ]]
-}
-
-@test "file-manager-entries: missing anchor or gate fails closed without writing" {
-	write_fixture 'function kho(e){return[a.join("kservices5/ServiceMenus",e)]}function A(){return!0}'
-	local before
-	before=$(sha_of "$main_js")
-	run patch_file_manager_entries_linux
-	[[ $status -ne 0 ]]
-	[[ $output == *'gate'* ]]
-	local after
-	after=$(sha_of "$main_js")
-	[[ $before == "$after" ]]
-
-	write_fixture 'var unrelated=true;'
-	before=$(sha_of "$main_js")
-	run patch_file_manager_entries_linux
-	[[ $status -ne 0 ]]
-	[[ $output == *'expected exactly one kservices5/ServiceMenus anchor'* ]]
-	after=$(sha_of "$main_js")
-	[[ $before == "$after" ]]
+@test "file-manager-entries: duplicate or missing anchor or gate fails closed without writing" {
+	# 3つ組 : ケース名、fixture、エラーに含まれる語句
+	local anchor='expected exactly one kservices5/ServiceMenus anchor'
+	local -a cases=(
+		'duplicate anchor'
+		'function k1(e){return[a.join("kservices5/ServiceMenus",e)]}function A(e){return!1}function k2(e){return[a.join("kservices5/ServiceMenus",e)]}function B(e){return!1}'
+		"$anchor"
+		'missing gate'
+		'function kho(e){return[a.join("kservices5/ServiceMenus",e)]}function A(){return!0}'
+		'gate'
+		'missing anchor'
+		'var unrelated=true;'
+		"$anchor"
+	)
+	local i before
+	for (( i = 0; i < ${#cases[@]}; i += 3 )); do
+		write_fixture "${cases[i + 1]}"
+		before=$(sha_of "$main_js")
+		run patch_file_manager_entries_linux
+		if [[ $status -eq 0 || $output != *"${cases[i + 2]}"* ]] ||
+			[[ $(sha_of "$main_js") != "$before" ]]; then
+			echo "case: ${cases[i]}: $output"
+			return 1
+		fi
+	done
 }
 
 @test "file-manager-entries: generated Exec and TryExec survive GLib with special characters" {
@@ -433,17 +426,20 @@ PY
 }
 
 @test "file-manager-entries: preserves declarations between quote and template functions" {
-	local head tail
+	local head tail inserted
 	head="${FM_GENERATOR%%function Fho*}"
 	tail="function Fho${FM_GENERATOR#*function Fho}"
-	write_fixture "$FM_GATE${head}class KeepMe{}var keepMe=1;${tail}"
-
-	run patch_file_manager_entries_linux
-	[[ $status -eq 0 ]]
-	[[ $output == *'Serialized generated file-manager'* ]]
-	grep -qF 'class KeepMe{}' "$main_js"
-	grep -qF 'var keepMe=1;' "$main_js"
-	grep -qF '/*claude-suse:file-manager-serialize*/' "$main_js"
+	# 2つ目は文字列リテラルの中に関数の閉じ波括弧を持つクラス
+	for inserted in 'class KeepMe{}var keepMe=1;' 'class KeepMe{static brace="}"}'; do
+		write_fixture "$FM_GATE${head}${inserted}${tail}"
+		run patch_file_manager_entries_linux
+		if [[ $status -ne 0 || $output != *'Serialized generated file-manager'* ]] ||
+			! grep -qF "$inserted" "$main_js" ||
+			! grep -qF '/*claude-suse:file-manager-serialize*/' "$main_js"; then
+			echo "case: $inserted: $output"
+			return 1
+		fi
+	done
 }
 
 @test "file-manager-entries: unknown Exec quote transform fails closed with the class intact" {
@@ -461,18 +457,6 @@ PY
 	grep -qF 'class KeepMe{static brace="}"}' "$main_js"
 	after=$(sha_of "$main_js")
 	[[ $before == "$after" ]]
-}
-
-@test "file-manager-entries: keeps a class whose string literal contains the function brace" {
-	local head tail
-	head="${FM_GENERATOR%%function Fho*}"
-	tail="${FM_GENERATOR#*function Fho}"
-	write_fixture "$FM_GATE$head"'class KeepMe{static brace="}"}'"function Fho$tail"
-
-	run patch_file_manager_entries_linux
-	[[ $status -eq 0 ]]
-	grep -qF 'class KeepMe{static brace="}"}' "$main_js"
-	grep -qF '/*claude-suse:file-manager-serialize*/' "$main_js"
 }
 
 @test "file-manager-entries: keeps declarations after braces in the template body" {
@@ -673,24 +657,36 @@ assert_file_manager_fixture_rejected() {
 	[[ $(sha_of "$main_js") == "$before" ]]
 }
 
-@test "file-manager-entries: applied menu with another raw TryExec is rejected" {
-	write_fixture "$FM_GATE$FM_GENERATOR"
-	patch_file_manager_entries_linux >/dev/null
-	node - "$main_js" <<'JS'
-const fs = require('fs'), file = process.argv[2];
-fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('`Exec=${t.exec}`', '`TryExec=${t.tryExec}`,`Exec=${t.exec}`'));
+@test "file-manager-entries: menu with a wrong TryExec or Exec count is rejected" {
+	local dup_try='`TryExec=${t.tryExec}`,`Exec=${t.exec}`'
+	local spaced='`TryExec =${t.tryExec}`,`Exec=${t.exec}`'
+	# 4つ組 : ケース名、先にパッチを適用するか、置換前、置換後
+	local -a cases=(
+		'applied menu with another raw TryExec' yes '`Exec=${t.exec}`' "$dup_try"
+		'applied menu without Exec' yes '`Exec=${t.exec}`,' ''
+		'spaced duplicate key before application' no '`Exec=${t.exec}`' "$spaced"
+		'spaced duplicate key after application' yes '`Exec=${t.exec}`' "$spaced"
+	)
+	local i before
+	for (( i = 0; i < ${#cases[@]}; i += 4 )); do
+		write_fixture "$FM_GATE$FM_GENERATOR"
+		if [[ ${cases[i + 1]} == yes ]]; then
+			run patch_file_manager_entries_linux
+			[[ $status -eq 0 ]] || { echo "case: ${cases[i]}: $output"; return 1; }
+		fi
+		node - "$main_js" "${cases[i + 2]}" "${cases[i + 3]}" <<'JS'
+const fs = require('fs'), [file, from, to] = process.argv.slice(2);
+const code = fs.readFileSync(file, 'utf8');
+if (!code.includes(from)) process.exit(1);
+fs.writeFileSync(file, code.replace(from, () => to));
 JS
-	assert_file_manager_fixture_rejected
-}
-
-@test "file-manager-entries: applied menu without Exec is rejected" {
-	write_fixture "$FM_GATE$FM_GENERATOR"
-	patch_file_manager_entries_linux >/dev/null
-	node - "$main_js" <<'JS'
-const fs = require('fs'), file = process.argv[2];
-fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('`Exec=${t.exec}`,', ''));
-JS
-	assert_file_manager_fixture_rejected
+		before=$(sha_of "$main_js")
+		run patch_file_manager_entries_linux
+		if [[ $status -eq 0 || $(sha_of "$main_js") != "$before" ]]; then
+			echo "case: ${cases[i]}: $output"
+			return 1
+		fi
+	done
 }
 
 @test "file-manager-entries: unrelated patched quote cannot hide the raw real quote" {
@@ -713,26 +709,23 @@ JS
 	assert_file_manager_fixture_rejected
 }
 
-@test "file-manager-entries: significant quote template whitespace is not formatting" {
-	local generator
-	generator=${FM_GENERATOR/'return`"${'/'return`" ${'}
-	generator=${generator/'}"`}'/'} "`}'}
-	write_fixture "$FM_GATE$generator"
-	assert_file_manager_fixture_rejected
-}
-
-@test "file-manager-entries: spaced duplicate keys are rejected before and after application" {
-	local applied
-	for applied in no yes; do
-		write_fixture "$FM_GATE$FM_GENERATOR"
-		if [[ $applied == yes ]]; then
-			patch_file_manager_entries_linux >/dev/null
+@test "file-manager-entries: quote functions with a different meaning are rejected" {
+	local padded asi before label generator
+	# テンプレート内の空白は整形ではなく、出力される文字になる
+	padded=${FM_GENERATOR/'return`"${'/'return`" ${'}
+	padded=${padded/'}"`}'/'} "`}'}
+	# returnの直後の改行は、自動セミコロン挿入で戻り値を失わせる
+	asi=${FM_GENERATOR/'return`'/$'return\n`'}
+	for label in template-whitespace automatic-semicolon; do
+		generator=$padded
+		[[ $label == automatic-semicolon ]] && generator=$asi
+		write_fixture "$FM_GATE$generator"
+		before=$(sha_of "$main_js")
+		run patch_file_manager_entries_linux
+		if [[ $status -eq 0 || $(sha_of "$main_js") != "$before" ]]; then
+			echo "case: $label: $output"
+			return 1
 		fi
-		node - "$main_js" <<'JS'
-const fs = require('fs'), file = process.argv[2];
-fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('`Exec=${t.exec}`', '`TryExec =${t.tryExec}`,`Exec=${t.exec}`'));
-JS
-		assert_file_manager_fixture_rejected
 	done
 }
 
@@ -746,13 +739,6 @@ const patched = code.slice(code.indexOf('function Mho'), code.indexOf('function 
 const raw = generator.slice(generator.indexOf('function Mho'), generator.indexOf('function Fho')).replace(/%/g, '\\x25');
 fs.writeFileSync(file, code.replace(patched, raw) + ';' + patched.replace('function Mho', 'function unusedQuote'));
 JS
-	assert_file_manager_fixture_rejected
-}
-
-@test "file-manager-entries: automatic semicolon insertion in quote return is rejected" {
-	local generator
-	generator=${FM_GENERATOR/'return`'/$'return\n`'}
-	write_fixture "$FM_GATE$generator"
 	assert_file_manager_fixture_rejected
 }
 
@@ -816,27 +802,33 @@ Fho(e,t){return["[Desktop Entry]","Type=Service",`TryExec=${ t . tryExec }`,`Mim
 # virtiofsd-probe : 引用符の種類、await形式と裸の左辺、一致件数がちょうど1件であること
 # =============================================================================
 
-@test "virtiofsd: un-gates the double-quoted bare-identifier shape" {
-	write_fixture 'Gon=["/usr/libexec/virtiofsd","/usr/bin/virtiofsd"];async function Kon(e){const t=await Qot(Gon);return t||(e?loe(Won,Y.constants.X_OK):null)}'
-	run patch_virtiofsd_probe
-	[[ $status -eq 0 ]]
-	grep -qF 'return t||loe(Won,Y.constants.X_OK)' "$main_js"
-}
-
-@test "virtiofsd: un-gates the backticked await-inlined shape" {
-	write_fixture 'kT=[`/usr/libexec/virtiofsd`,`/usr/bin/virtiofsd`];async function jT(e){return await FT(kT)||(e?IT(TT,N.constants.X_OK):null)}'
-	run patch_virtiofsd_probe
-	[[ $status -eq 0 ]]
-	grep -qF 'return await FT(kT)||IT(TT,N.constants.X_OK)' "$main_js"
-	run grep -qF '(e?IT(TT,N.constants.X_OK):null)' "$main_js"
-	[[ $status -ne 0 ]]
-}
-
-@test "virtiofsd: un-gates the single-quoted shape" {
-	write_fixture "Gon=['/usr/libexec/virtiofsd','/usr/bin/virtiofsd'];async function Kon(e){const t=await Qot(Gon);return t||(e?loe(Won,Y.constants.X_OK):null)}"
-	run patch_virtiofsd_probe
-	[[ $status -eq 0 ]]
-	grep -qF 'return t||loe(Won,Y.constants.X_OK)' "$main_js"
+@test "virtiofsd: un-gates the double-quoted, backticked and single-quoted shapes" {
+	# 4つ組 : ケース名、fixture、パッチ後の戻り値、残ってはいけない条件
+	local -a cases=(
+		'double-quoted bare identifier'
+		'Gon=["/usr/libexec/virtiofsd","/usr/bin/virtiofsd"];async function Kon(e){const t=await Qot(Gon);return t||(e?loe(Won,Y.constants.X_OK):null)}'
+		'return t||loe(Won,Y.constants.X_OK)'
+		'(e?loe(Won,Y.constants.X_OK):null)'
+		'backticked await-inlined'
+		'kT=[`/usr/libexec/virtiofsd`,`/usr/bin/virtiofsd`];async function jT(e){return await FT(kT)||(e?IT(TT,N.constants.X_OK):null)}'
+		'return await FT(kT)||IT(TT,N.constants.X_OK)'
+		'(e?IT(TT,N.constants.X_OK):null)'
+		single-quoted
+		"Gon=['/usr/libexec/virtiofsd','/usr/bin/virtiofsd'];async function Kon(e){const t=await Qot(Gon);return t||(e?loe(Won,Y.constants.X_OK):null)}"
+		'return t||loe(Won,Y.constants.X_OK)'
+		'(e?loe(Won,Y.constants.X_OK):null)'
+	)
+	local i
+	for (( i = 0; i < ${#cases[@]}; i += 4 )); do
+		write_fixture "${cases[i + 1]}"
+		run patch_virtiofsd_probe
+		if [[ $status -ne 0 ]] ||
+			! grep -qF "${cases[i + 2]}" "$main_js" ||
+			grep -qF "${cases[i + 3]}" "$main_js"; then
+			echo "case: ${cases[i]}: $output"
+			return 1
+		fi
+	done
 }
 
 @test "virtiofsd: duplicate probe arrays warn and skip" {

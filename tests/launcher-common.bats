@@ -126,6 +126,8 @@ setup() {
 	unset CLAUDE_PASSWORD_STORE
 	unset CLAUDE_FORCE_SANDBOX
 	unset CLAUDE_TRAY_USE_DARK_ICON
+	unset CLAUDE_KEEP_AWAKE
+	unset COWORK_VM_VIRTIOFSD_BIN
 
 	# ホストのuserns sysctlをAppImageのサンドボックス判定から切り離す (#884)
 	# 既定は名前空間サンドボックスを開始できるホスト
@@ -155,18 +157,36 @@ teardown() {
 	fi
 }
 
+#
+# @brief tr_TR.UTF-8ロケールがインストールされているか確認する
+# @note 無い環境ではtr_TR固有の検証だけをスキップする
+#
+require_tr_locale() {
+	locale -a 2>/dev/null | grep -qixE 'tr_TR\.utf-?8' \
+		|| skip 'tr_TR.UTF-8 locale not installed'
+}
+
+#
+# @brief cmpを含まないPATHを用意する
+# @note PATHは呼び出し元が保存して戻す
+#
+_path_without_cmp() {
+	local dir="$TEST_TMP/no-cmp-bin" tool real
+	mkdir -p "$dir"
+	for tool in mkdir cp mv rm cat grep chmod; do
+		real=$(command -v "$tool") || continue
+		ln -sf "$real" "$dir/$tool"
+	done
+	PATH="$dir"
+}
+
 # =============================================================================
 # setup_logging : ログディレクトリとログファイルを用意する
 # =============================================================================
 
-@test "setup_logging: creates log directory and sets log_file" {
-	run setup_logging
-	[[ $status -eq 0 ]]
-	[[ -d "$XDG_CACHE_HOME/claude-desktop-suse" ]]
-}
-
-@test "setup_logging: sets log_file under XDG_CACHE_HOME" {
+@test "setup_logging: creates the log directory and sets log_file under XDG_CACHE_HOME" {
 	setup_logging
+	[[ -d "$XDG_CACHE_HOME/claude-desktop-suse" ]]
 	[[ $log_file == "$XDG_CACHE_HOME/claude-desktop-suse/launcher.log" ]]
 }
 
@@ -313,23 +333,14 @@ teardown() {
 	[[ $status -ne 0 ]]
 }
 
-@test "check_display: succeeds with DISPLAY set" {
-	DISPLAY=":0"
-	run check_display
-	[[ $status -eq 0 ]]
-}
-
-@test "check_display: succeeds with WAYLAND_DISPLAY set" {
-	WAYLAND_DISPLAY="wayland-0"
-	run check_display
-	[[ $status -eq 0 ]]
-}
-
-@test "check_display: succeeds with both set" {
-	DISPLAY=":0"
-	WAYLAND_DISPLAY="wayland-0"
-	run check_display
-	[[ $status -eq 0 ]]
+@test "check_display: succeeds with DISPLAY, WAYLAND_DISPLAY or both set" {
+	local c
+	for c in DISPLAY WAYLAND_DISPLAY 'DISPLAY WAYLAND_DISPLAY'; do
+		unset DISPLAY WAYLAND_DISPLAY
+		[[ $c != DISPLAY* ]] || DISPLAY=':0'
+		[[ $c != *WAYLAND_DISPLAY ]] || WAYLAND_DISPLAY='wayland-0'
+		check_display || { echo "case: $c"; return 1; }
+	done
 }
 
 # =============================================================================
@@ -343,19 +354,17 @@ teardown() {
 	[[ $is_wayland == false ]]
 }
 
-@test "detect_display_backend: Wayland session sets is_wayland=true" {
+@test "detect_display_backend: Wayland without Niri (no desktop name or sway) defaults to XWayland" {
 	WAYLAND_DISPLAY="wayland-0"
 	setup_logging
-	detect_display_backend
-	[[ $is_wayland == true ]]
-}
-
-@test "detect_display_backend: defaults to XWayland on Wayland" {
-	WAYLAND_DISPLAY="wayland-0"
-	setup_logging
-	detect_display_backend
-	[[ $is_wayland == true ]]
-	[[ $use_x11_on_wayland == true ]]
+	local desktop
+	for desktop in '' sway; do
+		unset XDG_CURRENT_DESKTOP is_wayland use_x11_on_wayland
+		[[ -z $desktop ]] || XDG_CURRENT_DESKTOP=$desktop
+		detect_display_backend
+		[[ $is_wayland == true && $use_x11_on_wayland == true ]] \
+			|| { echo "case: desktop='$desktop'"; return 1; }
+	done
 }
 
 @test "detect_display_backend: CLAUDE_USE_WAYLAND=1 forces native Wayland" {
@@ -367,44 +376,17 @@ teardown() {
 	[[ $use_x11_on_wayland == false ]]
 }
 
-@test "detect_display_backend: Niri detected via NIRI_SOCKET forces native Wayland" {
+@test "detect_display_backend: Niri (socket or desktop name) forces native Wayland" {
 	WAYLAND_DISPLAY="wayland-0"
-	NIRI_SOCKET="/tmp/niri.sock"
 	setup_logging
-	detect_display_backend
-	[[ $use_x11_on_wayland == false ]]
-}
-
-@test "detect_display_backend: Niri detected via XDG_CURRENT_DESKTOP forces native Wayland" {
-	WAYLAND_DISPLAY="wayland-0"
-	XDG_CURRENT_DESKTOP="niri"
-	setup_logging
-	detect_display_backend
-	[[ $use_x11_on_wayland == false ]]
-}
-
-@test "detect_display_backend: Niri in colon-separated XDG_CURRENT_DESKTOP" {
-	WAYLAND_DISPLAY="wayland-0"
-	XDG_CURRENT_DESKTOP="niri:GNOME"
-	setup_logging
-	detect_display_backend
-	[[ $use_x11_on_wayland == false ]]
-}
-
-@test "detect_display_backend: Niri case-insensitive detection" {
-	WAYLAND_DISPLAY="wayland-0"
-	XDG_CURRENT_DESKTOP="NIRI"
-	setup_logging
-	detect_display_backend
-	[[ $use_x11_on_wayland == false ]]
-}
-
-@test "detect_display_backend: non-Niri Wayland keeps XWayland default" {
-	WAYLAND_DISPLAY="wayland-0"
-	XDG_CURRENT_DESKTOP="sway"
-	setup_logging
-	detect_display_backend
-	[[ $use_x11_on_wayland == true ]]
+	local c
+	for c in 'NIRI_SOCKET=/tmp/niri.sock' 'XDG_CURRENT_DESKTOP=niri' \
+		'XDG_CURRENT_DESKTOP=niri:GNOME' 'XDG_CURRENT_DESKTOP=NIRI'; do
+		unset NIRI_SOCKET XDG_CURRENT_DESKTOP use_x11_on_wayland
+		export "${c?}"
+		detect_display_backend
+		[[ $use_x11_on_wayland == false ]] || { echo "case: $c"; return 1; }
+	done
 }
 
 @test "detect_display_backend: Niri not forced when CLAUDE_USE_WAYLAND already set" {
@@ -421,24 +403,16 @@ teardown() {
 # _userns_sandbox_block_reason : ユーザー名前空間のサンドボックスを使えない理由を返す (#884)
 # =============================================================================
 
-@test "_userns_sandbox_block_reason: userns available - returns 1, no output" {
-	run _userns_sandbox_block_reason
-	[[ $status -eq 1 ]]
-	[[ -z $output ]]
-}
-
-@test "_userns_sandbox_block_reason: max_user_namespaces=0 - blocked" {
-	echo 0 > "$_CLAUDE_USERNS_MAX"
-	run _userns_sandbox_block_reason
-	[[ $status -eq 0 ]]
-	[[ $output == *'user.max_user_namespaces=0'* ]]
-}
-
-@test "_userns_sandbox_block_reason: max_user_namespaces missing (no CONFIG_USER_NS) - blocked" {
-	rm -f "$_CLAUDE_USERNS_MAX"
-	run _userns_sandbox_block_reason
-	[[ $status -eq 0 ]]
-	[[ $output == *'user namespaces disabled'* ]]
+@test "_userns_sandbox_block_reason: max_user_namespaces 0 or missing (no CONFIG_USER_NS) - blocked" {
+	local c
+	for c in 0 missing; do
+		echo 0 > "$_CLAUDE_USERNS_MAX"
+		[[ $c == 0 ]] || rm -f "$_CLAUDE_USERNS_MAX"
+		run _userns_sandbox_block_reason
+		[[ $status -eq 0 \
+			&& $output == 'user namespaces disabled (user.max_user_namespaces=0)' ]] \
+			|| { echo "case: $c got: $output"; return 1; }
+	done
 }
 
 @test "_userns_sandbox_block_reason: unprivileged_userns_clone=0 - blocked" {
@@ -448,16 +422,18 @@ teardown() {
 	[[ $output == *'kernel.unprivileged_userns_clone=0'* ]]
 }
 
-@test "_userns_sandbox_block_reason: AppArmor restriction on - blocked" {
+@test "_userns_sandbox_block_reason: AppArmor restriction on - blocked without running unshare" {
 	_restrict_userns
 	run _userns_sandbox_block_reason
 	[[ $status -eq 0 ]]
 	[[ $output == *'restricted by AppArmor'* ]]
+	[[ ! -e $TEST_TMP/unshare.args ]]
 }
 
-@test "_userns_sandbox_block_reason: sysctls pass - creates the zygote's namespaces" {
+@test "_userns_sandbox_block_reason: userns available - creates the zygote's namespaces, no output" {
 	run _userns_sandbox_block_reason
 	[[ $status -eq 1 ]]
+	[[ -z $output ]]
 	[[ $(<"$TEST_TMP/unshare.args") == '--user --map-root-user --pid --net --fork true' ]]
 }
 
@@ -475,13 +451,6 @@ teardown() {
 	run _userns_sandbox_block_reason
 	[[ $status -eq 1 ]]
 	[[ -z $output ]]
-}
-
-@test "_userns_sandbox_block_reason: a sysctl block skips the unshare probe" {
-	_restrict_userns
-	run _userns_sandbox_block_reason
-	[[ $status -eq 0 ]]
-	[[ ! -e $TEST_TMP/unshare.args ]]
 }
 
 @test "_userns_sandbox_block_reason: hung probe is time-bounded" {
@@ -504,6 +473,7 @@ teardown() {
 
 @test "build_electron_args: X11 rpm - only CustomTitlebar disabled" {
 	is_wayland=false
+	_stub_dbus_send fail
 	setup_logging
 	build_electron_args rpm
 	has_electron_arg '--disable-features=CustomTitlebar'
@@ -514,12 +484,17 @@ teardown() {
 	[[ $status -ne 0 ]]
 }
 
-@test "build_electron_args: X11 appimage with working userns - keeps sandbox" {
-	is_wayland=false
+@test "build_electron_args: appimage with working userns - keeps sandbox on X11 and XWayland" {
+	use_x11_on_wayland=true
 	setup_logging
-	build_electron_args appimage
-	run has_electron_arg '--no-sandbox'
-	[[ $status -ne 0 ]]
+	for is_wayland in false true; do
+		electron_args=()
+		build_electron_args appimage
+		run has_electron_arg '--no-sandbox'
+		[[ $status -ne 0 ]] || { echo "case: is_wayland=$is_wayland"; return 1; }
+	done
+	has_electron_arg '--ozone-platform=x11' \
+		|| { echo 'case: is_wayland=true'; return 1; }
 }
 
 @test "build_electron_args: X11 appimage with blocked userns - adds --no-sandbox + logs reason" {
@@ -549,16 +524,7 @@ teardown() {
 	has_electron_arg '--ozone-platform=wayland'
 	has_electron_arg '--enable-wayland-ime'
 	has_electron_arg '*WaylandWindowDecorations*'
-}
-
-@test "build_electron_args: Wayland appimage with working userns - keeps sandbox" {
-	is_wayland=true
-	use_x11_on_wayland=true
-	setup_logging
-	build_electron_args appimage
-	has_electron_arg '--ozone-platform=x11'
-	run has_electron_arg '--no-sandbox'
-	[[ $status -ne 0 ]]
+	has_electron_arg '--wayland-text-input-version=3'
 }
 
 @test "build_electron_args: CLAUDE_FORCE_SANDBOX=1 keeps rpm sandbox on Wayland" {
@@ -594,14 +560,6 @@ teardown() {
 	has_electron_arg '--no-sandbox'
 }
 
-@test "build_electron_args: Wayland native includes text-input-version=3" {
-	is_wayland=true
-	use_x11_on_wayland=false
-	setup_logging
-	build_electron_args rpm
-	has_electron_arg '--wayland-text-input-version=3'
-}
-
 # =============================================================================
 # _detect_password_store : 利用できるパスワードストアを選ぶ
 # =============================================================================
@@ -614,28 +572,15 @@ teardown() {
 	[[ $output == 'mystore' ]]
 }
 
-@test "_detect_password_store: falls back to kwallet6 when kwallet6 dbus-send call succeeds" {
+@test "_detect_password_store: picks kwallet6, gnome-libsecret or basic by which dbus-send call answers" {
 	unset CLAUDE_PASSWORD_STORE
-	_stub_dbus_send kwallet6
-	run _detect_password_store
-	[[ $status -eq 0 ]]
-	[[ $output == 'kwallet6' ]]
-}
-
-@test "_detect_password_store: falls back to gnome-libsecret when kwallet6 fails but secrets ping succeeds" {
-	unset CLAUDE_PASSWORD_STORE
-	_stub_dbus_send secrets-ok
-	run _detect_password_store
-	[[ $status -eq 0 ]]
-	[[ $output == 'gnome-libsecret' ]]
-}
-
-@test "_detect_password_store: falls back to basic when both dbus-send calls fail" {
-	unset CLAUDE_PASSWORD_STORE
-	_stub_dbus_send fail
-	run _detect_password_store
-	[[ $status -eq 0 ]]
-	[[ $output == 'basic' ]]
+	local c
+	for c in kwallet6=kwallet6 secrets-ok=gnome-libsecret fail=basic; do
+		_stub_dbus_send "${c%=*}"
+		run _detect_password_store
+		[[ $status -eq 0 && $output == "${c#*=}" ]] \
+			|| { echo "case: $c got: $output"; return 1; }
+	done
 }
 
 # =============================================================================
@@ -732,14 +677,15 @@ _write_launcher_cfg() {
 	[[ $ELECTRON_FORCE_IS_PACKAGED == 'true' ]]
 }
 
-@test "setup_electron_env: sets ELECTRON_USE_SYSTEM_TITLE_BAR in hybrid mode (default)" {
-	setup_electron_env
-	[[ $ELECTRON_USE_SYSTEM_TITLE_BAR == '1' ]]
-}
-
-@test "setup_electron_env: sets ELECTRON_USE_SYSTEM_TITLE_BAR in native mode" {
-	CLAUDE_TITLEBAR_STYLE=native setup_electron_env
-	[[ $ELECTRON_USE_SYSTEM_TITLE_BAR == '1' ]]
+@test "setup_electron_env: sets ELECTRON_USE_SYSTEM_TITLE_BAR for hybrid (default), native and invalid styles" {
+	local style
+	for style in unset native garbage; do
+		unset CLAUDE_TITLEBAR_STYLE ELECTRON_USE_SYSTEM_TITLE_BAR
+		[[ $style == unset ]] || CLAUDE_TITLEBAR_STYLE=$style
+		setup_electron_env
+		[[ ${ELECTRON_USE_SYSTEM_TITLE_BAR:-} == '1' ]] \
+			|| { echo "case: $style"; return 1; }
+	done
 }
 
 @test "setup_electron_env: skips ELECTRON_USE_SYSTEM_TITLE_BAR in hidden mode" {
@@ -747,124 +693,74 @@ _write_launcher_cfg() {
 	[[ -z ${ELECTRON_USE_SYSTEM_TITLE_BAR:-} ]]
 }
 
-@test "setup_electron_env: skips ELECTRON_USE_SYSTEM_TITLE_BAR for invalid value (falls back to hybrid)" {
-	CLAUDE_TITLEBAR_STYLE=garbage setup_electron_env
-	[[ $ELECTRON_USE_SYSTEM_TITLE_BAR == '1' ]]
+@test "setup_electron_env: CLAUDE_GTK_IM_MODULE overrides GTK_IM_MODULE and logs the old value" {
+	setup_logging
+	local prev
+	for prev in ibus '<unset>'; do
+		unset GTK_IM_MODULE
+		: > "$log_file"
+		# shellcheck disable=SC2030 # Batsの@testはサブシェルなので、ここでの変更は意図したもの
+		[[ $prev == '<unset>' ]] || GTK_IM_MODULE=$prev
+		CLAUDE_GTK_IM_MODULE='xim'
+		setup_electron_env
+		# 上書きしたことは利用者が効果を確認できるようログに残す
+		[[ ${GTK_IM_MODULE:-} == 'xim' && $(< "$log_file") == \
+			*"GTK_IM_MODULE override: $prev -> xim (via CLAUDE_GTK_IM_MODULE)"* ]] \
+			|| { echo "case: GTK_IM_MODULE=$prev"; return 1; }
+	done
 }
 
-@test "setup_electron_env: CLAUDE_GTK_IM_MODULE set propagates to GTK_IM_MODULE" {
+@test "setup_electron_env: CLAUDE_GTK_IM_MODULE unset or empty leaves GTK_IM_MODULE alone" {
 	setup_logging
-	# shellcheck disable=SC2030 # Batsの@testはサブシェルなので、ここでの変更は意図したもの
-	GTK_IM_MODULE='ibus'
-	CLAUDE_GTK_IM_MODULE='xim'
-	setup_electron_env
-	[[ $GTK_IM_MODULE == 'xim' ]]
-	# 上書きしたことは利用者が効果を確認できるようログに残す
-	run cat "$log_file"
-	[[ $output == *'GTK_IM_MODULE override: ibus -> xim (via CLAUDE_GTK_IM_MODULE)'* ]]
-}
-
-@test "setup_electron_env: CLAUDE_GTK_IM_MODULE set logs <unset> when GTK_IM_MODULE was unset" {
-	setup_logging
-	# GTK_IM_MODULEはsetup()でunsetしてある
-	CLAUDE_GTK_IM_MODULE='xim'
-	setup_electron_env
-	# shellcheck disable=SC2031 # 値は同じBatsテストのサブシェル内で確認するため意図したもの
-	[[ $GTK_IM_MODULE == 'xim' ]]
-	run cat "$log_file"
-	[[ $output == *'GTK_IM_MODULE override: <unset> -> xim (via CLAUDE_GTK_IM_MODULE)'* ]]
-}
-
-@test "setup_electron_env: CLAUDE_GTK_IM_MODULE unset leaves GTK_IM_MODULE alone" {
-	setup_logging
-	GTK_IM_MODULE='ibus'
-	# CLAUDE_GTK_IM_MODULEもsetup()でunsetしてある
-	setup_electron_env
-	[[ $GTK_IM_MODULE == 'ibus' ]]
-	# 上書きのログ行が出ないことを確認する
-	run cat "$log_file"
-	[[ $output != *'GTK_IM_MODULE override'* ]]
-}
-
-@test "setup_electron_env: CLAUDE_GTK_IM_MODULE empty leaves GTK_IM_MODULE alone" {
-	setup_logging
-	GTK_IM_MODULE='ibus'
-	CLAUDE_GTK_IM_MODULE=''
-	setup_electron_env
-	[[ $GTK_IM_MODULE == 'ibus' ]]
-	run cat "$log_file"
-	[[ $output != *'GTK_IM_MODULE override'* ]]
+	local c
+	for c in unset empty; do
+		unset CLAUDE_GTK_IM_MODULE
+		[[ $c == unset ]] || CLAUDE_GTK_IM_MODULE=''
+		# shellcheck disable=SC2031 # 同じBatsテスト内で設定して読むため意図したもの
+		GTK_IM_MODULE='ibus'
+		: > "$log_file"
+		setup_electron_env
+		# 上書きのログ行が出ないことも確認する
+		[[ $GTK_IM_MODULE == 'ibus' \
+			&& $(< "$log_file") != *'GTK_IM_MODULE override'* ]] \
+			|| { echo "case: CLAUDE_GTK_IM_MODULE $c"; return 1; }
+	done
 }
 
 # =============================================================================
 # _resolve_titlebar_style : タイトルバーの表示方式を決める
 # =============================================================================
 
-@test "_resolve_titlebar_style: returns 'hybrid' when unset" {
-	[[ $(_resolve_titlebar_style) == 'hybrid' ]]
-}
-
-@test "_resolve_titlebar_style: returns 'hybrid' for hybrid" {
-	CLAUDE_TITLEBAR_STYLE=hybrid
-	[[ $(_resolve_titlebar_style) == 'hybrid' ]]
-}
-
-@test "_resolve_titlebar_style: returns 'native' for native" {
-	CLAUDE_TITLEBAR_STYLE=native
-	[[ $(_resolve_titlebar_style) == 'native' ]]
-}
-
-@test "_resolve_titlebar_style: returns 'hidden' for hidden" {
-	CLAUDE_TITLEBAR_STYLE=hidden
-	[[ $(_resolve_titlebar_style) == 'hidden' ]]
-}
-
-@test "_resolve_titlebar_style: case-insensitive (HYBRID)" {
-	CLAUDE_TITLEBAR_STYLE=HYBRID
-	[[ $(_resolve_titlebar_style) == 'hybrid' ]]
-}
-
-@test "_resolve_titlebar_style: case-insensitive (Native)" {
-	CLAUDE_TITLEBAR_STYLE=Native
-	[[ $(_resolve_titlebar_style) == 'native' ]]
-}
-
-@test "_resolve_titlebar_style: case-insensitive (Hidden)" {
-	CLAUDE_TITLEBAR_STYLE=Hidden
-	[[ $(_resolve_titlebar_style) == 'hidden' ]]
-}
-
-@test "_resolve_titlebar_style: falls back to hybrid for invalid value" {
-	CLAUDE_TITLEBAR_STYLE=garbage
-	[[ $(_resolve_titlebar_style) == 'hybrid' ]]
-}
-
-@test "_resolve_titlebar_style: falls back to hybrid for empty value" {
-	CLAUDE_TITLEBAR_STYLE=''
-	[[ $(_resolve_titlebar_style) == 'hybrid' ]]
+@test "_resolve_titlebar_style: maps each value ignoring case, else falls back to hybrid" {
+	local c value want got
+	for c in unset=hybrid hybrid=hybrid native=native hidden=hidden \
+		HYBRID=hybrid Native=native Hidden=hidden garbage=hybrid =hybrid; do
+		value=${c%=*} want=${c#*=}
+		unset CLAUDE_TITLEBAR_STYLE
+		[[ $value == unset ]] || CLAUDE_TITLEBAR_STYLE=$value
+		got=$(_resolve_titlebar_style)
+		[[ $got == "$want" ]] || { echo "case: $c got: $got"; return 1; }
+	done
 }
 
 # =============================================================================
 # build_electron_args : タイトルバー方式ごとのフラグ選択
 # =============================================================================
 
-@test "build_electron_args: hybrid mode (default) disables CustomTitlebar" {
+@test "build_electron_args: hybrid (default), native and invalid styles disable CustomTitlebar, no WCO" {
 	is_wayland=false
 	setup_logging
-	build_electron_args rpm
-	has_electron_arg '--disable-features=CustomTitlebar'
-	# shellcheck disable=SC2314 # テストの最後のコマンドなので!の戻り値がそのまま結果になる
-	! has_electron_arg '--enable-features=WindowControlsOverlay'
-}
-
-@test "build_electron_args: native mode disables CustomTitlebar" {
-	CLAUDE_TITLEBAR_STYLE=native
-	is_wayland=false
-	setup_logging
-	build_electron_args rpm
-	has_electron_arg '--disable-features=CustomTitlebar'
-	# shellcheck disable=SC2314 # テストの最後のコマンドなので!の戻り値がそのまま結果になる
-	! has_electron_arg '--enable-features=WindowControlsOverlay'
+	local style
+	for style in unset native garbage; do
+		unset CLAUDE_TITLEBAR_STYLE
+		[[ $style == unset ]] || CLAUDE_TITLEBAR_STYLE=$style
+		electron_args=()
+		build_electron_args rpm
+		has_electron_arg '--disable-features=CustomTitlebar' \
+			|| { echo "case: $style"; return 1; }
+		run has_electron_arg '--enable-features=WindowControlsOverlay'
+		[[ $status -ne 0 ]] || { echo "case: $style"; return 1; }
+	done
 }
 
 @test "build_electron_args: hidden mode enables WindowControlsOverlay" {
@@ -875,14 +771,6 @@ _write_launcher_cfg() {
 	has_electron_arg '--enable-features=WindowControlsOverlay'
 	# shellcheck disable=SC2314 # テストの最後のコマンドなので!の戻り値がそのまま結果になる
 	! has_electron_arg '--disable-features=CustomTitlebar'
-}
-
-@test "build_electron_args: invalid titlebar value falls back to hybrid flags" {
-	CLAUDE_TITLEBAR_STYLE=garbage
-	is_wayland=false
-	setup_logging
-	build_electron_args rpm
-	has_electron_arg '--disable-features=CustomTitlebar'
 }
 
 # =============================================================================
@@ -1015,6 +903,17 @@ s.close()
 # =============================================================================
 
 #
+# @brief プロセスのargv[0]がnodeかどうかを調べる
+# @param $1 PID
+# @note openSUSEの/usr/bin/nodeは/usr/bin/node24などをexecし直す
+#
+_runs_node() {
+	local -a argv
+	mapfile -d '' argv 2>/dev/null < "/proc/$1/cmdline" || return 1
+	[[ ${argv[0]##*/} == node* ]]
+}
+
+#
 # @brief 偽のCoworkデーモンを起動する
 # @global fake_daemon (本関数で設定する) 起動したプロセスのPID
 # @note asarからのforkと同じargvの形にするため、
@@ -1031,8 +930,7 @@ _start_fake_daemon() {
 	# execが済むまで待ち、/proc/PID/cmdlineがnodeのものになったことを確かめる
 	local i
 	for ((i = 0; i < 50; i++)); do
-		[[ $(tr '\0' ' ' < "/proc/$fake_daemon/cmdline" 2>/dev/null) \
-			== node* ]] && return 0
+		_runs_node "$fake_daemon" && return 0
 		sleep 0.1
 	done
 	return 1
@@ -1076,6 +974,47 @@ _stop_pids() {
 	_start_fake_daemon
 	run _is_cowork_fallback_daemon "$fake_daemon"
 	_stop_pids "$fake_daemon"
+	[[ $status -eq 0 ]]
+}
+
+@test "_is_cowork_fallback_daemon: accepts a versioned node (node24)" {
+	# 版付きの名前はopenSUSEのnode、argv[0]だけを見るので実体は問わない
+	local dir="$TEST_TMP/res" pid
+	mkdir -p "$dir"
+	printf 'read -r _\n' > "$dir/cowork-vm-service.js"
+	mkfifo "$TEST_TMP/hold"
+	exec {hold}<> "$TEST_TMP/hold"
+	(exec -a /usr/bin/node24 bash "$dir/cowork-vm-service.js" \
+		<&"$hold" > /dev/null 2>&1 3>&-) &
+	pid=$!
+	local i
+	for ((i = 0; i < 50; i++)); do
+		_runs_node "$pid" && break
+		sleep 0.1
+	done
+	run _is_cowork_fallback_daemon "$pid"
+	_stop_pids "$pid"
+	exec {hold}>&-
+	[[ $status -eq 0 ]]
+}
+
+@test "_is_claude_extension_server: accepts a versioned node (node24)" {
+	local dir="$XDG_CONFIG_HOME/Claude/Claude Extensions/ext.test" pid
+	mkdir -p "$dir"
+	printf 'read -r _\n' > "$dir/server.js"
+	mkfifo "$TEST_TMP/hold"
+	exec {hold}<> "$TEST_TMP/hold"
+	(exec -a /usr/bin/node24 bash "$dir/server.js" \
+		<&"$hold" > /dev/null 2>&1 3>&-) &
+	pid=$!
+	local i
+	for ((i = 0; i < 50; i++)); do
+		_runs_node "$pid" && break
+		sleep 0.1
+	done
+	run _is_claude_extension_server "$pid"
+	_stop_pids "$pid"
+	exec {hold}>&-
 	[[ $status -eq 0 ]]
 }
 
@@ -1219,8 +1158,7 @@ _start_ext_server() {
 	ext_server=$!
 	local i
 	for ((i = 0; i < 50; i++)); do
-		[[ $(tr '\0' ' ' < "/proc/$ext_server/cmdline" 2>/dev/null) \
-			== node* ]] && return 0
+		_runs_node "$ext_server" && return 0
 		sleep 0.1
 	done
 	return 1
@@ -1336,29 +1274,20 @@ _start_ext_server() {
 	[[ $output == $'x\n[launcher] last line repeated 1 more times' ]]
 }
 
-@test "_electron_output_filter: stops at the byte cap with one marker" {
-	run bash -c "source '$TEST_TMP/launcher-common.sh'
-		for i in 1 2 3 4 5 6 7 8; do printf 'line-%s\n' \"\$i\"; done \
-			| ELECTRON_LOG_CAP_BYTES=14 _electron_output_filter"
-	[[ $status -eq 0 ]]
-	[[ $output == *'line-1'* && $output == *'line-2'* ]]
-	[[ $output != *'line-3'* ]]
-	[[ $(grep -c 'output cap (14 bytes) reached' <<< "$output") -eq 1 ]]
-}
-
-@test "_electron_output_filter: nothing follows the cap marker, not even a repeat summary" {
-	run bash -c "source '$TEST_TMP/launcher-common.sh'
-		printf 'line-1\nline-2\nline-3\nline-3\nline-3\nline-4\n' \
-			| ELECTRON_LOG_CAP_BYTES=14 _electron_output_filter"
-	[[ $status -eq 0 ]]
-	[[ $output == $'line-1\nline-2\n[launcher] output cap (14 bytes) reached; further output dropped this session' ]]
-}
-
-@test "_electron_output_filter: a repeat summary past the cap is dropped" {
-	run bash -c "source '$TEST_TMP/launcher-common.sh'
-		printf 'line-1\nline-2\nline-2\nline-2\n' \
-			| ELECTRON_LOG_CAP_BYTES=14 _electron_output_filter"
-	[[ $output == $'line-1\nline-2\n[launcher] output cap (14 bytes) reached; further output dropped this session' ]]
+@test "_electron_output_filter: one marker replaces everything past the byte cap" {
+	local input want
+	want=$'line-1\nline-2\n[launcher] output cap (14 bytes) reached; further output dropped this session'
+	# 順に、別々の行が続く場合、上限をまたぐ繰り返し、
+	# 繰り返しの要約だけが上限を超える場合
+	for input in \
+		'line-1\nline-2\nline-3\nline-4\nline-5\nline-6\nline-7\nline-8\n' \
+		'line-1\nline-2\nline-3\nline-3\nline-3\nline-4\n' \
+		'line-1\nline-2\nline-2\nline-2\n'; do
+		run bash -c "source '$TEST_TMP/launcher-common.sh'
+			printf '$input' | ELECTRON_LOG_CAP_BYTES=14 _electron_output_filter"
+		[[ $status -eq 0 && $output == "$want" ]] \
+			|| { echo "case: $input got: $output"; return 1; }
+	done
 }
 
 # =============================================================================
@@ -1532,7 +1461,7 @@ _autostart_entry_with() {
 @test "heal_autostart_entry: a dead command is pointed at the launcher" {
 	local entry
 	entry=$(_autostart_entry_with \
-		"$TEST_TMP/.mount_claudeGone/usr/bin/claude-desktop %u")
+		"\"$TEST_TMP/.mount_claudeGone/usr/bin/claude-desktop\" %u")
 	log_file="$TEST_TMP/launcher.log"
 	heal_autostart_entry '/opt/Claude.AppImage'
 	grep -qxF 'Exec="/opt/Claude.AppImage" %u' "$entry"
@@ -1544,10 +1473,10 @@ _autostart_entry_with() {
 	mkdir -p "${live%/*}"
 	printf '#!/bin/sh\n' > "$live"
 	chmod +x "$live"
-	entry=$(_autostart_entry_with "$live %u")
+	entry=$(_autostart_entry_with "\"$live\" %u")
 	log_file="$TEST_TMP/launcher.log"
 	heal_autostart_entry '/opt/Claude.AppImage'
-	grep -qxF "Exec=$live %u" "$entry"
+	grep -qxF "Exec=\"$live\" %u" "$entry"
 	grep -qF 'still runs; leaving it' "$log_file"
 }
 
@@ -1555,7 +1484,7 @@ _autostart_entry_with() {
 	local stale="$TEST_TMP/lib/claude-desktop" entry
 	mkdir -p "${stale%/*}"
 	: > "$stale"
-	entry=$(_autostart_entry_with "$stale")
+	entry=$(_autostart_entry_with "\"$stale\"")
 	heal_autostart_entry '/usr/bin/claude-desktop'
 	grep -qxF 'Exec="/usr/bin/claude-desktop"' "$entry"
 }
@@ -1702,28 +1631,17 @@ _autostart_entry_with() {
 # _cowork_pkg_hint : ディストリビューションごとのパッケージ導入コマンドを返す
 # =============================================================================
 
-@test "_cowork_pkg_hint: opensuse uses zypper" {
-	local result
-	result=$(_cowork_pkg_hint opensuse bubblewrap)
-	[[ $result == "sudo zypper install bubblewrap" ]]
-}
-
-@test "_cowork_pkg_hint: sles uses zypper" {
-	local result
-	result=$(_cowork_pkg_hint sles socat)
-	[[ $result == "sudo zypper install socat" ]]
-}
-
-@test "_cowork_pkg_hint: qemu maps to suse-specific packages" {
-	local result
-	result=$(_cowork_pkg_hint opensuse qemu)
-	[[ $result == "sudo zypper install qemu-x86 qemu-tools" ]]
-}
-
-@test "_cowork_pkg_hint: unknown distro gives generic message" {
-	local result
-	result=$(_cowork_pkg_hint gentoo bubblewrap)
-	[[ $result == "Install bubblewrap using your package manager" ]]
+@test "_cowork_pkg_hint: zypper on openSUSE and SLES, SUSE qemu packages, generic elsewhere" {
+	local c distro pkg want got
+	for c in 'opensuse bubblewrap sudo zypper install bubblewrap' \
+		'sles socat sudo zypper install socat' \
+		'opensuse qemu sudo zypper install qemu-x86 qemu-tools' \
+		'gentoo bubblewrap Install bubblewrap using your package manager'; do
+		read -r distro pkg want <<< "$c"
+		got=$(_cowork_pkg_hint "$distro" "$pkg")
+		[[ $got == "$want" ]] \
+			|| { echo "case: $distro $pkg got: $got"; return 1; }
+	done
 }
 
 # =============================================================================
@@ -1825,6 +1743,11 @@ STUB
 @test "setup_tray_icon_env: non-cinnamon desktop is a no-op" {
 	unset CLAUDE_TRAY_USE_DARK_ICON
 	export XDG_CURRENT_DESKTOP=KDE
+	# 暗いテーマを返すgsettingsを置き、デスクトップの判定が外れたら値が立つようにする
+	mkdir -p "$TEST_TMP/bin"
+	printf '#!/usr/bin/env bash\necho Mint-Y-Dark\n' > "$TEST_TMP/bin/gsettings"
+	chmod +x "$TEST_TMP/bin/gsettings"
+	PATH="$TEST_TMP/bin:$PATH"
 	setup_tray_icon_env
 	[[ -z ${CLAUDE_TRAY_USE_DARK_ICON:-} ]]
 }
@@ -1972,19 +1895,6 @@ _write_user_config() {
 		'{"mcpServers":{"fs":{"command":"npx"}}}' ]]
 }
 
-@test "backup_user_config: unchanged config does not rotate or log" {
-	_write_user_config '{"mcpServers":{}}'
-	setup_logging
-	backup_user_config
-	: > "$log_file"
-
-	backup_user_config
-
-	[[ ! -e "$(_backup_slot claude_desktop_config.json 2)" ]]
-	run grep -q 'Backed up' "$log_file"
-	[[ $status -ne 0 ]]
-}
-
 @test "backup_user_config: keeps five slots and drops the oldest" {
 	setup_logging
 	local i
@@ -2069,31 +1979,17 @@ _write_pre_916_portal_entry() {
 	} > "$portal_entry"
 }
 
-@test "ensure_portal_app_id_entry: heals a pre-#916 entry on native Wayland" {
+@test "ensure_portal_app_id_entry: heals a pre-#916 entry on native Wayland, XWayland and X11" {
 	_portal_setup
-	_write_pre_916_portal_entry
-	ensure_portal_app_id_entry '/opt/Claude.AppImage' "$portal_id" "$portal_id"
-	grep -qxF 'Exec="/opt/Claude.AppImage" %u' "$portal_entry"
-	grep -qxF 'MimeType=x-scheme-handler/claude;' "$portal_entry"
-}
-
-@test "ensure_portal_app_id_entry: heals a pre-#916 entry under XWayland" {
-	_portal_setup
-	use_x11_on_wayland=true
-	_write_pre_916_portal_entry
-	ensure_portal_app_id_entry '/opt/Claude.AppImage' "$portal_id" "$portal_id"
-	grep -qxF 'Exec="/opt/Claude.AppImage" %u' "$portal_entry"
-	grep -qxF 'MimeType=x-scheme-handler/claude;' "$portal_entry"
-}
-
-@test "ensure_portal_app_id_entry: heals a pre-#916 entry on X11" {
-	_portal_setup
-	is_wayland=false
-	use_x11_on_wayland=true
-	_write_pre_916_portal_entry
-	ensure_portal_app_id_entry '/opt/Claude.AppImage' "$portal_id" "$portal_id"
-	grep -qxF 'Exec="/opt/Claude.AppImage" %u' "$portal_entry"
-	grep -qxF 'MimeType=x-scheme-handler/claude;' "$portal_entry"
+	local c
+	for c in 'true false' 'true true' 'false true'; do
+		read -r is_wayland use_x11_on_wayland <<< "$c"
+		_write_pre_916_portal_entry
+		ensure_portal_app_id_entry '/opt/Claude.AppImage' "$portal_id" "$portal_id"
+		grep -qxF 'Exec="/opt/Claude.AppImage" %u' "$portal_entry" \
+			&& grep -qxF 'MimeType=x-scheme-handler/claude;' "$portal_entry" \
+			|| { echo "case: is_wayland use_x11 = $c"; return 1; }
+	done
 }
 
 # =============================================================================
@@ -2613,4 +2509,257 @@ _write_fm_send_menu() {
 
 	grep -qF "exec '/opt/Claude.AppImage'" "$(_fm_script)"
 	grep -qxF 'TryExec=/opt/Claude.AppImage' "$(_fm_menu)"
+}
+
+# =============================================================================
+# heal_autostart_entry : 追加の境界条件 (Debianのテスト群から移植)
+# =============================================================================
+
+@test "heal_autostart_entry: idempotent when already pointing at the launcher" {
+	local entry before after inode
+	entry=$(_autostart_entry_with '"/usr/bin/claude-desktop" --startup')
+	before=$(< "$entry")
+	inode=$(stat -c '%i' "$entry")
+	heal_autostart_entry '/usr/bin/claude-desktop'
+	after=$(< "$entry")
+	[[ $before == "$after" ]]
+	[[ $(stat -c '%i' "$entry") -eq $inode ]]
+}
+
+@test "heal_autostart_entry: preserves non-Exec lines and escapes % in the path" {
+	local entry="$XDG_CONFIG_HOME/autostart/claude-desktop.desktop"
+	mkdir -p "${entry%/*}"
+	printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Claude' \
+		'Exec="/usr/lib/claude-desktop/claude-desktop" --startup' \
+		'X-GNOME-Autostart-enabled=true' 'Comment=Keep me' > "$entry"
+	heal_autostart_entry '/opt/100%/claude-desktop'
+	grep -qxF 'Exec="/opt/100%%/claude-desktop" --startup' "$entry"
+	grep -qxF 'Type=Application' "$entry"
+	grep -qxF 'Name=Claude' "$entry"
+	grep -qxF 'X-GNOME-Autostart-enabled=true' "$entry"
+	grep -qxF 'Comment=Keep me' "$entry"
+}
+
+@test "heal_autostart_entry: no-op when the entry file is absent" {
+	run heal_autostart_entry '/usr/bin/claude-desktop'
+	[[ $status -eq 0 ]]
+	[[ ! -e "$XDG_CONFIG_HOME/autostart/claude-desktop.desktop" ]]
+}
+
+@test "heal_autostart_entry: no-op when the launcher path is empty" {
+	local entry
+	entry=$(_autostart_entry_with '"/usr/lib/claude-desktop/claude-desktop" --startup')
+	run heal_autostart_entry ''
+	[[ $status -eq 0 ]]
+	grep -qxF 'Exec="/usr/lib/claude-desktop/claude-desktop" --startup' "$entry"
+}
+
+@test "heal_autostart_entry: handles an unquoted hand-edited Exec and keeps arguments" {
+	local entry
+	entry=$(_autostart_entry_with '/usr/lib/claude-desktop/claude-desktop --startup --foo')
+	heal_autostart_entry '/usr/bin/claude-desktop'
+	grep -qxF 'Exec="/usr/bin/claude-desktop" --startup --foo' "$entry"
+}
+
+# =============================================================================
+# _ascii_lower : ロケールに依存しない小文字化
+# =============================================================================
+
+@test "_ascii_lower: lowercases ASCII letters" {
+	[[ $(_ascii_lower 'CINNAMON') == cinnamon ]]
+	[[ $(_ascii_lower 'NIRI') == niri ]]
+}
+
+@test "_ascii_lower: uppercase I becomes i under tr_TR" {
+	require_tr_locale
+	export LC_ALL=tr_TR.UTF-8
+	[[ $(_ascii_lower 'I') == i ]]
+	[[ $(_ascii_lower 'NIRI') == niri ]]
+	[[ $(_ascii_lower 'CINNAMON') == cinnamon ]]
+}
+
+@test "_file_manager_entry_icon: an icon name with i is accepted under tr_TR" {
+	require_tr_locale
+	printf 'Icon=claude-icon\n' > "$TEST_TMP/menu.desktop"
+	export LC_ALL=tr_TR.UTF-8
+	[[ $(_file_manager_entry_icon "$TEST_TMP/menu.desktop") == claude-icon ]]
+}
+
+@test "lowercasing no longer uses locale-dependent parameter expansion" {
+	local leftovers
+	leftovers=$(grep -HnE '^[^#]*\$\{[A-Za-z_][A-Za-z0-9_]*(,,|\^\^)' \
+		"$SCRIPT_DIR/../scripts/_common.sh" \
+		"$SCRIPT_DIR/../scripts/launcher-common.sh" \
+		"$SCRIPT_DIR/../scripts/setup/detect-host.sh" || true)
+	[[ -z $leftovers ]]
+}
+
+@test "detect_display_backend: NIRI is detected as Niri under tr_TR" {
+	require_tr_locale
+	export LC_ALL=tr_TR.UTF-8
+	export WAYLAND_DISPLAY=wayland-0
+	export XDG_CURRENT_DESKTOP=NIRI
+	setup_logging
+	detect_display_backend
+	[[ $is_wayland == true ]]
+	[[ $use_x11_on_wayland == false ]]
+}
+
+@test "setup_tray_icon_env: CINNAMON dark panel is detected under tr_TR" {
+	require_tr_locale
+	export LC_ALL=tr_TR.UTF-8
+	unset CLAUDE_TRAY_USE_DARK_ICON
+	export XDG_CURRENT_DESKTOP=CINNAMON
+	mkdir -p "$TEST_TMP/bin"
+	cat > "$TEST_TMP/bin/gsettings" << 'STUB'
+#!/usr/bin/env bash
+if [[ $1 == get && $2 == org.cinnamon.theme && $3 == name ]]; then
+	printf "'Mint-Y-Dark-Aqua'\n"
+fi
+STUB
+	chmod +x "$TEST_TMP/bin/gsettings"
+	PATH="$TEST_TMP/bin:$PATH"
+	log_file="$TEST_TMP/launcher.log"
+	: > "$log_file"
+	setup_tray_icon_env
+	[[ $CLAUDE_TRAY_USE_DARK_ICON == 1 ]]
+}
+
+# =============================================================================
+# cmpが無い環境でのフォールバック (#997)
+# =============================================================================
+
+@test "_same_text_file: bash fallback matches cmp on equal and different files" {
+	printf 'a\nb\n' > "$TEST_TMP/x"
+	printf 'a\nb\n' > "$TEST_TMP/y"
+	printf 'a\nc\n' > "$TEST_TMP/z"
+	local saved_path=$PATH
+	_path_without_cmp
+	run command -v cmp
+	[[ $status -ne 0 ]]
+	run _same_text_file "$TEST_TMP/x" "$TEST_TMP/y"
+	[[ $status -eq 0 ]]
+	run _same_text_file "$TEST_TMP/x" "$TEST_TMP/z"
+	[[ $status -ne 0 ]]
+	run _same_text_file "$TEST_TMP/x" "$TEST_TMP/missing"
+	[[ $status -ne 0 ]]
+	PATH=$saved_path
+}
+
+@test "_same_text_file: bash fallback compares literally, not as a glob" {
+	printf '{"a":"x"}\n' > "$TEST_TMP/x"
+	printf '{"a":"*"}\n' > "$TEST_TMP/y"
+	printf '{"a":"?"}\n' > "$TEST_TMP/z"
+	local saved_path=$PATH
+	_path_without_cmp
+	run _same_text_file "$TEST_TMP/x" "$TEST_TMP/y"
+	[[ $status -ne 0 ]]
+	run _same_text_file "$TEST_TMP/x" "$TEST_TMP/z"
+	[[ $status -ne 0 ]]
+	: > "$TEST_TMP/e1"
+	: > "$TEST_TMP/e2"
+	run _same_text_file "$TEST_TMP/e1" "$TEST_TMP/e2"
+	[[ $status -eq 0 ]]
+	# 末尾の改行だけの違いは無視し、CRLFは別物として扱う
+	printf 'a\n\n' > "$TEST_TMP/n2"
+	printf 'a' > "$TEST_TMP/n0"
+	run _same_text_file "$TEST_TMP/n2" "$TEST_TMP/n0"
+	[[ $status -eq 0 ]]
+	printf 'a\r\n' > "$TEST_TMP/crlf"
+	run _same_text_file "$TEST_TMP/crlf" "$TEST_TMP/n0"
+	[[ $status -ne 0 ]]
+	PATH=$saved_path
+}
+
+@test "backup_user_config: without cmp - unchanged config backs up once, a changed one rotates" {
+	_write_user_config '{"mcpServers":{}}'
+	setup_logging
+	local saved_path=$PATH
+	_path_without_cmp
+	run command -v cmp
+	[[ $status -ne 0 ]]
+
+	local i
+	for i in {1..3}; do
+		run backup_user_config
+		[[ $status -eq 0 ]]
+		[[ $output != *'command not found'* ]]
+	done
+	[[ -f "$(_backup_slot claude_desktop_config.json 1)" ]]
+	[[ ! -e "$(_backup_slot claude_desktop_config.json 2)" ]]
+
+	_write_user_config '{"mcpServers":{"x":{}}}'
+	run backup_user_config
+	[[ $status -eq 0 ]]
+	[[ $output != *'command not found'* ]]
+	PATH=$saved_path
+
+	[[ $(_backup_body claude_desktop_config.json 1) == '{"mcpServers":{"x":{}}}' ]]
+	[[ $(_backup_body claude_desktop_config.json 2) == '{"mcpServers":{}}' ]]
+	[[ $(grep -c 'Backed up' "$log_file") -eq 2 ]]
+}
+
+@test "backup_user_config: with cmp - unchanged config still backs up once" {
+	command -v cmp || skip 'cmp not installed on this host'
+	_write_user_config '{"mcpServers":{}}'
+	setup_logging
+
+	local i
+	for i in {1..3}; do
+		backup_user_config
+	done
+	[[ -f "$(_backup_slot claude_desktop_config.json 1)" ]]
+	[[ ! -e "$(_backup_slot claude_desktop_config.json 2)" ]]
+	[[ $(grep -c 'Backed up' "$log_file") -eq 1 ]]
+}
+
+@test "rpm spec: requires diffutils for the launcher's cmp" {
+	grep -qE '^Requires:[[:space:]]+diffutils$' \
+		"$SCRIPT_DIR/../scripts/packaging/rpm.sh"
+}
+
+@test "ensure_portal_app_id_entry: without cmp - unchanged entry is not rewritten" {
+	_portal_setup
+	ensure_portal_app_id_entry '/opt/Claude.AppImage' "$portal_id"
+	: > "$log_file"
+
+	local saved_path=$PATH
+	_path_without_cmp
+	run ensure_portal_app_id_entry '/opt/Claude.AppImage' "$portal_id"
+	PATH=$saved_path
+	[[ $status -eq 0 ]]
+	[[ $output != *'command not found'* ]]
+	run grep -q 'Wrote portal app-id entry' "$log_file"
+	[[ $status -ne 0 ]]
+	grep -qxF 'Exec="/opt/Claude.AppImage" %u' "$portal_entry"
+}
+
+@test "ensure_portal_app_id_entry: without cmp - a moved launcher is still written" {
+	_portal_setup
+	ensure_portal_app_id_entry "$HOME/Old/Claude.AppImage" "$portal_id"
+	local saved_path=$PATH
+	_path_without_cmp
+	run ensure_portal_app_id_entry "$HOME/Apps/Claude.AppImage" "$portal_id"
+	PATH=$saved_path
+	[[ $status -eq 0 ]]
+	[[ $output != *'command not found'* ]]
+	grep -qxF "Exec=\"$HOME/Apps/Claude.AppImage\" %u" "$portal_entry"
+}
+
+@test "heal_file_manager_entries: without cmp - keeps its icon, quietly" {
+	_fm_setup
+	_write_fm_menu "$FM_MOUNT"
+	_autostart_target_exists() { return 1; }
+	heal_file_manager_entries '/opt/Claude.AppImage' "$TEST_TMP/icon.png"
+	[[ -e $(_fm_icon) ]]
+	mkdir -p "$XDG_DATA_DIRS/icons/hicolor/256x256/apps"
+	printf 'system-icon' \
+		> "$XDG_DATA_DIRS/icons/hicolor/256x256/apps/electron.png"
+	local saved_path=$PATH
+	_path_without_cmp
+	run _ensure_file_manager_icon "$TEST_TMP/icon.png" electron
+	PATH=$saved_path
+	[[ $status -eq 0 ]]
+	[[ -z $output ]]
+	[[ -e $(_fm_icon) ]]
 }

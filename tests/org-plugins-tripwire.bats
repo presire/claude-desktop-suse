@@ -55,86 +55,61 @@ write_chunk() {
 	printf '%s\n' "$TEST_TMP/index.chunk-test.js"
 }
 
-@test "org-plugins tripwire: upstream double-quoted linux case passes" {
-	local chunk
-	chunk=$(write_chunk 'function eSr(){switch(process.platform){case"darwin":return"/Library/Application Support/Claude/org-plugins";case"win32":return(0,n.join)("C:\\Program Files","Claude","org-plugins");case"linux":return"/etc/claude-desktop/org-plugins";default:return null}}')
-	run _check_org_plugins_tripwire "$chunk"
-	[[ $status -eq 0 ]]
-	[[ -z $output ]]
+@test "org-plugins tripwire: accepts valid upstream linux cases" {
+	local -a labels chunks
+	labels=(
+		'double-quoted'
+		'backticked'
+		'single-quoted'
+		'whitespace'
+		'separate lines'
+		'nested braces'
+	)
+	chunks=(
+		'function eSr(){switch(process.platform){case"darwin":return"/Library/Application Support/Claude/org-plugins";case"win32":return(0,n.join)("C:\\Program Files","Claude","org-plugins");case"linux":return"/etc/claude-desktop/org-plugins";default:return null}}'
+		'switch(process.platform){case`linux`:return`/etc/claude-desktop/org-plugins`;default:return null}'
+		"switch(process.platform){case'linux':return'/etc/claude-desktop/org-plugins';default:return null}"
+		'switch ( process . platform ) { case "linux" : return "/etc/claude-desktop/org-plugins" ; default : return null}'
+		$'switch (process.platform) {\n  case "darwin":\n    return "/Library/Application Support/Claude/org-plugins";\n  case "linux":\n    return "/etc/claude-desktop/org-plugins";\n  default:\n    return null;\n}'
+		'switch(process.platform){case"darwin":{let e={a:{b:1}};return e}case"linux":return"/etc/claude-desktop/org-plugins";default:return null}'
+	)
+	local i chunk
+	for i in "${!labels[@]}"; do
+		chunk=$(write_chunk "${chunks[$i]}")
+		run _check_org_plugins_tripwire "$chunk"
+		if [[ $status -ne 0 || -n $output ]]; then
+			printf 'case: %s (status=%s)\n%s\n' "${labels[$i]}" "$status" "$output"
+			return 1
+		fi
+	done
 }
 
-@test "org-plugins tripwire: backticked linux case passes" {
-	local chunk
-	chunk=$(write_chunk 'switch(process.platform){case`linux`:return`/etc/claude-desktop/org-plugins`;default:return null}')
-	run _check_org_plugins_tripwire "$chunk"
-	[[ $status -eq 0 ]]
-}
-
-@test "org-plugins tripwire: single-quoted linux case passes" {
-	local chunk
-	chunk=$(write_chunk "switch(process.platform){case'linux':return'/etc/claude-desktop/org-plugins';default:return null}")
-	run _check_org_plugins_tripwire "$chunk"
-	[[ $status -eq 0 ]]
-}
-
-@test "org-plugins tripwire: whitespace between tokens is tolerated" {
-	local chunk
-	chunk=$(write_chunk 'switch ( process . platform ) { case "linux" : return "/etc/claude-desktop/org-plugins" ; default : return null}')
-	run _check_org_plugins_tripwire "$chunk"
-	[[ $status -eq 0 ]]
-}
-
-@test "org-plugins tripwire: case and return on separate lines pass" {
-	local chunk
-	chunk=$(write_chunk $'switch (process.platform) {\n  case "darwin":\n    return "/Library/Application Support/Claude/org-plugins";\n  case "linux":\n    return "/etc/claude-desktop/org-plugins";\n  default:\n    return null;\n}')
-	run _check_org_plugins_tripwire "$chunk"
-	[[ $status -eq 0 ]]
-}
-
-@test "org-plugins tripwire: nested braces before the linux case are skipped" {
-	local chunk
-	chunk=$(write_chunk 'switch(process.platform){case"darwin":{let e={a:{b:1}};return e}case"linux":return"/etc/claude-desktop/org-plugins";default:return null}')
-	run _check_org_plugins_tripwire "$chunk"
-	[[ $status -eq 0 ]]
-}
-
-@test "org-plugins tripwire: the string inside a comment does not satisfy it" {
-	local chunk
-	chunk=$(write_chunk '/* case"linux":return"/etc/claude-desktop/org-plugins" */function eSr(){switch(process.platform){case"darwin":return"/Library/Application Support/Claude/org-plugins";default:return null}}')
-	run _check_org_plugins_tripwire "$chunk"
-	[[ $status -eq 1 ]]
-	[[ $output == *'Tripwire (ORG-1)'* ]]
-}
-
-@test "org-plugins tripwire: a linux case outside the switch body does not satisfy it" {
-	local chunk
-	chunk=$(write_chunk 'switch(process.platform){case"darwin":return"/Library/Application Support/Claude/org-plugins";default:return null}function x(e){case"linux":return"/etc/claude-desktop/org-plugins"}')
-	run _check_org_plugins_tripwire "$chunk"
-	[[ $status -eq 1 ]]
-}
-
-@test "org-plugins tripwire: absent linux case fails closed with a diagnostic" {
-	local chunk
-	chunk=$(write_chunk 'case"win32":return(0,n.join)("C:\\Program Files","Claude","org-plugins");default:return null}}')
-	run _check_org_plugins_tripwire "$chunk"
-	[[ $status -eq 1 ]]
-	[[ $output == *'Tripwire (ORG-1)'* ]]
-	[[ $output == *'/etc/claude-desktop/org-plugins'* ]]
-}
-
-@test "org-plugins tripwire: legacy /etc/claude/org-plugins path does not satisfy it" {
-	local chunk
-	chunk=$(write_chunk 'switch(process.platform){case"linux":return"/etc/claude/org-plugins";default:return null}')
-	run _check_org_plugins_tripwire "$chunk"
-	[[ $status -eq 1 ]]
-	[[ $output == *'Tripwire (ORG-1)'* ]]
-}
-
-@test "org-plugins tripwire: settings-UI metadata alone does not satisfy it" {
-	local chunk
-	chunk=$(write_chunk 'n:"%ProgramFiles%\\Claude\\org-plugins",linux:"/etc/claude-desktop/org-plugins"}},egress:{}')
-	run _check_org_plugins_tripwire "$chunk"
-	[[ $status -eq 1 ]]
+@test "org-plugins tripwire: rejects missing or fake linux cases with a diagnostic" {
+	local -a labels chunks
+	labels=(
+		'string inside a comment'
+		'linux case outside the switch body'
+		'absent linux case'
+		'legacy /etc/claude/org-plugins path'
+		'settings-UI metadata alone'
+	)
+	chunks=(
+		'/* case"linux":return"/etc/claude-desktop/org-plugins" */function eSr(){switch(process.platform){case"darwin":return"/Library/Application Support/Claude/org-plugins";default:return null}}'
+		'switch(process.platform){case"darwin":return"/Library/Application Support/Claude/org-plugins";default:return null}function x(e){case"linux":return"/etc/claude-desktop/org-plugins"}'
+		'case"win32":return(0,n.join)("C:\\Program Files","Claude","org-plugins");default:return null}}'
+		'switch(process.platform){case"linux":return"/etc/claude/org-plugins";default:return null}'
+		'n:"%ProgramFiles%\\Claude\\org-plugins",linux:"/etc/claude-desktop/org-plugins"}},egress:{}'
+	)
+	local i chunk
+	for i in "${!labels[@]}"; do
+		chunk=$(write_chunk "${chunks[$i]}")
+		run _check_org_plugins_tripwire "$chunk"
+		if [[ $status -ne 1 || $output != *'Tripwire (ORG-1)'* ||
+			$output != *'/etc/claude-desktop/org-plugins'* ]]; then
+			printf 'case: %s (status=%s)\n%s\n' "${labels[$i]}" "$status" "$output"
+			return 1
+		fi
+	done
 }
 
 @test "org-plugins tripwire: missing path argument fails" {

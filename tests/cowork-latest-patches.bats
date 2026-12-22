@@ -771,3 +771,139 @@ write_18_cowork_fixture() {
 	[[ $output == *'Patch 3b (socket identity)'* ]]
 	[[ $(sha256sum "$main_js" | cut -d' ' -f1) == "$before" ]]
 }
+
+# 19.39161.7はダウンロードドライバの判定を、早期returnする否定形へ反転した
+# 対象は "[downloadVM] Download already in progress" の直前にある判定だけである
+EARLY_DRIVER='async function Dil(e,t){if(await EU(),kU().status!=="supported")return!1;if(Ea(e),M3)return J.info("[downloadVM] Download already in progress, waiting..."),M3;return work()}'
+EARLY_PATCHED='if(await EU(),process.platform==="linux"||kU().status!=="supported")return!1;'
+
+#
+# @brief 2.37337.1系の固定データのダウンロードドライバを、指定したコードへ差し替える
+# @param $1 差し替えるJavaScript
+# @global main_js 固定データの書き出し先 (参照のみ)
+#
+write_download_driver_fixture() {
+	local old='async function aU(){return Lz().status==="supported"&&(J.info("[downloadVM] Download already in progress"),work())}'
+	local code
+	write_237337_cowork_fixture
+	code=$(<"$main_js")
+	[[ $code == *"$old"* ]] || return 1
+	printf '%s' "${code/"$old"/"$1"}" > "$main_js"
+}
+
+@test "19.39161.7 shapes: early-return download driver is skipped on Linux, also with whitespace" {
+	local -a labels=('minified' 'spaced' 'multiline')
+	local -a guards=(
+		'if(await EU(),kU().status!=="supported")return!1;'
+		'if (await EU(), kU().status !== "supported") return !1;'
+		$'if (\n  await EU(),\n  kU().status !== "supported"\n)\n  return !1 ;\n'
+	)
+	local i
+	export COWORK_STRICT=1
+	for i in "${!guards[@]}"; do
+		write_download_driver_fixture \
+			"${EARLY_DRIVER/'if(await EU(),kU().status!=="supported")return!1;'/"${guards[i]}"}"
+		run patch_cowork_linux
+		[[ $status -eq 0 &&
+			$output == *'Patched early-return VM-download driver to skip on Linux'* ]] &&
+			grep -qF -- "$EARLY_PATCHED" "$main_js" &&
+			node --check "$main_js" || {
+			echo "case: ${labels[i]}"
+			printf '%s\n' "$output"
+			return 1
+		}
+	done
+}
+
+@test "19.39161.7 shapes: patching the early-return driver twice is byte-idempotent" {
+	write_download_driver_fixture "$EARLY_DRIVER"
+	export COWORK_STRICT=1
+	patch_cowork_linux >/dev/null
+	local before
+	before=$(sha256sum "$main_js" | cut -d' ' -f1)
+	run patch_cowork_linux
+	[[ $status -eq 0 ]]
+	[[ $output == *'VM-download Linux block already applied (Patch 1c-A)'* ]]
+	[[ $(sha256sum "$main_js" | cut -d' ' -f1) == "$before" ]]
+}
+
+@test "19.39161.7 shapes: a same-shaped guard far from the download log is untouched" {
+	local pad decoy
+	pad=$(printf 'p%.0s' $(seq 1 300))
+	decoy="async function zz(){if(await EU(),kU().status!==\"supported\")return!1;var pad=\"$pad\";return pad}"
+	write_download_driver_fixture "$decoy$EARLY_DRIVER"
+	export COWORK_STRICT=1
+	run patch_cowork_linux
+	[[ $status -eq 0 ]] || { printf '%s\n' "$output"; false; }
+	grep -qF -- "async function zz(){if(await EU(),kU().status!==\"supported\")return!1;var pad=" "$main_js"
+	grep -qF -- "async function Dil(e,t){$EARLY_PATCHED" "$main_js"
+}
+
+@test "19.39161.7 shapes: a guarded sibling does not stand in for the download driver" {
+	# 3つ組 : ケース名、対策済みに見える無関係な関数、このファイルが使う本物の形
+	local positive='async function aU(){return Lz().status==="supported"&&(J.info("[downloadVM] Download already in progress"),work())}'
+	local -a cases=(
+		'early return' "async function zz(){${EARLY_PATCHED}other()}" "$EARLY_DRIVER"
+		'null-safe' 'function zz(e){return(process.platform==="linux"||(e==null?void 0:e.status)!=="supported")?!1:other()}' "$EARLY_DRIVER"
+		'positive' 'function zz(){return process.platform!=="linux"&&Lz().status==="supported"&&(other())}' "$positive"
+	)
+	local name pattern sample i
+	while IFS=$'\t' read -r name pattern sample; do
+		[[ $name == 'vm-download-blocked-linux' ]] && break
+	done < "$MARKERS_TSV"
+	export COWORK_STRICT=1
+	for (( i = 0; i < ${#cases[@]}; i += 3 )); do
+		write_download_driver_fixture "${cases[i + 1]}${cases[i + 2]}"
+		if grep -qP -- "$pattern" "$main_js"; then
+			echo "case: ${cases[i]}: marker matches the sibling"
+			return 1
+		fi
+		run patch_cowork_linux
+		[[ $status -eq 0 && $output != *'already applied (Patch 1c-A)'* ]] &&
+			grep -qP -- "$pattern" "$main_js" || {
+			echo "case: ${cases[i]}: $output"
+			return 1
+		}
+
+		# 本物の形が分からないときは、無関係な関数を対策済みと数えない
+		write_download_driver_fixture \
+			"${cases[i + 1]}async function q(){if(newShape())R.info(\"[downloadVM] Download already in progress\")}"
+		run patch_cowork_linux
+		[[ $status -ne 0 && $output == *'Patch 1c-A (VM download driver)'* ]] || {
+			echo "case: ${cases[i]}, unknown driver: $output"
+			return 1
+		}
+	done
+}
+
+@test "19.39161.7 shapes: a missing download log anchor fails closed in strict mode" {
+	export COWORK_STRICT=1
+	write_download_driver_fixture "$EARLY_DRIVER"
+	run patch_cowork_linux
+	[[ $status -eq 0 ]]
+
+	write_download_driver_fixture \
+		"${EARLY_DRIVER/'[downloadVM] Download already in progress'/'[downloadVM] renamed'}"
+	local before
+	before=$(sha256sum "$main_js" | cut -d' ' -f1)
+	run patch_cowork_linux
+	[[ $status -ne 0 ]]
+	[[ $output == *'Patch 1c-A (VM download driver)'* ]]
+	[[ $(sha256sum "$main_js" | cut -d' ' -f1) == "$before" ]]
+}
+
+@test "19.39161.7 shapes: vm-download-blocked-linux marker matches the early-return output only" {
+	local name pattern sample found=''
+	while IFS=$'\t' read -r name pattern sample; do
+		[[ $name == 'vm-download-blocked-linux' ]] && { found=1; break; }
+	done < "$MARKERS_TSV"
+	[[ -n $found ]]
+	grep -qP -- "$pattern" <<< "$sample"
+
+	write_download_driver_fixture "$EARLY_DRIVER"
+	run grep -qP -- "$pattern" "$main_js"
+	[[ $status -ne 0 ]]
+
+	patch_cowork_linux >/dev/null
+	grep -qP -- "$pattern" "$main_js"
+}

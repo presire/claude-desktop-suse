@@ -211,15 +211,15 @@ The selected backend is logged to `~/.config/Claude/logs/cowork_vm_daemon.log` a
 | `startVM` | `{bundlePath, memoryGB?}` | `{}` | Host/Bwrap: sets running=true. KVM: starts QEMU, virtiofsd, socat bridge, waits for guest |
 | `stopVM` | — | `{}` | Host/Bwrap: kills spawned procs. KVM: ACPI shutdown -> QMP quit -> SIGKILL, cleans session dir |
 | `isRunning` | — | `{running: bool}` | Works (all backends) |
-| `isGuestConnected` | — | `{connected: bool}` | Host/Bwrap: true after startVM. KVM: true after guest responds to ping |
+| `isGuestConnected` | — | `{connected: bool}` | Host/Bwrap: true after startVM. KVM: true once the guest has mounted its session disk |
 | `spawn` | `{id, name, command, args, cwd?, env?, additionalMounts?, isResume?, allowedDomains?, sharedCwdPath?, oneShot?}` | `{}` | Host: direct spawn. Bwrap: wrapped in `bwrap` sandbox. KVM: forwarded to guest sdk-daemon via vsock |
 | `kill` | `{id, signal?}` | `{}` | Works (all backends) |
 | `writeStdin` | `{id, data}` | `{}` | Works (all backends) |
 | `isProcessRunning` | `{id}` | `{running: bool}` | Works (all backends) |
-| `mountPath` | `{processId, subpath, mountName, mode}` | `{guestPath}` | Host: returns host path. Bwrap: stores for `--bind` on next spawn. KVM: returns `/mnt/host/...` if virtiofs active |
-| `readFile` | `{processName, filePath}` | `{content}` | Host/Bwrap: reads from host. KVM: forwards to guest, falls back to host |
+| `mountPath` | `{processId, subpath, mountName, mode}` | `{guestPath}` | Host: returns host path. Bwrap: stores for `--bind` on next spawn. KVM: validated, then forwarded to the guest |
+| `readFile` | `{processName, filePath}` | `{content}` | Host/Bwrap: reads from host. KVM: forwards to guest; a refusal is final |
 | `installSdk` | `{sdkSubpath, version}` | `{}` | Tracks binary path for spawn (all backends) |
-| `addApprovedOauthToken` | `{token}` | `{}` | Host/Bwrap: no-op. KVM: forwards to guest |
+| `addApprovedOauthToken` | `{token}` | `{}` | Host/Bwrap: kept in memory and passed to later spawns through the environment. KVM: forwards to guest |
 | `subscribeEvents` | — | `{}` + persistent event stream | Works (all backends) |
 
 **Event types pushed on subscribeEvents connection:**
