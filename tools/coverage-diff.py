@@ -1,40 +1,44 @@
 #!/usr/bin/env python3
 """
 @file coverage-diff.py
-@brief プルリクエストの変更行カバレッジを算出する (Coverageワークフロー向け)
+@brief プルリクエストの変更行のカバレッジを算出する (Coverageワークフロー向け)
 
-PRが追加または変更した行 (`git diff --unified=0`) と、Coverageワークフローが
-計測した行カバレッジを突き合わせる。対象はBATSスイート配下のシェル向け
-kcovのCobertura XMLと、Coworkデーモン (scripts/cowork-vm-service.js) 向け
-c8のLCOV。$GITHUB_STEP_SUMMARY向けのMarkdownレポートを出力する。
+PRで追加か変更した行 (`git diff --unified=0`) とCoverageワークフローが計測した行カバレッジを照合して、
+$GITHUB_STEP_SUMMARY向けのMarkdownレポートを出力する
 
-カバレッジツールが実行可能行として報告した行だけを数える。kcov/c8が
-一覧に出さない変更行 (コメント、空行、`fi`、ヒアドキュメントの本文) は
-カバー済みにも未カバーにもならず、数値に影響しない。計測対象の
-スコープに含まれる変更ファイルがどのレポートにも出てこない場合は、
-"not measured"として別に列挙する。--not-measuredで指定したファイルも
-同様に扱う。数値自体はあるが、テストの内容を正しく反映しないと分かって
-いるファイル (scripts/launcher-common.sh: スイートが一時パス上のコピーを
-実行し、kcovがそのパスに帰属させる) がこれに当たる。
+入力は、BATSでテストするシェルスクリプト向けのkcovのCobertura XMLと
+Coworkデーモン (scripts/cowork-vm-service.js) 向けのc8のLCOV
 
-すべての記述はkcov/c8が記録した事実についてであり、どんなテストが
-存在するかについては語らない。「記録されたヒットなし」は、テストが
-そのコードを実行したがツールがそのファイルに帰属させなかった場合も
-含む。
+カバレッジツールが実行可能と報告した行のみを数える
 
-tools/coverage-summary.shと同じく情報提供専用で、問題があればレポートに
-1行追加されるだけで終了コードは常に0。
+ただし、c8はJavaScriptの空行とコメントのみの行も、kcovはシェルスクリプトのヒアドキュメントの本文も報告するため、
+これらはソースを読み込んで除外する
 
-使い方 :
+その他の報告されない変更行 (`fi`等) は、数値に影響しない
+
+計測対象の変更ファイルがどのレポートにもない場合は、"not measured"として列挙する
+--not-measuredで指定したファイルも同様に扱う
+
+これは、数値はあってもテストの内容を正しく反映しないファイル向け
+例えば、scripts/launcher-common.shは、テストが一時パスのコピーを実行するため、kcovはそのパスに記録する
+
+レポートはkcov/c8の記録のみを示し、テストの有無は示さない
+「ヒットの記録なし」には、テストが実行してもツールがそのファイルに記録しなかった場合を含む
+
+tools/coverage-summary.shと同じく情報提供専用
+問題があればレポートに1行追加し、終了コードは常に0
+
+使用方法:
   coverage-diff.py --diff pr.diff [--cobertura FILE]... [--lcov FILE]...
                    [--scope PREFIX]... [--exclude PREFIX]...
                    [--not-measured PATH=REASON]... [--root DIR] [--json OUT]
                    [--annotations OUT]
 
---annotationsは変更行の連続区間のうち記録されたヒットが無いものごとに
-`::notice`ワークフローコマンドを1行ずつOUTへ書く (GitHubの1ステップ上限に
-合わせて最大10件)。ワークフローがcatしてPRのFilesタブに通知を出す。
-標準出力はMarkdownレポート専用に取っておく。
+--annotationsは、ヒットの記録がない変更行の連続区間ごとに、`::notice`ワークフローコマンドを1行ずつOUTに記述する
+(GitHubの1ステップの上限に合わせて最大10件)
+
+ワークフローがOUTをcatし、PRのFilesタブに通知を表示する
+標準出力はMarkdownレポート専用
 """
 
 import argparse
@@ -45,17 +49,18 @@ import sys
 import xml.etree.ElementTree as ET
 
 HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
-# GitHubが1ステップに表示するnoticeは最大10件なので、それより少なくする
+# GitHubが1ステップに表示するnoticeの上限
 MAX_ANNOTATIONS = 10
 SNIPPET_WIDTH = 72
 
 
 def _diff_path(target):
-    """---/+++ヘッダのパスから a/ と b/ の接頭辞を外す。
+    """---/+++ヘッダのパスから、接頭辞のa/とb/を除く
 
-    Gitはcore.quotePathが有効な場合、非ASCIIバイト、引用符、バックスラッシュを
-    含む名前をC-quoteする ("b/scripts/\\303\\251.sh")。引用を解いておかないと
-    ファイルがレポートから黙って消える。
+    Gitはcore.quotePathが有効な場合、非ASCIIバイト、引用符、バックスラッシュを含む名前をC言語形式で引用する
+    ("b/scripts/\\303\\251.sh")
+
+    引用を解かないと、そのファイルが通知なくレポートから漏れる
     """
     target = target.split("\t", 1)[0]
     if len(target) >= 2 and target[0] == '"' and target[-1] == '"':
@@ -68,12 +73,11 @@ def _diff_path(target):
 
 
 def parse_diff(text):
-    """追加・変更された行を {パス: 新しい行番号の集合} で返す。"""
+    """追加か変更した行を{パス: 新しい行番号の集合}で返す"""
     changed = {}
     path = None
-    # 現在のハンク本文でまだ読む行数。本文の行自体が "+++ " で始まる
-    # ことがある (追加行の内容が "++ ...") ため、ヘッダはハンクの外で
-    # だけ認識する。
+    # 現在のハンク本文の未読の行数
+    # 追加行の内容が"++ ..."だと本文の行が"+++ "で始まるため、ヘッダはハンクの外でのみ認識する
     old_left = new_left = 0
     for line in text.splitlines():
         if old_left > 0 or new_left > 0:
@@ -120,6 +124,82 @@ def _merge(cov, path, number, hits):
     lines[number] = max(lines.get(number, 0), hits)
 
 
+# ヒアドキュメントの認識規則は、tools/mutation-test.pyと同じ
+# `<<<`は先読みで除外する
+# `<<-`と引用符の有無に対応し、
+# タグは英字かアンダースコアで始まる英数字とアンダースコアに限る
+HEREDOC_RE = re.compile(
+    r"(?<!<)<<(?!<)(-?)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
+
+
+def _source_lines(root, path, notes):
+    """ソースを行のリストで返す
+
+    読み込めなければnotesに記録し、Noneを返す
+    """
+    try:
+        with open(os.path.join(root, path), encoding="utf-8",
+                  errors="replace") as fh:
+            return fh.read().split("\n")
+    except OSError as err:
+        note = f"Source `{path}` unreadable, filtering skipped: {err}"
+        if note not in notes:
+            notes.append(note)
+        return None
+
+
+def _heredoc_lines(lines):
+    """シェルのヒアドキュメントの本文と終端の行番号 (1始まり) を返す
+
+    終端行がない`<<`は算術シフト等とみなし、何も除外しない
+    """
+    inside = set()
+    number = 0
+    while number < len(lines):
+        line = lines[number]
+        number += 1
+        match = (None if line.lstrip().startswith("#")
+                 else HEREDOC_RE.search(line))
+        if not match:
+            continue
+        for end in range(number, len(lines)):
+            body = lines[end].lstrip("\t") if match.group(1) else lines[end]
+            if body == match.group(3):
+                inside.update(range(number + 1, end + 2))
+                number = end + 1
+                break
+    return inside
+
+
+def _js_noncode_lines(lines):
+    """JavaScriptの空行とコメントのみの行の番号 (1始まり) を返す
+
+    構文解析はせず、行頭から始まるコメントのみを対象にする
+    コードの後ろで始まるブロックコメントの続きと、閉じない`/*`は除外しない
+    テンプレートリテラル内のコメントに見える行は、区別できない
+    """
+    noncode = set()
+    number = 0
+    while number < len(lines):
+        text = lines[number].strip()
+        number += 1
+        if not text or text.startswith("//"):
+            noncode.add(number)
+        elif text.startswith("/*"):
+            start, end, rest = number, number, text[2:]
+            while "*/" not in rest and end < len(lines):
+                rest = lines[end]
+                end += 1
+            if "*/" not in rest:
+                continue
+            # 閉じた後ろにコードがあれば、その行は残す
+            after = rest.split("*/", 1)[1].strip()
+            code_after = bool(after) and not after.startswith(("//", "/*"))
+            noncode.update(range(start, end + (not code_after)))
+            number = end
+    return noncode
+
+
 def load_cobertura(file, cov, roots, notes):
     try:
         tree = ET.parse(file)
@@ -127,15 +207,25 @@ def load_cobertura(file, cov, roots, notes):
         notes.append(f"Cobertura report `{file}` unreadable: {err}")
         return
     sources = [s.text.rstrip("/") + "/" for s in tree.iter("source") if s.text]
+    skip_cache = {}
     for cls in tree.iter("class"):
         name = cls.get("filename")
         if not name:
             continue
         path = _rel(name, sources + roots)
+        if path not in skip_cache:
+            skip_cache[path] = set()
+            if path.endswith((".sh", ".bash")):
+                lines = _source_lines(roots[0], path, notes)
+                if lines is not None:
+                    skip_cache[path] = _heredoc_lines(lines)
+        skip = skip_cache[path]
         for line in cls.iter("line"):
             try:
-                _merge(cov, path, int(line.get("number")),
-                       int(line.get("hits", "0")))
+                number = int(line.get("number"))
+                if number not in skip:
+                    _merge(cov, path, number,
+                           int(line.get("hits", "0")))
             except (TypeError, ValueError):
                 continue
 
@@ -148,18 +238,24 @@ def load_lcov(file, cov, roots, notes):
         notes.append(f"LCOV report `{file}` unreadable: {err}")
         return
     path = None
+    skip = set()
     for line in text.splitlines():
         if line.startswith("SF:"):
             path = _rel(line[3:], roots)
             cov.setdefault(path, {})
+            lines = _source_lines(roots[0], path, notes)
+            skip = _js_noncode_lines(lines) if lines is not None else set()
         elif line.startswith("DA:") and path is not None:
             parts = line[3:].split(",")
             try:
-                _merge(cov, path, int(parts[0]), int(parts[1]))
+                number = int(parts[0])
+                if number not in skip:
+                    _merge(cov, path, number, int(parts[1]))
             except (IndexError, ValueError):
                 continue
         elif line == "end_of_record":
             path = None
+            skip = set()
 
 
 def in_scope(path, scope, exclude):
@@ -169,7 +265,7 @@ def in_scope(path, scope, exclude):
 
 
 def runs(numbers):
-    """ソート済みの整数を (開始, 終了) の連続区間にまとめる。"""
+    """ソート済みの整数を、(開始、終了)の連続区間にまとめる"""
     out = []
     for n in sorted(numbers):
         if out and n == out[-1][1] + 1:
@@ -184,14 +280,16 @@ def fmt_runs(numbers):
 
 
 def md_code(text):
-    """textをMarkdownのコードスパンにする。早期終了や表の行破壊を防ぐ。
-    PRが制御するファイル名がここを通る。"""
+    """textをMarkdownのコードスパンにし、早期終了や表の崩れを防ぐ
+
+    PRが指定するファイル名もここを通る
+    """
     text = text.replace("\r", " ").replace("\n", " ")
     return "`" + text.replace("`", "'").replace("|", "\\|") + "`"
 
 
 def notice_property(value):
-    """ワークフローコマンドのプロパティ値をエスケープする (GitHubの規則)。"""
+    """ワークフローコマンドのプロパティ値を、GitHubの規則でエスケープする"""
     return (value.replace("%", "%25").replace("\r", "%0D")
             .replace("\n", "%0A").replace(":", "%3A").replace(",", "%2C"))
 
@@ -212,7 +310,10 @@ def snippet(root, path, number):
 
 
 def analyse(changed, cov, scope, exclude, not_measured=None):
-    """(files, unmeasured) を返す。unmeasuredは[(パス, 理由)]。"""
+    """(files, unmeasured)を返す
+
+    unmeasuredは(パス、理由)のリスト
+    """
     not_measured = not_measured or {}
     files = []
     unmeasured = []
@@ -241,10 +342,10 @@ def render(files, unmeasured, notes, root):
     out = ["## Changed-lines coverage (informational, no threshold)", ""]
     if total:
         out.append(f"**kcov/c8 recorded a hit on {hit} of {total} changed "
-                   f"executable lines ({100 * hit / total:.1f}%).** Lines "
-                   "they do not "
-                   "count as executable (comments, blank lines, heredoc "
-                   "bodies) are left out.")
+                   f"executable lines ({100 * hit / total:.1f}%).** Excluded: "
+                   "lines they do not count as executable, JavaScript blank "
+                   "and comment-only lines, and shell heredoc bodies and "
+                   "terminators.")
     elif not files and not unmeasured:
         out.append("No changed lines in measured scope.")
     else:
@@ -367,11 +468,11 @@ def main(argv=None):
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except SystemExit as err:  # argparse: 使い方の誤りを報告し、常に0で終える
+    except SystemExit as err:  # argparse: 使用方法の誤りを報告し、0で終了
         if err.code not in (None, 0):
             sys.stdout.write("\n> coverage-diff.py: bad arguments "
                              f"(exit {err.code}), no report\n")
         sys.exit(0)
-    except Exception as err:  # 情報提供専用なのでステップを失敗させない
+    except Exception as err:  # 情報提供専用のため、ステップは失敗させない
         sys.stdout.write(f"\n> coverage-diff.py failed: {err}\n")
         sys.exit(0)

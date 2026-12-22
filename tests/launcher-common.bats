@@ -1261,17 +1261,57 @@ _start_ext_server() {
 # Electronの出力フィルタ : 繰り返し行を畳み込む
 # =============================================================================
 
+#
+# @brief フィルタの経路を固定するawkの代役を$TEST_TMP/bin-$1に作る
+# @param $1 awk = awk経路 (本物のawkへ渡す)、
+#           bash = bash経路 (mawkを名乗りフィルタとしては失敗する)
+#
+_stub_filter_awk() {
+	local version='stub awk' body='exit 1'
+	if [[ $1 == bash ]]; then
+		version='mawk 1.3.4'
+	else
+		body=": > '$TEST_TMP/awk-ran'; exec '$(command -v awk)' \"\$@\""
+	fi
+	mkdir -p "$TEST_TMP/bin-$1"
+	printf '%s\n' '#!/usr/bin/env bash' \
+		"[[ \"\$1 \$2\" == '-W version' ]] && { echo '$version'; exit 0; }" \
+		"$body" > "$TEST_TMP/bin-$1/awk"
+	chmod +x "$TEST_TMP/bin-$1/awk"
+}
+
+#
+# @brief printfの書式$1を両方の経路でフィルタに通し、出力を$2と比べる
+# @param $3 ELECTRON_LOG_CAP_BYTESの値 (省略時は既定)
+#
+_check_filter_paths() {
+	local path
+	for path in awk bash; do
+		_stub_filter_awk "$path"
+		rm -f "$TEST_TMP/awk-ran"
+		run bash -c "source '$TEST_TMP/launcher-common.sh'
+			PATH='$TEST_TMP/bin-$path':\$PATH
+			printf '$1' | ELECTRON_LOG_CAP_BYTES='${3-}' \
+				_electron_output_filter"
+		[[ $status -eq 0 && $output == "$2" ]] \
+			|| { echo "path: $path case: $1 got: $output"; return 1; }
+		# awkが動いたかどうかで、選ばれた経路を確かめる
+		if [[ $path == awk ]]; then
+			[[ -e $TEST_TMP/awk-ran ]] \
+				|| { echo "path: $path did not run awk"; return 1; }
+		fi
+	done
+}
+
 @test "_electron_output_filter: collapses repeated lines" {
-	run bash -c "source '$TEST_TMP/launcher-common.sh'
-		printf 'a\nb\nb\nb\nc\n' | _electron_output_filter"
-	[[ $status -eq 0 ]]
-	[[ $output == $'a\nb\n[launcher] last line repeated 2 more times\nc' ]]
+	_check_filter_paths 'a\nb\nb\nb\nc\n' \
+		$'a\nb\n[launcher] last line repeated 2 more times\nc'
 }
 
 @test "_electron_output_filter: flushes a trailing repeat run" {
-	run bash -c "source '$TEST_TMP/launcher-common.sh'
-		printf 'x\nx\n' | _electron_output_filter"
-	[[ $output == $'x\n[launcher] last line repeated 1 more times' ]]
+	_check_filter_paths 'x\nx\n' $'x\n[launcher] last line repeated 1 more times'
+	# 改行の無い最後の行も繰り返しに数える
+	_check_filter_paths 'x\nx' $'x\n[launcher] last line repeated 1 more times'
 }
 
 @test "_electron_output_filter: one marker replaces everything past the byte cap" {
@@ -1283,10 +1323,33 @@ _start_ext_server() {
 		'line-1\nline-2\nline-3\nline-4\nline-5\nline-6\nline-7\nline-8\n' \
 		'line-1\nline-2\nline-3\nline-3\nline-3\nline-4\n' \
 		'line-1\nline-2\nline-2\nline-2\n'; do
-		run bash -c "source '$TEST_TMP/launcher-common.sh'
-			printf '$input' | ELECTRON_LOG_CAP_BYTES=14 _electron_output_filter"
-		[[ $status -eq 0 && $output == "$want" ]] \
-			|| { echo "case: $input got: $output"; return 1; }
+		_check_filter_paths "$input" "$want" 14
+	done
+}
+
+@test "_electron_output_filter: writes a line while the pipe is still open" {
+	local path fifo out filter arrived i
+	_stub_filter_awk bash
+	# nativeはこの環境のawkに対して選ばれる経路
+	for path in native bash; do
+		fifo="$TEST_TMP/$path.fifo"
+		out="$TEST_TMP/$path.out"
+		mkfifo "$fifo"
+		: > "$out"
+		bash -c "source '$TEST_TMP/launcher-common.sh'
+			PATH='$TEST_TMP/bin-$path':\$PATH
+			_electron_output_filter < '$fifo' > '$out'" 3>&- &
+		filter=$!
+		arrived=''
+		exec 9> "$fifo"
+		echo early-line >&9
+		for (( i = 0; i < 50; i++ )); do
+			grep -qx early-line "$out" && arrived=1 && break
+			sleep 0.1
+		done
+		exec 9>&-
+		wait "$filter"
+		[[ -n $arrived ]] || { echo "path: $path"; return 1; }
 	done
 }
 

@@ -105,9 +105,16 @@ jobs:
               "Bumping the pin stays manual (D-005): update \`CLAUDE_PINNED_VERSION\`" \
               "and both \`CLAUDE_PINNED_SHA256_*\` values in" \
               "\`scripts/setup/detect-host.sh\` plus \`CLAUDE_DESKTOP_VERSION\` in" \
-              "\`.github/workflows/test-artifacts.yml\` and \`release.yml\`," \
-              "run \`scripts/verify-patches.sh\`," \
-              'then build the RPM and AppImage before committing.'
+              "\`.github/workflows/test-artifacts.yml\` and \`release.yml\`." \
+              "Then build with \`./build.sh --build rpm --clean no\`, run" \
+              "\`scripts/verify-patches.sh build/electron-app\`, and build the" \
+              'AppImage the same way. Before committing, run the Bats suite and' \
+              "the \`tests/test-artifact-*.sh\` checks, compare the node-pty" \
+              "version in \`scripts/patches/cowork.sh\` with the one the new" \
+              "bundle declares, review the reasons in" \
+              "\`_PATCH_EFFECT_ALLOWLIST\` (\`scripts/patches/_common.sh\`), and" \
+              "update \`docs/BUILDING.md\`, \`docs/BUILDING_JP.md\` and the pin" \
+              "history in \`docs/DECISIONS.md\`."
             printf '\n'
             printf '%s\n' \
               "This issue is maintained by \`.github/workflows/check-claude-version.yml\`."

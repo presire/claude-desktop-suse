@@ -204,7 +204,8 @@ marker_pattern() {
 @test "sourcing: the caller's EXIT trap is kept" {
 	run bash -c 'trap "echo caller-trap" EXIT; source "$1"' _ "$VERIFY_SH"
 	[[ $status -eq 0 ]]
-	[[ $output == 'caller-trap' ]]
+	# kcovで計測すると警告が先に混ざるため、最後の行だけを見る
+	[[ ${lines[-1]} == 'caller-trap' ]]
 }
 
 @test "verify: accepts a directory containing the asar layout" {

@@ -27,6 +27,7 @@ setup() {
 	printf '%s\n' '#!/bin/bash' 'echo hit' 'echo `missed` | x' \
 		'# comment' 'echo five' 'exit 0' > "$repo/scripts/a.sh"
 	printf '%s\n' 'b1' 'b2' 'b3' > "$repo/scripts/b.sh"
+	printf 'line%d\n' {1..12} > "$repo/scripts/cowork-vm-service.js"
 	cat > "$BATS_TEST_TMPDIR/cobertura.xml" << EOF
 <?xml version="1.0" ?>
 <coverage line-rate="0.5" lines-covered="3" lines-valid="6">
@@ -328,6 +329,159 @@ PY
 	run python3 "$tool" --no-such-flag
 	[[ $status -eq 0 ]]
 	[[ $output == *'bad arguments'* ]]
+}
+
+@test "coverage-diff: JavaScript blank and comment-only lines are not counted" {
+	cat > "$repo/scripts/mixed.js" << 'JS'
+// line comment
+
+/* block
+ * block body
+ */
+/* note */ call();
+const product = a
+  * factor;
+const obj = {
+  *name() { yield 1; },
+};
+code(); /* opened after code
+still counted */
+  /* closed */ // and more
+
+/* closed before code
+*/ afterBlock();
+const re = /[/*]/;
+afterRegex();
+const s = '// not comment';
+const s2 = "/* not comment */";
+/* only comment */
+call(); // trailing comment
+/* never closed
+afterUnclosed();
+JS
+	{
+		printf '%s\n' 'diff --git a/scripts/mixed.js b/scripts/mixed.js' \
+			'--- /dev/null' '+++ b/scripts/mixed.js' '@@ -0,0 +1,25 @@'
+		local n
+		for ((n = 1; n <= 25; n++)); do
+			echo '+'
+		done
+	} > "$BATS_TEST_TMPDIR/mixed.diff"
+	{
+		printf '%s\n' 'TN:' 'SF:scripts/mixed.js'
+		local n
+		for ((n = 1; n <= 25; n++)); do
+			case $n in
+				1|2|3|4|5|14|15|16|22) echo "DA:$n,0" ;;
+				*) echo "DA:$n,1" ;;
+			esac
+		done
+		echo 'end_of_record'
+	} > "$BATS_TEST_TMPDIR/mixed.info"
+	run python3 "$tool" --diff "$BATS_TEST_TMPDIR/mixed.diff" \
+		--lcov "$BATS_TEST_TMPDIR/mixed.info" --root "$repo" \
+		--scope scripts/ --json "$BATS_TEST_TMPDIR/mixed.json"
+	[[ $status -eq 0 ]]
+	[[ $output == *'| `scripts/mixed.js` | 25 | 16 | 16 | – |'* ]]
+	[[ $output == *'JavaScript blank and comment-only lines'* ]]
+	python3 - "$BATS_TEST_TMPDIR/mixed.json" << 'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+f = {x["path"]: x for x in d["files"]}
+assert (d["covered"], d["executable"]) == (16, 16), d
+assert f["scripts/mixed.js"]["uncovered"] == [], f
+PY
+}
+
+@test "coverage-diff: heredoc bodies are not counted but lines after them are" {
+	printf '%s\n' '#!/bin/bash' "cat <<'EOF'" 'body one' 'EOF' \
+		'echo after quoted' 'cat <<-END' $'\tbody two' $'\tEND' \
+		'echo after dash' "python3 - <<'py_1'" 'print("body")' 'py_1' \
+		'echo after python' 'cat <<< "not heredoc"' \
+		'echo after herestring' 'cat <<END' 'END ' 'END' \
+		'echo after trailing space' 'cat << EOF' 'body' ' EOF' 'EOF' \
+		'echo $(( 1 << n ))' 'echo done' > "$repo/scripts/here.sh"
+	{
+		printf '%s\n' 'diff --git a/scripts/here.sh b/scripts/here.sh' \
+			'--- /dev/null' '+++ b/scripts/here.sh' '@@ -0,0 +1,25 @@'
+		local n
+		for ((n = 1; n <= 25; n++)); do
+			echo '+'
+		done
+	} > "$BATS_TEST_TMPDIR/here.diff"
+	{
+		printf '%s\n' '<?xml version="1.0" ?>' \
+			'<coverage line-rate="1" lines-covered="25" lines-valid="25">' \
+			"	<sources><source>$repo/</source></sources>" \
+			'	<packages><package name=""><classes>' \
+			'		<class name="here_sh" filename="scripts/here.sh"><lines>'
+		local n
+		for ((n = 1; n <= 25; n++)); do
+			printf '\t\t\t<line number="%d" hits="1"/>\n' "$n"
+		done
+		printf '%s\n' '		</lines></class>' \
+			'	</classes></package></packages>' '</coverage>'
+	} > "$BATS_TEST_TMPDIR/here.xml"
+	run python3 "$tool" --diff "$BATS_TEST_TMPDIR/here.diff" \
+		--cobertura "$BATS_TEST_TMPDIR/here.xml" --root "$repo" \
+		--scope scripts/ --json "$BATS_TEST_TMPDIR/here.json"
+	[[ $status -eq 0 ]]
+	[[ $output == *'| `scripts/here.sh` | 25 | 14 | 14 | – |'* ]]
+	python3 - "$BATS_TEST_TMPDIR/here.json" << 'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+f = {x["path"]: x for x in d["files"]}
+assert (d["covered"], d["executable"]) == (14, 14), d
+assert f["scripts/here.sh"]["uncovered"] == [], f
+PY
+}
+
+@test "coverage-diff: missing or non-UTF-8 sources do not fail" {
+	printf '// \xff comment\n\ncall();\n' > "$repo/scripts/bad.js"
+	cat > "$BATS_TEST_TMPDIR/src.diff" << 'EOF'
+diff --git a/scripts/bad.js b/scripts/bad.js
+--- /dev/null
++++ b/scripts/bad.js
+@@ -0,0 +1,3 @@
++
++
++
+diff --git a/scripts/missing.js b/scripts/missing.js
+--- /dev/null
++++ b/scripts/missing.js
+@@ -0,0 +1,2 @@
++
++
+EOF
+	cat > "$BATS_TEST_TMPDIR/src.info" << 'EOF'
+TN:
+SF:scripts/bad.js
+DA:1,0
+DA:2,0
+DA:3,1
+end_of_record
+TN:
+SF:scripts/missing.js
+DA:1,0
+DA:2,1
+end_of_record
+EOF
+	run python3 "$tool" --diff "$BATS_TEST_TMPDIR/src.diff" \
+		--lcov "$BATS_TEST_TMPDIR/src.info" --root "$repo" \
+		--scope scripts/ --json "$BATS_TEST_TMPDIR/src.json"
+	[[ $status -eq 0 ]]
+	[[ $output != *'failed'* ]]
+	[[ $output == *'> Source `scripts/missing.js` unreadable'* ]]
+	python3 - "$BATS_TEST_TMPDIR/src.json" << 'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+f = {x["path"]: x for x in d["files"]}
+assert (d["covered"], d["executable"]) == (2, 3), d
+assert (len(f["scripts/bad.js"]["covered"]),
+        f["scripts/bad.js"]["executable"]) == (1, 1), f
+assert (len(f["scripts/missing.js"]["covered"]),
+        f["scripts/missing.js"]["executable"]) == (1, 2), f
+PY
 }
 
 @test "ci: coverage diff runs on pull requests only and cannot fail the job" {
