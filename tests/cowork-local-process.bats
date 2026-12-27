@@ -4,9 +4,9 @@
 # @file cowork-local-process.bats
 # @brief hostとbwrapの両バックエンドが共有する、起動停止と子プロセスの入出力を確認する
 #
-# 起動停止の接続通知を検証し、実際の子プロセスを_spawnLocalで起動して、
-# 標準入力の切断、読み取り境界で分かれた多バイト文字、起動の失敗を検証する。
-# 待機は時間ではなく、バックエンドが発行するイベントで行う。
+# 起動停止の接続通知を検証し、実際の子プロセスを_spawnLocalで起動して
+# 標準入力の切断、読み取り境界で分かれた多バイト文字、起動の失敗を検証する
+# 待機は時間ではなく、バックエンドが発行するイベントで行う
 #
 
 SCRIPT_DIR="$(cd "$(dirname "${BATS_TEST_FILENAME}")" && pwd)"  # このテストファイルがあるディレクトリ
@@ -92,7 +92,7 @@ main(async () => {
 @test "local process: a character split across reads arrives intact" {
 	run timeout 30 node -e "$NODE_PREAMBLE"'
 main(async () => {
-    // 「あ」(E3 81 82) の途中で止め、1バイト目を読み取った後に残りを書かせる
+    // 「あ」(E3 81 82) の途中で止め、1バイト目を読み取った後に残りを書き込ませる
     for (const [type, fd] of [["stdout", 1], ["stderr", 2]]) {
         const proc = start(type, "bash", ["--norc", "-c",
             `printf "a\\xe3" >&${fd}; read -r _; printf "\\x81\\x82b" >&${fd}`]);

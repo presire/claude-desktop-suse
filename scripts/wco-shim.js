@@ -1,27 +1,29 @@
-// __claude_wco_shim — marker for patch_wco_shim idempotency check
-//
-// Window Controls Overlay shim for Linux. Convinces claude.ai's
-// React bundle that it's running in a Windows desktop window, so
-// the in-app topbar (hamburger / sidebar / search / nav / Cowork
-// ghost) renders. claude.ai's bundle gates topbar rendering on a
-// `/(win32|win64|windows|wince)/i` test against navigator.userAgent;
-// our overrides flip that to true page-side without touching the
-// HTTP request UA, plus shim navigator.windowControlsOverlay and
-// matchMedia('(display-mode: window-controls-overlay)') as
-// defensive forward-compat in case the bundle ever tightens its
-// check beyond the UA regex.
-//
-// Also installs a className intercept that strips 'draggable' from
-// any DOM class assignment. This is belt-and-suspenders against
-// claude.ai's CSS rule .draggable { app-region: drag } applying
-// to in-content elements; in hybrid mode (frame:true) the OS
-// handles window dragging via the native titlebar, so any
-// remaining app-region:drag inside the BrowserView would only
-// produce unexpected click-eaten regions.
-//
-// Investigation history: docs/learnings/linux-topbar-shim.md.
-//
-// Active only when CLAUDE_TITLEBAR_STYLE != 'native'.
+/**
+ * @file wco-shim.js
+ * @brief Linux向けのWindow Controls Overlayシム
+ * @note __claude_wco_shimはpatch_wco_shimの冪等性チェック用マーカー
+ *
+ * claude.aiのReactバンドルにWindowsのデスクトップウィンドウ内で動作していると
+ * 認識させ、アプリ内トップバー (ハンバーガー、サイドバー、検索、ナビ、
+ * Coworkゴースト) を描画する
+ * claude.aiのバンドルはnavigator.userAgentに対する
+ * /(win32|win64|windows|wince)/iの判定でトップバーの描画を切り替える
+ * ページ側でこの判定をtrueにし、HTTPリクエストのUAには手を加えない
+ * 併せてnavigator.windowControlsOverlayと
+ * matchMedia('(display-mode: window-controls-overlay)')もシムする
+ * バンドルがUA正規表現を超えて判定を厳しくした場合に備えた防御的な将来対応
+ *
+ * クラス代入から'draggable'を除去するclassNameインターセプトも設置する
+ * claude.aiのCSS規則.draggable { app-region: drag }がコンテンツ内の要素に
+ * 適用されるのを防ぐ多重防御
+ * ハイブリッドモード (frame:true) ではOSがネイティブタイトルバー経由で
+ * ウィンドウのドラッグを処理するため、BrowserView内に残ったapp-region:dragは
+ * 予期しないクリックを奪う領域が生じるのみとなる
+ *
+ * 調査履歴: docs/learnings/linux-topbar-shim.md
+ *
+ * CLAUDE_TITLEBAR_STYLE != 'native'の場合のみ有効
+ */
 
 (function() {
 	if (process.platform !== 'linux') return;
@@ -32,10 +34,11 @@
 		var webFrame = require('electron').webFrame;
 		if (!webFrame) return;
 
-		// Inline the shim as a string so it runs in the page's main
-		// world. CONTROLS_WIDTH leaves room on the right for window
-		// controls in the shimmed wco_rect; TITLEBAR_HEIGHT matches
-		// the upstream Windows topbar height.
+		/**
+		 * @note シムを文字列として埋め込み、ページのメインワールドで実行する
+		 * @note CONTROLS_WIDTHはシム後のwco_rectで右側のウィンドウ操作領域用の余白を確保する
+		 *       TITLEBAR_HEIGHTは上流のWindows向けトップバーの高さに合わせる
+		 */
 		var script = [
 			'(function(){',
 				'if(window.__claudeWcoShimInstalled)return;',

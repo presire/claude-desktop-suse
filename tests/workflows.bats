@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 #
 # @file workflows.bats
-# @brief .github/workflowsが固定バージョンと不変のアクション参照を使うことの確認
+# @brief .github/workflowsが固定バージョンと不変のアクション参照を使用することの確認
 # @note 固定バージョンはscripts/setup/detect-host.shの既定値のみで指定する
 #
 

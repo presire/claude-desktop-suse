@@ -1,7 +1,13 @@
 'use strict';
 
+/**
+ * @file file-manager-source.cjs
+ * @brief file-manager-entries.shのパッチ適用で使用するJavaScriptソースの解析ヘルパー
+ */
+
 const acorn = require('./acorn.cjs');
 
+/** @brief ソースをacornで解析し、関数、呼び出し、テンプレート、文字列、コメントを収集する */
 function analyze(code) {
 	const comments = [];
 	const tree = acorn.parse(code, {
@@ -33,6 +39,7 @@ function analyze(code) {
 	return { functions, calls, templates, strings, comments };
 }
 
+/** @brief Literalまたは式を含まないTemplateLiteralの文字列値を返す */
 function stringValue(node) {
 	if (node.type === 'Literal') return node.value;
 	if (node.type === 'TemplateLiteral' && node.expressions.length === 0) {
@@ -41,8 +48,11 @@ function stringValue(node) {
 	return undefined;
 }
 
-// Only the direct array returned through .join("\n") is a menu. A literal
-// hidden inside a nested expression, comment or string cannot identify it.
+/**
+ * @brief 指定位置を含むメニューを返す
+ * @note .join("\n")で直接返される配列のみをメニューとして扱う
+ *       ネストされた式、コメント、文字列の内部にあるリテラルでは特定できない
+ */
 function menuAt(analysis, before) {
 	const candidates = [];
 	for (const fn of analysis.functions) {
@@ -56,15 +66,15 @@ function menuAt(analysis, before) {
 		const entries = call.callee.object.elements;
 		const values = entries.filter(Boolean).map(entry =>
 			entry.type === 'TemplateLiteral' ? entry.quasis[0].value.cooked : stringValue(entry));
-		// KeyFile accepts whitespace around keys and embedded newlines start
-		// new entries. Count decoded keys, rather than raw source prefixes.
+		// KeyFileはキーの前後の空白を許可し、埋め込まれた改行は新しい項目の開始になる
+		// 元のソースの接頭辞ではなく、復号したキーを数える
 		const keys = values.filter(value => typeof value === 'string').flatMap(value =>
 			[...value.matchAll(/^\s*(TryExec|Exec)\s*=/gm)].map(match => match[1]));
 		if (['TryExec', 'Exec'].some(key => keys.filter(value => value === key).length !== 1)) continue;
 		if (!entries.some(entry => entry && entry.start <= before && entry.end > before &&
 			stringValue(entry) === 'X-KDE-ServiceTypes=KonqPopupMenu/Plugin')) continue;
-		// Comments with function-shaped source are outside the supported menu
-		// contract. Reject conservatively instead of guessing their intent.
+		// 関数の形をしたソースを含むコメントは、サポートするメニュー契約の対象外
+		// 意図を推測せず、保守的に拒否する
 		if (analysis.comments.some(comment => comment.start > fn.start &&
 			comment.end < fn.end && /\bfunction\b/.test(comment.value))) continue;
 		candidates.push({ node: fn, entries });

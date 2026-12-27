@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 #
 # @file test-artifact-common.sh
-# @brief 成果物を検証するテストが共通して使う検査関数をまとめる
+# @brief 成果物を検証するテストが共通して使用する検査関数をまとめる
 #
 # 実行するスクリプトではなく、tests/test-artifact-rpm.shと
-# tests/test-artifact-appimage.shからsourceして使う
+# tests/test-artifact-appimage.shからsourceして使用する
 # 合否とスキップを数え、最後にprint_summaryで内訳を出す
 #
-# 読み込み元 : tests/test-artifact-rpm.sh、tests/test-artifact-appimage.sh
-# 終了コード : このファイル自身は終了せず、print_summaryが1で終わる
+# 読み込み元: tests/test-artifact-rpm.sh、tests/test-artifact-appimage.sh
+# 終了コード: このファイル自身は終了せず、print_summaryが1で終わる
 #
 
 _pass_count=0 # 合格した検査の数
@@ -84,7 +84,7 @@ assert_executable() {
 # @brief 指定したパスにsetuidビットが立っているかを記録する
 # @param $1 確認するパス
 # @note chrome-sandboxのようにrootで動くヘルパーは、
-#       このビットがないとサンドボックスを初期化できない
+#       setuidビットがないとサンドボックスを初期化できない
 #
 assert_setuid() {
 	if [[ -u $1 ]]; then
@@ -98,7 +98,7 @@ assert_setuid() {
 # @brief ファイルの中に探したい文字列があるかを記録する
 # @param $1 調べるファイル
 # @param $2 探す正規表現 (grepにそのまま渡す)
-# @param $3 表示する説明 (省略時はファイル名とパターンから作る)
+# @param $3 表示する説明 (省略時はファイル名とパターンから作成する)
 #
 assert_contains() {
 	local file="$1" pattern="$2" desc="${3:-}"
@@ -113,7 +113,7 @@ assert_contains() {
 # @brief コマンドが終了コード0で終わるかを記録する
 # @param $1 表示する説明
 # @param $2- 実行するコマンドとその引数
-# @note 出力は表示せず、成否だけを見る
+# @note 出力は表示せず、成否のみを見る
 #
 assert_command_succeeds() {
 	local desc="$1"
@@ -175,10 +175,10 @@ assert_no_pe_native_modules() {
 # @param $2 観点 (compile-cacheまたはunpacked)
 # @param $3- unpackedの観点で確認するapp.asar内のパス
 # @stdout kind<TAB>pathの形式の行
-# @note Chromiumのpickle形式の先頭だけを使う
+# @note Chromiumのpickle形式の先頭のみを使用する
 #       4バイト目がペイロード長、12バイト目がヘッダ文字列長、
 #       16バイト目からがJSONヘッダである
-#       固定のオフセットを直書きせず、この並びだけを前提にする
+#       固定のオフセットを直書きせず、この並びのみを前提にする
 #
 _asar_inspect() {
 	local asar_file="$1" mode="$2"
@@ -248,7 +248,7 @@ try {
 # @brief app.asarの中にcompile-cacheが残っていないかを記録する
 # @param $1 app.asarのパス
 # @note 上流のnupkgはV8のcompile-cacheを同梱している
-#       ビルド環境のパスを含むキャッシュは配布先で使えないため、
+#       ビルド環境のパスを含むキャッシュは配布先で使用できないため、
 #       詰め直したasarに1エントリも残ってはいけない
 #
 assert_asar_no_compile_cache() {
@@ -278,7 +278,7 @@ assert_asar_no_compile_cache() {
 # @brief app.asarのヘッダで、期待するファイルがunpackedと記録されているかを見る
 # @param $1 app.asarのパス
 # @param $2- app.asar内のパス (存在し、unpackedであるべきもの)
-# @note app.asar.unpackedに実体があるだけでは足りない
+# @note app.asar.unpackedに実体があるのみでは足りない
 #       ヘッダがpackedのままだと、asar経由の読み込みと実体の所在が食い違う
 #
 assert_asar_unpacked_entries() {
@@ -311,8 +311,8 @@ assert_asar_unpacked_entries() {
 # @brief ELFファイルのe_machineを数値で取り出す
 # @param $1 調べるファイル
 # @stdout e_machineの値 (x86_64なら62、aarch64なら183)
-# @note ELF64のリトルエンディアンだけを対象にする
-#       Electronとnode-ptyのLinux向けバイナリはどれもこの形式である
+# @note ELF64のリトルエンディアンのみを対象にする
+#       Electronとnode-ptyのLinux向けバイナリはどれもELF64のリトルエンディアン形式である
 #
 _elf_machine() {
 	local file="$1"
@@ -425,8 +425,8 @@ assert_elf_arch() {
 #       desktopNameはSUSEが決めた値のどちらかでなければならない
 #       ここが崩れると、起動しないかウィンドウクラスが重複する
 #       frame-fix-entry.jsのrequireは、コメントや未実行の関数の中ではなく、
-#       入れ子の外 (深さ0) で実行されるものだけを数える
-#       行頭一致だけの走査では、複数行コメントや未実行の関数を
+#       入れ子の外 (深さ0) で実行されるもののみを数える
+#       行頭一致のみの走査では、複数行コメントや未実行の関数を
 #       実行されたrequireと誤認するため
 #
 assert_package_chain() {
@@ -708,7 +708,7 @@ validate_app_contents() {
 		assert_package_chain "$extract_dir/app"
 
 		# StartupWMClassは、asarのdesktopNameから.desktopの拡張子を除いた値と一致する必要がある
-		# Chromiumはこの値から実行時のウィンドウクラスを決める
+		# ChromiumはStartupWMClassから実行時のウィンドウクラスを決める
 		# ずれると#779が再発し、GNOMEやKDEでタスクバーのアイコンが
 		# 重複したり汎用のアイコンになったりする
 		local desktop_name wm_class
@@ -756,14 +756,14 @@ assert_doctor_runs() {
 }
 
 #
-# @brief ランチャーの[--version]が即座に版を出して終わるかを確かめる
-# @param $1 表示に使うラベル
+# @brief ランチャーの[--version]が即座にバージョンを出して終わるかを確かめる
+# @param $1 表示に使用するラベル
 # @param $2 期待する出力の前半 (パッケージ名とバージョン)
 # @param $3 パッケージ方針 (rpmならリリースの接尾辞を許す)
 # @param $4- 実行するコマンドとその引数
-# @note 期待する出力が空、または空白を含む場合は版の部分が取れていないため、
+# @note 期待する出力が空、または空白を含む場合はバージョンの部分が取れていないため、
 #       比較せずにFAILにする
-#       この経路は起動もログの切り替えもサンドボックスの処理も通らないため、
+#       [--version]の経路は起動もログの切り替えもサンドボックスの処理も通らないため、
 #       ディスプレイもD-Busも特権も要らない
 #
 run_version_flag_test() {
@@ -792,11 +792,11 @@ run_version_flag_test() {
 	fi
 }
 
-# 途中で中断されたときに、呼び出し側のtrapから起動を片付けられるよう状態を持つ
+# 途中で中断された時に、呼び出し側のtrapから起動を片付けられるよう状態を持つ
 _smoke_launch_pid='' # 起動したランナーのPID
 _smoke_group_pid=''  # 実際に片付ける対象のプロセスグループID
 _smoke_cache_root='' # 実行ごとの隔離ディレクトリ (終了時に消す)
-_smoke_xvfb_log=''   # Xvfbの出力を書いたファイル (終了時に消す)
+_smoke_xvfb_log=''   # Xvfbの出力を書き込んだファイル (終了時に消す)
 _smoke_xvfb_pid=''
 _replaced_ui_tmp=''
 _replaced_ui_jobs=()
@@ -816,7 +816,7 @@ _replaced_ui_cleanup() {
 }
 
 #
-# @brief 導入済みRPMのランチャーで置換済みUIだけが終了するか確かめる
+# @brief 導入済みRPMのランチャーで置換済みUIのみが終了するか確かめる
 # @param $1 分離された使い捨てユーザー
 #
 run_replaced_ui_cleanup_test() {
@@ -919,10 +919,10 @@ _launch_smoke_cleanup() {
 #
 # @brief ログにサンドボックス初期化の拒否を示す痕跡があるか調べる
 # @param $* 調べるログファイル
-# @return 0 = 痕跡がある、1 = ない
+# @return 0: 痕跡がある、1: ない
 # @note コンテナがuser名前空間やPID名前空間の作成を禁じている場合、
-#       Chromiumはこの形で失敗する
-#       環境の制約を実装の不具合と混同しないために使う
+#       Chromiumは拒否の理由をログに残して失敗する
+#       環境の制約を実装の不具合と混同しないために使用する
 #
 _smoke_sandbox_denied() {
 	local log
@@ -938,12 +938,12 @@ _smoke_sandbox_denied() {
 
 #
 # @brief パッケージ済みのアプリをXvfbとD-Busの下で起動し、起動できるかを確かめる
-# @param $1 表示に使うラベル
+# @param $1 表示に使用するラベル
 # @param $2 実行ユーザーを落とす先 (空ならそのまま実行する)
 # @param $3 成果物の.desktopファイル
 # @param $4- 実行するコマンドとその引数
-# @note 判定は、ランチャーがElectronをexecする直前に書くExecuting:の行を待ち、
-#       そのあと猶予の時間だけプロセスグループが生き残ることで行う
+# @note 判定は、ランチャーがElectronをexecする直前に書き込むExecuting:の行を待機し、
+#       その後、猶予の時間のみプロセスグループが生き残ることで行う
 #       SUSE向けに、HOMEと4つのXDG (CONFIG、CACHE、DATA、STATE) を
 #       実行ごとの一時ディレクトリへ分離し、
 #       ログはclaude-desktop-suseの名前空間に置く
@@ -1022,7 +1022,7 @@ run_launch_smoke_test() {
 	_smoke_launch_pid=$!
 	_smoke_group_pid="$_smoke_launch_pid"
 	if [[ -n $run_as ]]; then
-		# 外側のPIDと、runuserの内側で作られるプロセスグループIDは別物である
+		# 外側のPIDと、runuserの内側で作成されるプロセスグループIDは別物である
 		# 内側から書き出してもらい、確かめてから片付けの対象にする
 		local pgid_deadline=$((SECONDS + 5))
 		while ((SECONDS < pgid_deadline)) && [[ ! -s $pgid_file ]]; do
@@ -1060,7 +1060,7 @@ run_launch_smoke_test() {
 		sleep 0.5
 	done
 
-	# 起動直後に落ちていないか、猶予の間だけ様子を見る
+	# 起動直後に落ちていないか、猶予の間のみ様子を見る
 	if ((saw_marker == 1)); then
 		deadline=$((SECONDS + grace))
 		while ((SECONDS < deadline)); do

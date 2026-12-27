@@ -2,13 +2,13 @@
 # @file detect-host.sh
 # @brief ホストのアーキテクチャ・ディストリビューションの判定と、コマンドライン引数の解釈を行う
 #
-# SUSE向けビルドで使う値をここで確定する
+# SUSE向けビルドで使用する値をここで確定する
 # 対象アーキテクチャ、配布系列、作業ディレクトリ、ビルド形式、
-# クリーンアップ方針、取得するClaudeの版と検証用ハッシュを決める
+# クリーンアップ方針、取得するClaudeのバージョンと検証用ハッシュを決める
 #
-# 読み込み元 : build.sh
-# 参照するグローバル変数 : なし (読み込み時点では何も参照しない)
-# 変更するグローバル変数 : architecture, distro_family, original_user,
+# 読み込み元: build.sh
+# 参照するグローバル変数: なし (読み込み時点では何も参照しない)
+# 変更するグローバル変数: architecture, distro_family, original_user,
 #   original_home, project_root, work_dir, app_staging_dir, build_format,
 #   cleanup_action, perform_cleanup, test_flags_mode, local_exe_path,
 #   release_tag, source_dir, install_prefix, override_arch,
@@ -18,15 +18,15 @@
 #
 
 # パッチスクリプトを検証済みのClaudeリリース (D-005)
-# --claude-versionを付けないビルドはこのnupkgだけを取得し、
+# --claude-versionを付けないビルドは固定リリースのnupkgのみを取得し、
 # アーキテクチャ別のSHA-256を照合する
-# これにより、最新リリースしか載らないRELEASESからこの版が消えた後も
+# 固定により、最新リリースしか載らないRELEASESから固定バージョンが消えた後も
 # 入力の検証を保てる
-# 更新は3つを同時に行い、新しいバンドルへ全てのパッチが
+# バージョンと2つのSHA-256は同時に更新し、新しいバンドルへ全てのパッチが
 # 問題なく適用できてから行う
-CLAUDE_PINNED_VERSION='20.3155.1'                                         # 検証済みのClaudeリリース
-CLAUDE_PINNED_SHA256_AMD64='cec37fc1a0f04aceb1aac0ca12b67e6a170f056ad1718b35850cea5b35736b12'  # amd64向けnupkgのSHA-256
-CLAUDE_PINNED_SHA256_ARM64='81b695b7db97a6c33684864b6ecfbce62ff83419436a8735e84f395f867e19d4'  # arm64向けnupkgのSHA-256
+CLAUDE_PINNED_VERSION='20.3155.1'                                                                      # 検証済みのClaudeリリース
+CLAUDE_PINNED_SHA256_AMD64='cec37fc1a0f04aceb1aac0ca12b67e6a170f056ad1718b35850cea5b35736b12'          # amd64向けnupkgのSHA-256
+CLAUDE_PINNED_SHA256_ARM64='81b695b7db97a6c33684864b6ecfbce62ff83419436a8735e84f395f867e19d4'          # arm64向けnupkgのSHA-256
 
 #
 # @brief --archの指定を優先してパッケージの対象アーキテクチャを決める
@@ -71,7 +71,7 @@ detect_architecture() {
 
 #
 # @brief SUSE系のディストリビューションかを判定する
-# @global build_format (参照のみ) 非SUSEでrpmを組み立てる場合の警告に使う
+# @global build_format (参照のみ) 非SUSEでrpmを組み立てる場合の警告に使用する
 # @global distro_family suseまたはunknownを設定する
 #
 detect_distro() {
@@ -107,7 +107,7 @@ detect_distro() {
 # @global original_user 実行ユーザー名 (本関数で設定する)
 # @global original_home 実行ユーザーのホームディレクトリ (本関数で設定する)
 # @global PATH NVMで導入したNode.jsのbinを先頭に足してexportする
-# @note rootでの実行はCIやコンテナと判定できる場合だけ許し、
+# @note rootでの実行はCIやコンテナと判定できる場合のみ許し、
 #       それ以外はexit 1で中断する
 #
 check_system_requirements() {
@@ -166,8 +166,8 @@ check_system_requirements() {
 # @global app_staging_dir Electronアプリのステージング先を設定する
 # @global build_format rpmまたはappimageを設定する
 # @global cleanup_action 中間ファイルを消すか (yes/no) を設定する
-# @global dark_tray_icons トレイアイコンを暗色版に差し替えるかを設定する
-# @global test_flags_mode 引数の解釈だけで終了するかを設定する
+# @global dark_tray_icons トレイアイコンを暗色バージョンに差し替えるかを設定する
+# @global test_flags_mode 引数の解釈のみで終了するかを設定する
 # @global perform_cleanup cleanup_actionがyesならtrueを設定する
 # @global local_exe_path, release_tag, install_prefix, source_dir,
 #   override_arch, claude_version_override,
@@ -322,15 +322,15 @@ parse_arguments() {
 # @brief 取得するClaudeのnupkg名、URL、検証用ハッシュを決める
 # @global local_exe_path (参照のみ) 指定時はURL解決を行わない
 # @global architecture (参照のみ) ダウンロード先のパスと既定ハッシュを選ぶ
-# @global claude_version_override (参照のみ) 版の指定 (latestまたはx.y.z)
+# @global claude_version_override (参照のみ) バージョンの指定 (latestまたはx.y.z)
 # @global claude_sha256_override (参照のみ) 指定時はピン留めのハッシュより優先する
 # @global claude_nupkg_filename, claude_nupkg_url, claude_nupkg_sha1,
 #   claude_nupkg_sha256 取得対象と検証用ハッシュを設定する
-# @return 0 = URLを確定できた
-# @note latest指定でRELEASESからnupkgを特定できない場合などはexit 1で中断する
+# @return 0: URLを確定できた
+# @note latest指定でRELEASESからnupkgを特定できない場合等はexit 1で中断する
 #
 resolve_latest_url() {
-	# ローカルのインストーラを使う場合はURLを解決しない
+	# ローカルのインストーラを使用する場合はURLを解決しない
 	if [[ -n $local_exe_path ]]; then
 		claude_nupkg_sha256="$claude_sha256_override"
 		echo 'URL resolution skipped: using local installer (--exe)'
@@ -339,7 +339,7 @@ resolve_latest_url() {
 
 	section_header 'URL Resolution'
 
-	# Electron配布物のフィードで使うアーキテクチャ名へ変換する
+	# Electron配布物のフィードで使用するアーキテクチャ名へ変換する
 	local arch_path
 	case "$architecture" in
 		amd64) arch_path='x64' ;;
@@ -352,7 +352,7 @@ resolve_latest_url() {
 	[[ $target_version == 'latest' ]] && target_version=''
 
 	claude_nupkg_sha256="$claude_sha256_override"
-	# ピン留めしたリリースだけは、アーキテクチャ別の既定ハッシュで検証する
+	# ピン留めしたリリースのみは、アーキテクチャ別の既定ハッシュで検証する
 	if [[ -z $claude_nupkg_sha256 && $target_version == "$CLAUDE_PINNED_VERSION" ]]; then
 		case "$architecture" in
 			amd64) claude_nupkg_sha256="$CLAUDE_PINNED_SHA256_AMD64" ;;
@@ -360,11 +360,11 @@ resolve_latest_url() {
 		esac
 	fi
 
-	# RELEASESはどちらのモードでも取得する
-	# latestでは取得するnupkg名を決めるために使い、
-	# どちらの場合も対象ファイルのSHA-1が載っていることがある
-	# 版を固定している場合はRELEASES無しでもURLを組み立てられるため、
-	# 取得に失敗しても警告だけで続行する
+	# RELEASESはlatestと固定バージョンのどちらでも取得する
+	# latestでは取得するnupkg名を決めるために使用し、
+	# latestと固定バージョンのどちらでも対象ファイルのSHA-1が載っていることがある
+	# バージョンを固定している場合はRELEASES無しでもURLを組み立てられるため、
+	# 取得に失敗しても警告のみで続行する
 	local releases_content=''
 	if ! releases_content=$(wget -qO- "$releases_url" 2>&1); then
 		if [[ -z $target_version ]]; then
@@ -377,7 +377,7 @@ resolve_latest_url() {
 	fi
 
 	if [[ -n $target_version ]]; then
-		# 版を固定している場合はnupkg名をそのまま組み立てる
+		# バージョンを固定している場合はnupkg名をそのまま組み立てる
 		# arm64のフィードも同じ"-full"名を自身のパスで配信しており、
 		# "-arm64-full"名は404になる (1.44121.4から3.6556.1で確認)
 		claude_nupkg_filename="AnthropicClaude-${target_version}-full.nupkg"
@@ -388,7 +388,7 @@ resolve_latest_url() {
 				'(default; override with --claude-version)'
 		fi
 	else
-		# latest指定ではRELEASESにある最新のfull nupkgの項目を使う
+		# latest指定ではRELEASESにある最新のfull nupkgの項目を使用する
 		echo "Fetching latest version from $releases_url..."
 		local latest_nupkg
 		latest_nupkg=$(echo "$releases_content" | grep -oP 'AnthropicClaude-[0-9.]+-full\.nupkg' | tail -1)
@@ -401,8 +401,8 @@ resolve_latest_url() {
 
 	claude_nupkg_url="https://downloads.claude.ai/releases/win32/${arch_path}/${claude_nupkg_filename}"
 
-	# RELEASESの各行は"SHA1 filename size"の形なので先頭列を使う
-	# latestでは必ず載っており、固定した版ではRELEASESに残っている場合だけ載る
+	# RELEASESの各行は"SHA1 filename size"の形なので先頭列を使用する
+	# latestでは必ず載っており、固定したバージョンではRELEASESに残っている場合のみ載る
 	claude_nupkg_sha1=$(echo "$releases_content" \
 		| grep -F "$claude_nupkg_filename" \
 		| awk '{print $1}' | tail -1) || true

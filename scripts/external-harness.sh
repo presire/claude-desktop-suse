@@ -1,32 +1,32 @@
 #!/usr/bin/env bash
 #
 # @file external-harness.sh
-# @brief SUSEの.rpmまたは.AppImageを通常のランチャーから起動し、L2の到達性だけを確認する
+# @brief SUSEの.rpmまたは.AppImageを通常のランチャーから起動し、L2の到達性のみを確認する
 #
 # 確認するのは、ファイルが配置されているか (file probe) と、
 # ウィンドウやトレイが実際に観測できるか (L2) に限る
 # Electronの内部、inspector、CDP、DevTools、リモートデバッグには触れない
 #
-# 使い方 : external-harness.sh --artifact PATH [--results PATH]
-# 終了コード :
-#   0  = すべてのprobeがPASS
-#   1  = FAILがある、または引数と入力の不備
-#   2  = [--help]による使い方の表示
-#   77 = SKIPがある (環境が足りない場合、実装の不備とは区別する)
+# 使い方: external-harness.sh --artifact PATH [--results PATH]
+# 終了コード:
+#   0: すべてのprobeがPASS
+#   1: FAILがある、または引数と入力の不備
+#   2: [--help]による使い方の表示
+#   77: SKIPがある (環境が足りない場合、実装の不備とは区別する)
 #
 # 結果は1probe1行のJSON Linesで書き出し、ログは実行ごとに残す
-# probe名、期待値、実測値、終了コード、ログのパスを後から追えるようにするため
+# probe名、期待値、実測値、終了コード、ログのパスを後から追跡するため
 #
 
-readonly schema_version=1         # 出力するJSONの形式の版
+readonly schema_version=1         # 出力するJSONの形式のバージョン
 readonly run_base='/tmp/opencode' # 実行時の作業領域を置く親ディレクトリ
 artifact=''                       # 検証する.rpmまたは.AppImageのパス
-artifact_count=0                  # [--artifact]の指定回数 (1回だけ許可する)
-artifact_type=''                  # 成果物の種類 (rpm または appimage)
+artifact_count=0                  # [--artifact]の指定回数 (1回のみ許可する)
+artifact_type=''                  # 成果物の種類 (rpmまたはappimage)
 results_file=''                   # 結果のJSON Linesの書き出し先
-run_root=''                       # 実行ごとに作る一時ディレクトリ
+run_root=''                       # 実行ごとに作成する一時ディレクトリ
 log_dir=''                        # 各probeのログを置くディレクトリ (実行後も残す)
-launcher=''                       # 起動に使うランチャーのパス
+launcher=''                       # 起動に使用するランチャーのパス
 desktop_entry=''                  # .desktopファイルのパス
 resources_dir=''                  # app.asarを置くresourcesディレクトリ
 wm_class=''                       # 期待するウィンドウのWM_CLASS
@@ -65,7 +65,7 @@ json_escape() {
 #
 # @brief 現在時刻をミリ秒に直して返す
 # @stdout エポックからの経過ミリ秒
-# @note 各probeの所要時間を結果に残し、遅い箇所を後から見分けられるようにする
+# @note 各probeの所要時間を結果に残し、遅い箇所を後から見分ける
 #
 now_ms() {
 	local nanoseconds
@@ -87,7 +87,7 @@ now_ms() {
 # @global pass_count、fail_count、skip_count (結果に応じて増やす)
 # @global schema_version、results_file (参照のみ)
 # @note 実測値は改行を空白に畳んで500文字までに切り、
-#       長いログが1行のJSONを壊さないようにする
+#       長いログが1行のJSONを壊すことを防ぐ
 #
 record() {
 	local probe_id="$1" probe="$2" expected="$3" actual="$4"
@@ -136,7 +136,7 @@ probe_command() {
 # @param $1 probe_id
 # @param $2 probe
 # @param $3 expected (期待値)
-# @param $4 reason (SKIPの理由、そのままログにも書く)
+# @param $4 reason (SKIPの理由、そのままログにも書き込む)
 # @global log_dir (参照のみ)
 # @note 終了コードには77 (SKIPを表す値) を記録する
 #       SKIPをFAILと混ぜないため、理由の文章を必ず残す
@@ -161,34 +161,34 @@ usage() {
 # @brief コマンドライン引数を解釈してグローバル変数に設定する
 # @param $@ コマンドライン引数
 # @global artifact、artifact_type、results_file、artifact_count (本関数で設定する)
-# @return 0 = 解析成功、1 = 引数の誤り、2 = [--help]
-# @note [--artifact]はちょうど1回だけ受け付ける
+# @return 0: 解析成功、1: 引数の誤り、2: [--help]
+# @note [--artifact]はちょうど1回のみ受け付ける
 #       拡張子で.rpmと.AppImageを見分け、それ以外は受け付けない
-#       パスは絶対パスに直し、後段が作業ディレクトリに左右されないようにする
+#       パスは絶対パスに直し、後段が作業ディレクトリに左右されることを防ぐ
 #
 parse_args() {
 	while [[ $# -gt 0 ]]; do
 		case "$1" in
 			--artifact)
-				# 値が続いていなければ、使い方だけ出して失敗する
+				# 値が続いていなければ、使い方のみを表示して失敗する
 				[[ $# -ge 2 ]] || { usage; return 1; }
 				artifact="$2"
 				((artifact_count++))
 				shift 2
 				;;
 			--results)
-				# 結果の保存先を差し替えたい場合に使う
+				# 結果の保存先を差し替えたい場合に使用する
 				[[ $# -ge 2 ]] || { usage; return 1; }
 				results_file="$2"
 				shift 2
 				;;
 			--help|-h)
-				# 使い方の表示だけを求められた場合は、成功とも失敗とも違う2を返す
+				# 使い方の表示のみを求められた場合は、成功とも失敗とも違う2を返す
 				usage
 				return 2
 				;;
 			*)
-				# 知らない引数は黙って無視せず、使い方を出して失敗する
+				# 知らない引数は黙って無視せず、使い方を表示して失敗する
 				usage
 				return 1
 				;;
@@ -207,12 +207,12 @@ parse_args() {
 }
 
 #
-# @brief 実行ごとの一時ディレクトリを作り、HOMEとXDGをそこへ分離する
+# @brief 実行ごとの一時ディレクトリを作成し、HOMEとXDGをそこへ分離する
 # @global run_root、log_dir、results_file (本関数で設定する)
-# @return 0 = 準備成功、1 = 作成や書き込みに失敗
+# @return 0: 準備成功、1: 作成や書き込みに失敗
 # @note 実ユーザーの~/.config/Claudeや既存のキャッシュを壊さないため、
 #       HOMEとすべてのXDGディレクトリを一時領域へ向ける
-#       XDG_RUNTIME_DIRは所有者だけが読めるよう0700にする
+#       XDG_RUNTIME_DIRは所有者のみが読めるよう0700にする
 #
 setup_isolation() {
 	mkdir -p "$run_base" || return 1
@@ -240,9 +240,9 @@ setup_isolation() {
 # @brief .desktopファイルを探し、期待するWM_CLASSを取り出す
 # @global desktop_entry、wm_class (本関数で設定する)
 # @global artifact_type、rpm_installed、run_root (参照のみ)
-# @return 0 = 見つかった、1 = .desktopがない、またはStartupWMClassがない
-# @note RPMを実際に導入した場合は、システムに置かれた.desktopを使う
-#       展開しただけの場合は、展開先にある.desktopを探す
+# @return 0: 見つかった、1: .desktopがない、またはStartupWMClassがない
+# @note RPMを実際に導入した場合は、システムに置かれた.desktopを使用する
+#       展開のみの場合は、展開先にある.desktopを探す
 #
 resolve_desktop_entry() {
 	desktop_entry=''
@@ -260,7 +260,7 @@ resolve_desktop_entry() {
 # @brief ランチャーがElectron起動時に付けるクラス文字列を取り出す
 # @global launcher_class (本関数で設定する)
 # @global resources_dir (参照のみ)
-# @return 0 = 見つかった、1 = launcher-common.shがない、または定義がない
+# @return 0: 見つかった、1: launcher-common.shがない、または定義がない
 # @note このクラスは、既に起動しているClaudeと取り違えないための目印になる
 #       resourcesのパスからnode_modules以降を除いたディレクトリを起点に探す
 #
@@ -275,10 +275,10 @@ resolve_launcher_class() {
 }
 
 #
-# @brief RPMを展開し、導入せずに中身を調べられるようにする
+# @brief RPMを展開し、導入せずに中身を調べる
 # @global artifact、run_root、log_dir (参照のみ)
-# @return 0 = 展開成功、1 = rpm2cpioかcpioがない、または展開に失敗
-# @note 導入前の成果物も検証できるようにするための経路である
+# @return 0: 展開成功、1: rpm2cpioかcpioがない、または展開に失敗
+# @note 導入前の成果物も検証するための経路である
 #
 extract_rpm() {
 	mkdir -p "$run_root/extract"
@@ -290,10 +290,10 @@ extract_rpm() {
 }
 
 #
-# @brief AppImageを展開し、中身を調べられるようにする
+# @brief AppImageを展開し、中身を調べる
 # @global artifact、run_root、log_dir (参照のみ)
-# @return 0 = 展開成功、1 = 展開に失敗
-# @note AppImage自身の--appimage-extractを使うため、追加のツールは要らない
+# @return 0: 展開成功、1: 展開に失敗
+# @note AppImage自身の--appimage-extractを使用するため、追加のツールは要らない
 #       結果はrun_root/extract/squashfs-rootに置かれる
 #
 extract_appimage() {
@@ -306,9 +306,9 @@ extract_appimage() {
 # @brief 成果物の種類に応じて、ランチャーとresourcesの位置を決める
 # @global launcher、resources_dir、rpm_installed (本関数で設定する)
 # @global artifact、artifact_type、run_root、log_dir (参照のみ)
-# @note 同じNEVRAのRPMが導入済みなら、システムのランチャーをそのまま使う
-#       そうでなければ展開したツリーのランチャーを使う
-#       NEVRAの一致まで確かめるのは、別の版が入っている場合に、
+# @note 同じNEVRAのRPMが導入済みなら、システムのランチャーをそのまま使用する
+#       そうでなければ展開したツリーのランチャーを使用する
+#       NEVRAの一致まで確かめるのは、別のバージョンが入っている場合に、
 #       成果物ではなく既存のインストールを測ってしまうのを防ぐため
 #
 resolve_artifact() {
@@ -400,13 +400,13 @@ skip_l2() {
 }
 
 #
-# @brief 指定したPIDが、起動時に作ったプロセスグループに属するかを確かめる
+# @brief 指定したPIDが、起動時に作成したプロセスグループに属するかを確かめる
 # @param $1 確認するPID
 # @global app_pgid (参照のみ)
-# @return 0 = 同じグループ、1 = 違うグループかPIDが既にない
+# @return 0: 同じグループ、1: 違うグループかPIDが既にない
 # @note ランチャーはElectronを子プロセスとして抱えたまま動き続ける
 #       そのためウィンドウやトレイの項目を持つのは$app_pidではなく子孫である
-#       それらはすべてsetsidが作ったプロセスグループに残るので、
+#       子孫はすべてsetsidが作成したプロセスグループに残るので、
 #       グループIDが一致するかで自分の起動分かを見分けられる
 #
 pid_in_launch_group() {
@@ -418,7 +418,7 @@ pid_in_launch_group() {
 #
 # @brief xpropの出力に、空でないタイトルがあるかを確かめる
 # @param $1 xpropが出力した_NET_WM_NAMEの行
-# @return 0 = タイトルがある、1 = ない
+# @return 0: タイトルがある、1: ない
 # @note プロパティがなくてもxpropは終了コード0で"not found."を出力するため、値の形で判定する
 #
 window_has_title() {
@@ -429,9 +429,9 @@ window_has_title() {
 # @brief WM_CLASSが一致するウィンドウを探し、IDとタイトルとクラスを返す
 # @global wm_class、app_pgid (参照のみ)
 # @stdout ウィンドウID、_NET_WM_NAME、WM_CLASSを1行ずつ
-# @return 0 = タイトルのあるウィンドウが見つかった、1 = 見つからない
+# @return 0: タイトルのあるウィンドウが見つかった、1: 見つからない
 # @note _NET_CLIENT_LISTに並ぶウィンドウのうち、
-#       自分のプロセスグループに属し、WM_CLASSが一致するものだけを採る
+#       自分のプロセスグループに属し、WM_CLASSが一致するもののみを採る
 #       別のインスタンスのウィンドウを拾わないための条件である
 #       タイトルのないウィンドウしかない場合も、その内容は出力して1を返す
 #
@@ -465,9 +465,9 @@ find_window() {
 # @global artifact_type、rpm_installed、log_dir (参照のみ)
 # @note 前提が足りない場合はskip_l2で理由を残して戻る
 #       既に同じクラスのClaudeが動いている場合は、
-#       そのプロセスに干渉しないよう起動しない
+#       そのプロセスへの干渉を避けるため起動しない
 #       起動はsetsidで新しいプロセスグループに切り離し、
-#       cleanupでまとめて止められるようにする
+#       cleanupでまとめて止める
 #
 launch_l2() {
 	if [[ $artifact_type == rpm && $rpm_installed == false ]]; then
@@ -529,7 +529,7 @@ launch_l2() {
 			"$((end - start))"
 		return
 	fi
-	# ウィンドウが現れるまでの待ち時間は[HARNESS_WINDOW_TIMEOUT]で変えられる (既定30秒)
+	# ウィンドウが現れるまでの待機時間は[HARNESS_WINDOW_TIMEOUT]で変えられる (既定30秒)
 	local window_deadline=$((SECONDS + ${HARNESS_WINDOW_TIMEOUT:-30}))
 	until window_data=$(find_window); do
 		if ((SECONDS >= window_deadline)) || ! kill -0 "$app_pid" 2>/dev/null; then
@@ -564,7 +564,7 @@ launch_l2() {
 	else
 		# 18.x以降の上流は、トレイの作成を準備完了から約15秒遅らせるため、
 		# 項目が現れるまで[HARNESS_TRAY_TIMEOUT]秒 (既定30秒) 問い合わせを繰り返す
-		# 各D-Busの応答待ちも残り時間で打ち切り、応答しないバスで期限を越えない
+		# 各D-Busの応答の待機も残り時間で打ち切り、応答しないバスで期限を越えない
 		local tray_pid='' tray_rc tray_left
 		local tray_deadline=$((SECONDS + ${HARNESS_TRAY_TIMEOUT:-30}))
 		while :; do
@@ -596,11 +596,11 @@ launch_l2() {
 }
 
 #
-# @brief 起動したプロセスグループが所有するStatusNotifierItemのPIDを1回だけ探す
-# @param $1 D-Busの応答を待つ上限 (ミリ秒、既定25000)
+# @brief 起動したプロセスグループが所有するStatusNotifierItemのPIDを1回のみ探す
+# @param $1 D-Busの応答を待機する上限 (ミリ秒、既定25000)
 # @global log_dir (参照のみ) 問い合わせ結果を[tray.log]へ上書きで残す
 # @stdout 見つかった項目の所有PID
-# @return 0 見つかった、1 Watcherは応答したが該当項目がない、2 Watcherが使えない
+# @return 0: 見つかった、1: Watcherは応答したが該当項目がない、2: Watcherが使用できない
 #
 find_tray_pid() {
 	local reply_ms="${1:-25000}"
@@ -652,7 +652,7 @@ cleanup() {
 # @global pass_count、fail_count、skip_count (参照のみ)
 # @global results_file、log_dir (参照のみ)
 # @stdout resultsとログの保存先
-# @note FAILがあれば1、SKIPだけなら77、すべてPASSなら0を返す
+# @note FAILがあれば1、SKIPのみなら77、すべてPASSなら0を返す
 #       実行の最後にrun_summaryを1件記録し、件数の内訳を残す
 #
 main() {
@@ -673,7 +673,7 @@ main() {
 	return 0
 }
 
-# 直接実行されたときだけmainを動かし、sourceされた場合は関数だけを提供する
+# 直接実行された場合のみmainを動かし、sourceされた場合は関数のみを提供する
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
 	main "$@"
 	exit $?

@@ -1,14 +1,14 @@
 #!/usr/bin/env bats
-# shellcheck disable=SC2030,SC2031,SC2317,SC2329 # @testごとのサブシェル内での変更は意図したもの、wgetのスタブは読み込んだsetup側スクリプトから呼ばれる(shellcheck 0.10未満ではSC2317)
+# shellcheck disable=SC2030,SC2031,SC2317,SC2329 # @testごとのサブシェル内での変更は意図したもの、wgetのスタブは読み込んだsetup側スクリプトから呼ばれる (shellcheck 0.10未満ではSC2317)
 #
 # @file claude-version.bats
-# @brief scripts/check-claude-version.shの比較と、既定のClaude固定バージョン(D-005)の解決・ハッシュ検証のテスト
+# @brief scripts/check-claude-version.shの比較と、既定のClaude固定バージョン (D-005) の解決・ハッシュ検証のテスト
 #
-# check-claude-version.shはRELEASESの解析(UTF-8のBOMがある場合)、固定バージョンとの比較、
-# 異常系を、テスト用の固定データだけで検証する
+# check-claude-version.shはRELEASESの解析 (UTF-8のBOMがある場合)、固定バージョンとの比較、
+# 異常系を、テスト用の固定データのみで検証する
 # リポジトリ側の実際のCLAUDE_PINNED_VERSIONは参照しない
 #
-# --claude-version も --claude-sha256 も指定しない場合、
+# --claude-versionも--claude-sha256も指定しない場合、
 # resolve_latest_urlは検証済みのバージョンとアーキテクチャごとのSHA-256を採用する
 # download_claude_installerは、そこで決まったハッシュを実際のダウンロードに適用する
 #
@@ -17,21 +17,21 @@ SCRIPT_DIR="$(cd "$(dirname "${BATS_TEST_FILENAME}")/../scripts" && pwd)"  # 対
 CHECK_SCRIPT="$SCRIPT_DIR/check-claude-version.sh"                        # 検証対象のバージョン検査スクリプト
 
 #
-# @brief 検証に使う状態を用意し、対象スクリプトとwgetのスタブを読み込む
+# @brief 検証に使用する状態を用意し、対象スクリプトとwgetのスタブを読み込む
 # @global TEST_TMP テスト専用の一時ディレクトリ (本関数で設定する)
 # @global PIN_FILE 固定バージョンを宣言したファイル (本関数で設定する)
-# @global X64_FILE x64向けRELEASESの代わりに使うファイル (本関数で設定する)
-# @global ARM64_FILE arm64向けRELEASESの代わりに使うファイル (本関数で設定する)
+# @global X64_FILE x64向けRELEASESの代わりに使用するファイル (本関数で設定する)
+# @global ARM64_FILE arm64向けRELEASESの代わりに使用するファイル (本関数で設定する)
 # @global architecture 対象アーキテクチャ (amd64から始める)
-# @global local_exe_path --exe で指定された実行ファイルのパス (本関数で設定する)
-# @global claude_version_override --claude-version の指定値 (既定は空)
-# @global claude_sha256_override --claude-sha256 の指定値 (既定は空)
+# @global local_exe_path --exeで指定された実行ファイルのパス (本関数で設定する)
+# @global claude_version_override --claude-versionの指定値 (既定は空)
+# @global claude_sha256_override --claude-sha256の指定値 (既定は空)
 # @global claude_nupkg_sha256 解決したnupkgのSHA-256 (未解決なら空)
 # @global claude_nupkg_sha1 RELEASESから読んだSHA-1 (未読なら空)
 # @global releases_fixture RELEASESの代わりに返す固定データのパス (本関数で設定する)
 # @global releases_fail trueにするとRELEASESの取得が失敗する (本関数で設定する)
 # @global wget_log スタブが受け取った引数の記録先 (本関数で設定する)
-# @note wgetはネットワークを使わず、RELEASESの取得と直接ダウンロードの両方をスタブで置き換える
+# @note wgetはネットワークを使用せず、RELEASESの取得と直接ダウンロードの両方をスタブで置き換える
 #
 setup() {
 	TEST_TMP=$(mktemp -d)
@@ -52,7 +52,7 @@ setup() {
 	X64_FILE="$TEST_TMP/RELEASES-x64"
 	ARM64_FILE="$TEST_TMP/RELEASES-arm64"
 
-	# 上流のRELEASESファイルは先頭にUTF-8のBOM(EF BB BF)を持つ
+	# 上流のRELEASESファイルは先頭にUTF-8のBOM (EF BB BF) を持つ
 	printf '\xEF\xBB\xBF%s %s %s' \
 		'8C3E85877244773341132BAD6E0DB4035524BA67' \
 		'AnthropicClaude-3.6556.1-full.nupkg' \
@@ -90,7 +90,7 @@ setup() {
 			return 0
 		fi
 		# 直接ダウンロード
-		# wget -O <ファイル> <URL> の形で呼ばれる
+		# wget -O <ファイル> <URL>の形で呼ばれる
 		printf 'not the pinned nupkg\n' > "$2"
 	}
 }
@@ -107,9 +107,9 @@ teardown() {
 #
 # @brief 入力を固定データへ向け直した状態で検査スクリプトを実行する
 # @global PIN_FILE 固定バージョンを宣言したファイル (参照のみ)
-# @global X64_FILE x64向けRELEASESの代わりに使うファイル (参照のみ)
-# @global ARM64_FILE arm64向けRELEASESの代わりに使うファイル (参照のみ)
-# @note 内部でrunを使うため、呼び出し側のoutputとstatusに結果が入る
+# @global X64_FILE x64向けRELEASESの代わりに使用するファイル (参照のみ)
+# @global ARM64_FILE arm64向けRELEASESの代わりに使用するファイル (参照のみ)
+# @note 内部でrunを使用するため、呼び出し側のoutputとstatusに結果が入る
 #
 run_check() {
 	export CCV_DETECT_HOST_FILE="$PIN_FILE"

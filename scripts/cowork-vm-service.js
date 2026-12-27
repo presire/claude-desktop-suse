@@ -1,28 +1,29 @@
 #!/usr/bin/env node
 
 /**
- * Linux Cowork VM Service Daemon
+ * @file cowork-vm-service.js
+ * @brief Linux向けのCowork VM Serviceデーモン
  *
- * Replaces the Windows cowork-vm-service for Linux. Listens on a Unix domain
- * socket using the same length-prefixed JSON protocol as the Windows named pipe.
+ * Windows向けのcowork-vm-serviceをLinuxで置き換える
+ * Windowsのnamed pipeと同じ長さ接頭辞付きJSONプロトコルで、Unixドメインソケットを待ち受ける
  *
- * Architecture: VMManager (dispatcher) + pluggable backends
- *   - HostBackend:  Run processes directly on host (no isolation)
- *   - BwrapBackend: Bubblewrap namespace sandbox
- *   - KvmBackend:   QEMU/KVM virtual machine with vsock communication
+ * 構成: VMManager (振り分け役) と差し替え可能なbackend
+ *   - HostBackend:  ホスト上でプロセスを直接実行する (隔離なし)
+ *   - BwrapBackend: Bubblewrapの名前空間によるsandbox
+ *   - KvmBackend:   vsockで通信するQEMU/KVM仮想マシン
  *
- * Backend selection (auto-detected or overridden via COWORK_VM_BACKEND env):
- *   1. bwrap — if bwrap is installed and functional (default)
- *   2. kvm   — if /dev/kvm, qemu-system-x86_64, and /dev/vhost-vsock
- *              are available (rootfs checked at startVM time)
- *   3. host  — fallback, no isolation
+ * backendの選択 (自動検出、または環境変数COWORK_VM_BACKENDで指定):
+ *   1. bwrap: bwrapが導入済みで動作する場合 (既定)
+ *   2. kvm:   bwrapが未導入で、/dev/kvm、qemu-system-x86_64、/dev/vhost-vsockが使用できる場合
+ *             (rootfsはstartVMの時点で確認する)
+ *   3. host:  上記のbwrapとkvmを選べない場合と、導入済みのbwrapの動作確認に失敗した場合 (隔離なし)
  *
- * Protocol:
- *   Transport: Unix domain socket at $XDG_RUNTIME_DIR/cowork-vm-service.sock
- *   Framing:   4-byte big-endian length prefix + JSON payload
- *   Request:   { method: "methodName", params: {...} }
- *   Response:  { success: true, result: {...} } or { success: false, error: "..." }
- *   Events:    { type: "stdout"|"stderr"|"exit"|"error"|"networkStatus"|"apiReachability", ... }
+ * プロトコル:
+ *   通信路:     Unixドメインソケット$XDG_RUNTIME_DIR/cowork-vm-service.sock
+ *   フレーム:   4バイトのbig-endianの長さ接頭辞とJSON本体
+ *   リクエスト: { method: "methodName", params: {...} }
+ *   レスポンス: { success: true, result: {...} }または{ success: false, error: "..." }
+ *   イベント:   { type: "stdout"|"stderr"|"exit"|"error"|"networkStatus"|"apiReachability", ... }
  */
 
 const net = require('net');
@@ -33,7 +34,7 @@ const crypto = require('crypto');
 const { spawn: spawnProcess, execFileSync } = require('child_process');
 
 // ============================================================
-// Configuration
+// 設定
 // ============================================================
 
 const SOCKET_PATH = (process.env.XDG_RUNTIME_DIR || '/tmp') +
@@ -42,42 +43,46 @@ const DEBUG = process.env.COWORK_VM_DEBUG === '1' ||
     process.env.CLAUDE_LINUX_DEBUG === '1';
 const LOG_PREFIX = '[cowork-vm-service]';
 
-// Backend override: set COWORK_VM_BACKEND to "host", "bwrap", or "kvm"
-// to force a specific backend instead of auto-detection.
+// backendの指定: COWORK_VM_BACKENDに"host"、"bwrap"、"kvm"のいずれかを設定すると、
+// 自動検出せずに指定したbackendを使用する
 const BACKEND_OVERRIDE = process.env.COWORK_VM_BACKEND || null;
 
-// ログはこのファイルに書く。起動側はstdoutとstderrも同じファイルへ向ける
-// (開けない場合は捨てる) ので、console.*には重ねて出さない
+// ログはこのファイルに書き込む
+// 起動側はstdoutとstderrも同じファイルへ向ける (開けない場合は破棄する) ため、console.*には重ねて出力しない
 const LOG_FILE = path.join(
     process.env.HOME || '/tmp',
     '.config', 'Claude', 'logs', 'cowork_vm_daemon.log'
 );
+/** @brief ログの引数を空白区切りの1つの文字列にする */
 function formatArgs(args) {
     return args.map(a => typeof a === 'string' ? a : JSON.stringify(a))
         .join(' ');
 }
 
-// Ensure the log directory exists once at startup so writeLog() isn't
-// silently discarded when the daemon is the first thing writing under
-// ~/.config/Claude/logs/ (issue #408 — crashes otherwise leave no trace).
+// 起動時にログのディレクトリを1度作成する
+// デーモンが~/.config/Claude/logs/へ最初に書き込む場合でも、writeLog()の内容が黙って失われることを防ぐ
+// (issue #408: ディレクトリがないと、クラッシュの痕跡が残らない)
 try {
     fs.mkdirSync(path.dirname(LOG_FILE), { recursive: true });
 } catch (_) {
-    // Best-effort — writeLog() still catches any later write errors.
+    // 失敗しても続行する (以降の書き込みエラーはwriteLog()で捕捉する)
 }
 
+/** @brief 時刻とレベルを付けた1行をログファイルへ追記する */
 function writeLog(level, args) {
     const ts = new Date().toISOString();
     const msg = `${ts} [${level}] ${LOG_PREFIX} ${formatArgs(args)}\n`;
     try {
         fs.appendFileSync(LOG_FILE, msg);
     } catch (_) {
-        // Ignore write errors (dir may not exist yet)
+        // 書き込みエラーは無視する (ディレクトリがまだ存在しない場合がある)
     }
 }
 
-// Always-on lifecycle logger for startup/shutdown/crash events so the
-// death of the daemon is never silent regardless of COWORK_VM_DEBUG.
+/**
+ * @brief 起動、停止、クラッシュのイベントを記録する
+ * @note デーモンが黙って終了することを防ぐため、COWORK_VM_DEBUGの設定に関係なく常に出力する
+ */
 function logLifecycle(event, detail) {
     const stack = detail && detail.stack
         ? detail.stack
@@ -85,22 +90,24 @@ function logLifecycle(event, detail) {
     writeLog('lifecycle', stack ? [event, stack] : [event]);
 }
 
+/** @brief デバッグが有効な場合のみdebugログを出力する */
 function log(...args) {
     if (!DEBUG) return;
     writeLog('debug', args);
 }
 
+/** @brief errorログを出力する */
 function logError(...args) {
     writeLog('error', args);
 }
 
 // ============================================================
-// Length-Prefixed JSON Protocol (matches Windows pipe protocol)
+// 長さ接頭辞付きJSONプロトコル (Windowsのpipeプロトコルと同一)
 // ============================================================
 
 /**
- * Write a length-prefixed JSON message to a socket.
- * Format: 4 bytes big-endian length + JSON bytes
+ * @brief 長さ接頭辞付きのJSONメッセージをソケットへ書き込む
+ * @note 形式は4バイトのbig-endianの長さに続けてJSONのバイト列
  */
 function writeMessage(socket, message) {
     const json = JSON.stringify(message);
@@ -111,8 +118,8 @@ function writeMessage(socket, message) {
 }
 
 /**
- * Parse a length-prefixed JSON message from a buffer.
- * Returns { message, remaining } or null if incomplete.
+ * @brief bufferから長さ接頭辞付きのJSONメッセージを1件取り出す
+ * @returns { message, remaining }、データが揃っていない場合はnull
  */
 function parseMessage(buffer) {
     if (buffer.length < 4) return null;
@@ -124,35 +131,33 @@ function parseMessage(buffer) {
 }
 
 // ============================================================
-// Shared Helpers (used by multiple backends)
+// 共通の補助関数 (複数のbackendで使用する)
 // ============================================================
 
 /**
- * Keys to strip from spawned process environments.
- * CLAUDECODE triggers "cannot be launched inside another session".
- * ELECTRON_* are Electron internals that break child processes.
+ * spawnする子プロセスの環境から除くキー
+ * CLAUDECODEがあると"cannot be launched inside another session"エラーになる
+ * ELECTRON_RUN_AS_NODEとELECTRON_NO_ASARはElectron内部用で、子プロセスを壊す
  */
 const BLOCKED_ENV_KEYS = new Set([
     'CLAUDECODE', 'ELECTRON_RUN_AS_NODE', 'ELECTRON_NO_ASAR',
 ]);
 
 /**
- * CLAUDE_CODE_* keys forwarded from process.env despite the prefix
- * strip in filterEnv. Upstream's seA() intends these to arrive via
- * the spawn RPC's params.env, but on Linux the daemon's inherited
- * process.env is the only surviving source, so we re-add it as a
- * fallback. appEnv values take precedence when present.
+ * filterEnvで接頭辞CLAUDE_CODE_を除いた後も、process.envから引き継ぐキー
+ * 上流のseA()はspawn RPCのparams.envで渡す想定だが、Linuxでは残る取得元がデーモンの継承したprocess.envのみのため、
+ * フォールバックとして再追加する
+ * appEnvに値がある場合はそちらを優先する
  *
- * Caveat: process.env is snapshotted at daemon launch, so a token
- * refresh in ~/.claude/.credentials.json won't be picked up until
- * the daemon restarts.
+ * 注意: process.envはデーモン起動時点の値のため、~/.claude/.credentials.jsonでトークンが更新されても、
+ * デーモンを再起動するまで反映されない
  *
- * See https://github.com/aaddrick/claude-desktop-debian/issues/482.
+ * 参照: https://github.com/aaddrick/claude-desktop-debian/issues/482
  */
 const FORWARDED_ENV_KEYS = ['CLAUDE_CODE_OAUTH_TOKEN'];
 
 /**
- * Filter environment variables, removing blocked keys and optional prefixes.
+ * @brief 環境変数から除外キーと指定した接頭辞のキーを取り除く
  */
 function filterEnv(source, stripPrefixes = []) {
     const result = {};
@@ -166,21 +171,20 @@ function filterEnv(source, stripPrefixes = []) {
 
 /**
  * @brief 環境変数に入れられるOAuthトークンかを判定する
- * @note NULを含む値はNodeのエラーメッセージに値ごと出るので除く
+ * @note NULを含む値は、Nodeのエラーメッセージに値ごと出力されるため除く
  */
 function isUsableToken(token) {
     return typeof token === 'string' && token !== '' && !token.includes('\0');
 }
 
 /**
- * Shared base env for HostBackend (buildSpawnEnv) and
- * BwrapBackend.spawn: strips the CLAUDE_CODE_ prefix from
- * process.env, overlays appEnv, forces TERM, then re-adds
- * FORWARDED_ENV_KEYS as a fallback.
+ * @brief HostBackend (buildSpawnEnv) とBwrapBackend.spawnが共有する基本の環境を作成する
  *
- * The `=== undefined` check (not truthiness) lets an explicit
- * empty-string in appEnv (e.g. Foundry mode signalling "no
- * token") win over the daemon's inherited value.
+ * process.envから接頭辞CLAUDE_CODE_のキーを除き、appEnvを上書きしてTERMを固定した後、
+ * FORWARDED_ENV_KEYSをフォールバックとして再追加する
+ *
+ * 再追加の条件は真偽値の判定ではなくundefinedかどうかの判定のため、appEnvで明示した空文字列は、
+ * デーモンが継承した値より優先される (例: Foundryモードで「トークンなし」を示す場合)
  */
 function buildBaseSpawnEnv(appEnv) {
     const mergedEnv = {
@@ -197,12 +201,12 @@ function buildBaseSpawnEnv(appEnv) {
 }
 
 // ============================================================
-// Guest-Path Translation
+// ゲストのパスの変換
 // ============================================================
 
 /**
- * Translate a VM guest path (/sessions/{id}/mnt/{name}[/rest]) to a host
- * path using mountMap. Returns the translated path, or null on failure.
+ * @brief VMゲストのパス (/sessions/{id}/mnt/{name}[/rest]) をmountMapでホストのパスに変換する
+ * @returns 変換後のパス、失敗した場合はnull
  */
 function translateGuestPath(guestPath, mountMap) {
     if (!guestPath || !guestPath.startsWith('/sessions/')) return null;
@@ -216,8 +220,8 @@ function translateGuestPath(guestPath, mountMap) {
     const mountName = match[1];
     const rest = match[2] || '';
 
-    // Electron's ta() normalizer strips leading dots, so try both
-    // "skills" and ".skills" style lookups.
+    // Electronの正規化関数ta()は先頭のドットを除くため、
+    // "skills"形式と".skills"形式の両方で検索する
     const hostBase = mountMap[mountName]
         || mountMap['.' + mountName]
         || mountMap[mountName.replace(/^\./, '')];
@@ -229,7 +233,7 @@ function translateGuestPath(guestPath, mountMap) {
     const translated = rest ? path.join(hostBase, rest) : hostBase;
     const normalized = path.resolve(translated);
 
-    // Prevent path traversal outside the mount base
+    // マウントの起点より外へのパストラバーサルを防ぐ
     if (normalized !== hostBase &&
         !normalized.startsWith(hostBase + path.sep)) {
         log(`translateGuestPath: traversal blocked: ${guestPath} -> ${normalized}`);
@@ -243,9 +247,8 @@ function translateGuestPath(guestPath, mountMap) {
 /**
  * @brief アプリが送るsubpathをホストの絶対パスにする
  *
- * app.asarはpath.relative('/', 絶対パス)を送るので、'/'起点で戻す。
- * $HOME外も指せるので、開いたり公開したりする前に
- * validateSessionMount()を通すこと。
+ * app.asarはpath.relative('/', 絶対パス)を送るため、'/'起点で戻す
+ * 結果は$HOME外も指せるため、開く前や公開する前にvalidateSessionMount()を通すこと
  *
  * @param {string} subpath '/'からの相対パス (空なら$HOME)
  * @returns {string} 絶対パス
@@ -257,7 +260,7 @@ function resolveAppSubpath(subpath) {
 }
 
 /**
- * @brief このデーモン側で決めた名前(.auto-memoryなど)を$HOME配下にする
+ * @brief このデーモンが決めた名前 (.auto-memory等) を$HOME配下のパスにする
  * @param {string} name $HOMEからの相対名
  * @returns {string} 絶対パス
  */
@@ -265,24 +268,29 @@ function resolveHomeSubpath(name) {
     return path.resolve(path.join(os.homedir(), name));
 }
 
-// True when p is $HOME or under it, in either the configured form or
-// the fully-resolved one (/home -> /var/home on immutable distros such
-// as openSUSE MicroOS/Aeon).
+/**
+ * @brief pが$HOMEそのもの、またはその配下かを判定する
+ * @note 設定上の$HOMEと実体を解決した$HOMEの両方で照合する
+ *       (openSUSE MicroOS/Aeon等のimmutableなディストリビューションでは/home -> /var/home)
+ */
 function isUnderHome(p) {
     const home = os.homedir();
     let realHome = home;
     try { realHome = fs.realpathSync(home); } catch (_) {}
+    /** @brief pがh自体またはh配下かを判定する */
     const under = (h) => p === h || p.startsWith(h + path.sep);
     return under(home) || under(realHome);
 }
 
-// Resolve symlinks the way the kernel will when bwrap opens the path. A
-// path that does not exist yet resolves through its longest existing
-// prefix, so a symlinked parent can't hide where the path lands once it
-// is created. A dangling symlink is followed via its link text, so the
-// check judges where the path will land once its target appears.
-// 40 is the kernel's own hop limit, so a loop still terminates.
-// fsApi is injectable for spawn-time revalidation and tests.
+/**
+ * @brief bwrapがパスを開く時のカーネルと同じ方法でシンボリックリンクを解決する
+ *
+ * まだ存在しないパスは、存在する最長の先頭部分まで解決する
+ * これにより、作成後のパスがシンボリックリンクの親によって別の場所になることを隠せない
+ * リンク先のないシンボリックリンクはリンクの内容を辿るため、リンク先が現れた後の実際の場所で判定できる
+ * 上限の40はカーネル自身のリンク段数の上限で、ループでも必ず終了する
+ * fsApiはspawn時の再検証とテスト用に差し替えられる
+ */
 function resolveExistingPrefix(p, fsApi = fs, depth = 0) {
     try {
         return fsApi.realpathSync(p);
@@ -292,7 +300,7 @@ function resolveExistingPrefix(p, fsApi = fs, depth = 0) {
                 const target = fsApi.readlinkSync(p);
                 return resolveExistingPrefix(
                     path.resolve(path.dirname(p), target), fsApi, depth + 1);
-            } catch (_) { /* not a symlink */ }
+            } catch (_) { /* シンボリックリンクではない */ }
         }
         const parent = path.dirname(p);
         if (parent === p) return p;
@@ -302,21 +310,21 @@ function resolveExistingPrefix(p, fsApi = fs, depth = 0) {
 }
 
 /**
- * Validate an app-sent session mount subpath before a session binds it.
- * Shared by both mount routes: spawn-time additionalMounts (buildMountRecords)
- * and runtime mountPath(). It takes the app-sent subpath, so a ".."
- * segment in it is caught before path.join() normalizes it away.
+ * @brief セッションがbindする前に、アプリが送るマウントのsubpathを検証する
  *
- * The returned path is the one to bind: resolved the way the kernel
- * will resolve it (resolveExistingPrefix, dangling links included), so
- * a symlink can't move the bind after the check. Under $HOME it may not
- * exist yet (the spawn creates it); off $HOME it must already be a
- * directory, since nothing is ever created outside $HOME.
+ * spawn時のadditionalMounts (buildMountRecords) と実行中のmountPath()の両方の経路で共有する
+ * アプリが送るsubpathのまま受け取るため、".."の要素はpath.join()が正規化で消す前に検出できる
  *
- * subpathはアプリの形式(path.relative('/', 絶対パス))として'/'起点で
- * 読む。存在しないパスを$HOME配下へ読み替えることはしない。
+ * 戻り値のパスをbindに使用する
+ * カーネルと同じ方法で解決済み (resolveExistingPrefix、リンク先のないリンクを含む) のため、
+ * 検証後にシンボリックリンクがbindの場所を移すことはできない
+ * $HOME配下はまだ存在しなくてもよい (spawnが作成する)
+ * $HOME外は何も作成しないため、既に存在するディレクトリが必要
  *
- * Returns { valid: true, hostPath, offHome } or { valid: false, reason }.
+ * subpathはアプリの形式 (path.relative('/', 絶対パス)) として'/'起点で読む
+ * 存在しないパスを$HOME配下へ読み替えることはしない
+ *
+ * @returns { valid: true, hostPath, offHome }または{ valid: false, reason }
  */
 function validateSessionMount(subpath) {
     if (typeof subpath !== 'string' || !subpath) {
@@ -347,12 +355,13 @@ function validateSessionMount(subpath) {
 }
 
 /**
- * Build a mount-name -> host-path mapping from mountBinds (prior
- * mountPath() calls) and additionalMounts (spawn params).
- * additionalMounts entries take precedence over mountBinds.
+ * @brief mountBinds (以前のmountPath()呼び出し) とadditionalMounts (spawnの引数) から、
+ *        マウント名ごとのhostPath、mode、hideの記録を作成する
+ * @note additionalMountsの項目はmountBindsより優先する
  */
 function buildMountRecords(additionalMounts, mountBinds, mountOptions) {
     const records = {};
+    /** @brief マウント名に対応するオプションを取得する (なければ空オブジェクト) */
     const optFor = (name) => {
         if (!mountOptions) return {};
         if (typeof mountOptions.get === 'function') {
@@ -386,6 +395,7 @@ function buildMountRecords(additionalMounts, mountBinds, mountOptions) {
     return records;
 }
 
+/** @brief マウントの記録をマウント名からhostPathへの対応にする */
 function hostPathMap(mountRecords) {
     const map = {};
     for (const [name, rec] of Object.entries(mountRecords)) {
@@ -395,14 +405,13 @@ function hostPathMap(mountRecords) {
 }
 
 /**
- * Find the primary user mount name in mountMap — the first key that
- * is not a dotfile mount (e.g. .claude, .auto-memory) and not the
- * uploads mount. Used by both resolveWorkDir (HostBackend) and
- * BwrapBackend.spawn to derive a sensible cwd from the user-selected
- * project folder when the Electron app sends a session-root path with
- * no /mnt/{name} component to translate.
+ * @brief mountMapから主となるユーザのマウント名を探す
  *
- * Returns the mount name (string) or null if no user mount exists.
+ * ドットで始まるマウント (.claude、.auto-memory等) とuploadsを除いた最初のキーを返す
+ * Electronアプリが/mnt/{name}を含まないセッションルートのパスを送る場合に、
+ * resolveWorkDir (HostBackend) とBwrapBackend.spawnが、ユーザが選んだプロジェクトフォルダからcwdを決めるのに使用する
+ *
+ * @returns マウント名の文字列、ユーザのマウントがない場合はnull
  */
 function findPrimaryMount(mountMap) {
     if (!mountMap) return null;
@@ -412,24 +421,25 @@ function findPrimaryMount(mountMap) {
 }
 
 /**
- * Build a merged environment for a spawned process. Combines filtered
- * daemon env with app-provided env, and translates guest paths in
- * CLAUDE_CONFIG_DIR and CLAUDE_COWORK_MEMORY_PATH_OVERRIDE using mountMap.
+ * @brief spawnする子プロセス用の環境を組み立てる
+ *
+ * 除外キーを除いたデーモンの環境にアプリの環境を重ね、
+ * CLAUDE_CONFIG_DIRとCLAUDE_COWORK_MEMORY_PATH_OVERRIDEのゲストのパスをmountMapで変換する
  */
 function buildSpawnEnv(appEnv, mountMap) {
     const mergedEnv = buildBaseSpawnEnv(appEnv);
 
-    // Translate CLAUDE_CONFIG_DIR from guest path to host path, or
-    // remove it so Claude Code falls back to ~/.claude/.
+    // CLAUDE_CONFIG_DIRをゲストのパスからホストのパスに変換する
+    // 変換できない場合は削除し、Claude Codeに~/.claude/を使用させる
     if (mergedEnv.CLAUDE_CONFIG_DIR) {
         if (mergedEnv.CLAUDE_CONFIG_DIR.startsWith('/sessions/')) {
-            // translate guest path to host path
+            // ゲストのパスをホストのパスに変換する
             const translated = translateGuestPath(
                 mergedEnv.CLAUDE_CONFIG_DIR, mountMap
             );
             if (translated === null) {
-                // No mount for it. Unset it rather than store null: the
-                // child would see the string "null" as its config dir.
+                // 対応するマウントがない
+                // nullを代入すると子プロセスには文字列"null"が設定ディレクトリに見えるため、削除する
                 log(`buildSpawnEnv: no mount for CLAUDE_CONFIG_DIR, removing: ${mergedEnv.CLAUDE_CONFIG_DIR}`);
                 delete mergedEnv.CLAUDE_CONFIG_DIR;
             } else if (translated !== mergedEnv.CLAUDE_CONFIG_DIR) {
@@ -437,11 +447,9 @@ function buildSpawnEnv(appEnv, mountMap) {
                 mergedEnv.CLAUDE_CONFIG_DIR = translated;
             }
         } else {
-            // Host path — may be doubled by app.asar's own
-            // path.join(homedir, rootRelativeSubpath). Extract the
-            // relative part; only when it reads as a root-relative path
-            // back under $HOME was it doubled. Otherwise (~/.claude) it
-            // is already right.
+            // ホストのパスは、app.asar側のpath.join(homedir, rootRelativeSubpath)で二重になることがある
+            // 相対部分を取り出し、'/'起点のパスとして読んで再び$HOME配下になる場合のみ、二重化していたと判断する
+            // それ以外 (~/.claude) は、そのままで正しい
             const homeDir = os.homedir();
             if (mergedEnv.CLAUDE_CONFIG_DIR.startsWith(homeDir + path.sep)) {
                 const relative = mergedEnv.CLAUDE_CONFIG_DIR.slice(homeDir.length + 1);
@@ -456,14 +464,11 @@ function buildSpawnEnv(appEnv, mountMap) {
         }
     }
 
-    // Translate CLAUDE_COWORK_MEMORY_PATH_OVERRIDE from guest path to
-    // host path. The Electron app sets this to /sessions/{id}/mnt/.auto-memory
-    // regardless of backend, but on HostBackend the /sessions/ directory
-    // does not exist. Try translateGuestPath first (works if .auto-memory
-    // is in mountMap via additionalMounts), then fall back to resolving
-    // the mount-name portion under $HOME via resolveHomeSubpath(), so the
-    // path resolves to a writable host location (typically
-    // ~/.auto-memory).
+    // CLAUDE_COWORK_MEMORY_PATH_OVERRIDEをゲストのパスからホストのパスに変換する
+    // Electronアプリはbackendに関係なく/sessions/{id}/mnt/.auto-memoryを設定するが、HostBackendには/sessions/がない
+    // まずtranslateGuestPathを試す (additionalMountsで.auto-memoryがmountMapにある場合は成功する)
+    // 失敗した場合は、resolveHomeSubpath()でマウント名の部分を$HOME配下に解決し、
+    // 書き込み可能なホストの場所 (通常は~/.auto-memory) にする
     if (mergedEnv.CLAUDE_COWORK_MEMORY_PATH_OVERRIDE) {
         const memPath = mergedEnv.CLAUDE_COWORK_MEMORY_PATH_OVERRIDE;
         if (memPath.startsWith('/sessions/')) {
@@ -472,9 +477,8 @@ function buildSpawnEnv(appEnv, mountMap) {
                 log(`buildSpawnEnv: translated CLAUDE_COWORK_MEMORY_PATH_OVERRIDE: ${memPath} -> ${translated}`);
                 mergedEnv.CLAUDE_COWORK_MEMORY_PATH_OVERRIDE = translated;
             } else {
-                // .auto-memory is an internal Cowork path typically not
-                // present in additionalMounts. Extract the mount-name
-                // (and any trailing subpath) and resolve under $HOME.
+                // .auto-memoryはCowork内部のパスで、通常はadditionalMountsに含まれない
+                // マウント名 (と後続のsubpath) を取り出し、$HOME配下に解決する
                 const match = memPath.match(
                     /^\/sessions\/[^/]+\/mnt\/([^/]+)(\/.*)?$/
                 );
@@ -496,11 +500,10 @@ function buildSpawnEnv(appEnv, mountMap) {
 }
 
 /**
- * Split a CSV --allowedTools / --disallowedTools value into entries
- * while respecting parentheses. Tool patterns may legitimately contain
- * commas inside parens (e.g. "Bash(npm test, npm build)"), so a naive
- * split on "," would corrupt them. Returns an array of entries with no
- * trimming applied.
+ * @brief --allowedToolsと--disallowedToolsのCSV値を、丸括弧を考慮して項目に分割する
+ * @note ツールのパターンは括弧内にカンマを含むことがある (例: "Bash(npm test, npm build)")
+ *       単純に","で分割すると壊れる
+ * @returns 項目の配列 (前後の空白は除かない)
  */
 function splitToolList(csv) {
     const result = [];
@@ -521,16 +524,14 @@ function splitToolList(csv) {
 }
 
 /**
- * Translate VM guest paths embedded inside a CSV tool-permission
- * string (e.g. --allowedTools value). Each entry is either "Tool"
- * (passed through) or "Tool(pattern)" (pattern is translated if it
- * looks like a /sessions/ guest path). Entries whose guest path can't
- * be mapped to a host path are dropped — a permission rule that
- * can never match is worse than absent.
+ * @brief ツール権限のCSV文字列 (--allowedToolsの値等) に埋め込まれたVMゲストのパスを変換する
  *
- * Defensively normalizes leading double slashes (the Electron app
- * emits "//sessions/..." due to an upstream path.join('/', ...) on an
- * already-absolute path).
+ * 各項目は"Tool" (そのまま通す) か"Tool(pattern)" (patternが/sessions/のゲストパスに見える場合は変換する)
+ * ホストのパスに対応付けられない項目は除く
+ * 決して一致しない権限ルールは、存在しないルールより悪いため
+ *
+ * 防御として先頭の重複したスラッシュを正規化する
+ * (Electronアプリは上流のpath.join('/', ...)が絶対パスに適用されるため"//sessions/..."を出力する)
  */
 function translateEmbeddedGuestPaths(csv, mountMap) {
     if (!csv) return csv;
@@ -559,14 +560,13 @@ function translateEmbeddedGuestPaths(csv, mountMap) {
 }
 
 /**
- * Translate args that reference VM guest paths (/sessions/...) to host
- * paths using mountMap. Two flag styles are handled:
- *   - Single-path flags (--add-dir, --plugin-dir): the value is one
- *     guest path. Translation failure drops the whole flag pair.
- *   - Tool-list flags (--allowedTools, --disallowedTools): the value
- *     is a CSV of "Tool" or "Tool(pattern)" entries. Each entry is
- *     translated independently; entries that fail are dropped from
- *     the CSV but the flag itself is retained.
+ * @brief 引数内のVMゲストのパス (/sessions/...) をmountMapでホストのパスに変換する
+ *
+ * 2種類のflagを扱う
+ *   - 単一パスのflag (--add-dir、--plugin-dir): 値は1つのゲストパス
+ *     変換に失敗した場合はflagと値の組を除く
+ *   - ツール一覧のflag (--allowedTools、--disallowedTools): 値は"Tool"や"Tool(pattern)"のCSV
+ *     各項目を個別に変換し、失敗した項目はCSVから除くがflagは残す
  */
 function cleanSpawnArgs(rawArgs, mountMap) {
     const cleanArgs = [];
@@ -581,8 +581,8 @@ function cleanSpawnArgs(rawArgs, mountMap) {
             value.startsWith('/sessions/')) {
             let hostPath = translateGuestPath(value, mountMap);
             if (hostPath) {
-                // --plugin-dir needs the plugin root, not a skills/
-                // subdirectory — walk up to find it.
+                // --plugin-dirにはskills/のサブディレクトリではなくプラグインのルートが必要なため、
+                // 親を辿って探す
                 if (flag === '--plugin-dir') {
                     hostPath = resolvePluginRoot(
                         hostPath, os.homedir()
@@ -612,9 +612,12 @@ function cleanSpawnArgs(rawArgs, mountMap) {
 }
 
 /**
- * Walk up from pluginPath (at most 3 levels) looking for the plugin
- * root (contains .claude-plugin/plugin.json or manifest.json).
- * Will not walk above mountBase. Returns pluginPath if no root found.
+ * @brief pluginPathから親を辿ってプラグインのルートを探す
+ *
+ * ルートは.claude-plugin/plugin.jsonまたはmanifest.jsonがあるディレクトリ
+ * 調べるのはpluginPathと親2階層までの最大3ディレクトリで、mountBaseより上へは辿らない
+ *
+ * @returns ルートのパス、見つからない場合はpluginPath
  */
 function resolvePluginRoot(pluginPath, mountBase) {
     let candidate = pluginPath;
@@ -646,9 +649,10 @@ function resolvePluginRoot(pluginPath, mountBase) {
 }
 
 /**
- * Resolve the working directory from spawn params. Translates guest
- * paths using mountMap, falls back to homedir if translation fails
- * or the directory does not exist.
+ * @brief spawnの引数から作業ディレクトリを決める
+ * @note ゲストのパスはmountMapで変換する
+ *       変換に失敗した場合は主マウント、それもない場合はhomeディレクトリを使用する
+ *       決めたディレクトリが存在しない場合もhomeディレクトリを使用する
  */
 function resolveWorkDir(cwd, mountMap) {
     let workDir = cwd || os.homedir();
@@ -658,10 +662,9 @@ function resolveWorkDir(cwd, mountMap) {
             log(`resolveWorkDir: translated "${cwd}" -> "${translated}"`);
             workDir = translated;
         } else {
-            // Session-root path (e.g. /sessions/bold-sharp-clarke) has no
-            // /mnt/ component, so translateGuestPath can't resolve it.
-            // Derive cwd from the primary user mount, mirroring what
-            // BwrapBackend does at spawn time.
+            // セッションルートのパス (例: /sessions/bold-sharp-clarke) は/mnt/を含まないため、
+            // translateGuestPathでは解決できない
+            // BwrapBackendのspawn時と同じく、主となるユーザのマウントからcwdを決める
             const primaryMount = findPrimaryMount(mountMap);
             if (primaryMount && mountMap[primaryMount]) {
                 log(`resolveWorkDir: session root "${cwd}", using primary mount "${primaryMount}" -> "${mountMap[primaryMount]}"`);
@@ -682,8 +685,8 @@ function resolveWorkDir(cwd, mountMap) {
 }
 
 /**
- * Resolve the SDK binary path from subpath and version.
- * Returns the path if found and executable, null otherwise.
+ * @brief subpathとversionからSDKのバイナリのパスを解決する
+ * @returns 存在して実行可能な場合はそのパス、それ以外はnull
  */
 function resolveSdkBinary(sdkSubpath, version, label) {
     if (!sdkSubpath || !version) return null;
@@ -706,10 +709,11 @@ function resolveSdkBinary(sdkSubpath, version, label) {
 }
 
 /**
- * Resolve the actual command binary to execute.
- * Priority: 1) SDK binary (only when basename is `claude`),
- * 2) command path, 3) which
- * Returns { command, error } — error is set if command not found.
+ * @brief 実際に実行するコマンドのバイナリを決める
+ *
+ * 優先順: 1) SDKのバイナリ (basenameがclaudeの場合のみ)、2) 指定されたcommandのパス、3) which
+ *
+ * @returns { command, error }、コマンドが見つからない場合はerrorを設定する
  */
 function resolveCommand(command, sdkBinaryPath) {
     const basename = path.basename(command);
@@ -735,9 +739,9 @@ function resolveCommand(command, sdkBinaryPath) {
 }
 
 /**
- * Probe for an executable at the given path.
- * Guards against broken symlinks, directories, and non-executable
- * files so stale install artifacts don't masquerade as a binary.
+ * @brief 指定したパスが実行可能なファイルかを判定する
+ * @note 壊れたシンボリックリンク、ディレクトリ、実行権限のないファイルを除き、
+ *       古いインストールの残骸をバイナリと見なさない
  */
 function isExecutableFile(p) {
     try {
@@ -751,20 +755,19 @@ function isExecutableFile(p) {
 }
 
 /**
- * Locate the virtiofsd binary.
+ * @brief virtiofsdのバイナリを探す
  *
- * On Debian/Ubuntu virtiofsd ships at /usr/libexec/virtiofsd, on
- * Arch/CachyOS/Manjaro at /usr/lib/virtiofsd — neither directory is
- * on the default PATH, so `spawn('virtiofsd', ...)` ENOENTs even
- * when the package is installed. The guest mounts host folders over
- * virtiofs only, so KvmBackend refuses to start without it.
+ * virtiofsdはDebianとUbuntuでは/usr/libexec/virtiofsd、
+ * Arch、CachyOS、Manjaroでは/usr/lib/virtiofsdに置かれる
+ * どちらも既定のPATHにないため、導入済みでもspawn('virtiofsd', ...)はENOENTになる
+ * ゲストはホストのフォルダをvirtiofsでのみマウントするため、KvmBackendはvirtiofsdがないと起動を拒否する
  *
- * Search order (matches scripts/doctor.sh::_find_virtiofsd):
- *   1. COWORK_VM_VIRTIOFSD_BIN — explicit user override
- *   2. PATH (via `which`)
- *   3. Known install locations
+ * 探索順 (scripts/doctor.sh::_find_virtiofsdと同じ):
+ *   1. COWORK_VM_VIRTIOFSD_BIN: ユーザの明示的な指定
+ *   2. PATH (whichで検索)
+ *   3. 既知のインストール先
  *
- * Returns the absolute path to the binary, or null on miss.
+ * @returns バイナリの絶対パス、見つからない場合はnull
  */
 function findVirtiofsd() {
     const override = process.env.COWORK_VM_VIRTIOFSD_BIN;
@@ -777,11 +780,11 @@ function findVirtiofsd() {
             { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'] }
         ).trim();
         if (onPath && isExecutableFile(onPath)) return onPath;
-    } catch (_) { /* fall through to fallback-path probe */ }
+    } catch (_) { /* 次の候補パスの確認へ進む */ }
 
     for (const p of [
-        '/usr/libexec/virtiofsd',   // deb/rpm
-        '/usr/lib/qemu/virtiofsd',  // legacy Debian
+        '/usr/libexec/virtiofsd',   // deb/rpm系
+        '/usr/lib/qemu/virtiofsd',  // 旧Debian
         '/usr/lib/virtiofsd',       // Arch/CachyOS/Manjaro
     ]) {
         if (isExecutableFile(p)) return p;
@@ -790,11 +793,12 @@ function findVirtiofsd() {
 }
 
 // ============================================================
-// Bwrap Mount Configuration
+// bwrapのマウント設定
 // ============================================================
 
 const FORBIDDEN_MOUNT_PATHS = new Set(['/', '/proc', '/dev', '/sys']);
 
+/** @brief マウントが禁止されたパスなら理由を返し、それ以外はnullを返す */
 function checkForbiddenMountPath(p) {
     if (FORBIDDEN_MOUNT_PATHS.has(p)) {
         return `Path is forbidden: ${p}`;
@@ -807,6 +811,7 @@ function checkForbiddenMountPath(p) {
     return null;
 }
 
+/** @brief ユーザ設定のマウントパスを検証し、{ valid, reason }を返す */
 function validateMountPath(mountPath, opts) {
     opts = opts || {};
     if (!mountPath || !path.isAbsolute(mountPath)) {
@@ -820,13 +825,13 @@ function validateMountPath(mountPath, opts) {
         return { valid: false, reason: normalizedErr };
     }
 
-    // path.resolve() drops '..' before any symlink is resolved, but bwrap
-    // gets the raw string and the kernel applies '..' after the symlink.
+    // path.resolve()はシンボリックリンクを解決する前に'..'を消すが、
+    // bwrapは生の文字列を受け取り、カーネルはシンボリックリンクの後に'..'を適用する
     if (mountPath.split('/').includes('..')) {
         return { valid: false, reason: 'Path must not contain ".." segments' };
     }
 
-    // Resolve symlinks the way the kernel will (dangling links included).
+    // カーネルと同じ方法でシンボリックリンクを解決する (リンク先のないリンクを含む)
     const resolved = resolveExistingPrefix(normalized);
 
     if (resolved !== normalized) {
@@ -843,6 +848,7 @@ function validateMountPath(mountPath, opts) {
     return { valid: true };
 }
 
+/** @brief 設定ファイルからcoworkBwrapMountsを読み込み、検証済みの項目のみを返す */
 function loadBwrapMountsConfig(configPath, logFn) {
     const warn = logFn || log;
     const empty = {
@@ -870,10 +876,11 @@ function loadBwrapMountsConfig(configPath, logFn) {
         return empty;
     }
 
+    /** @brief 検証に通るマウント指定のみを残す */
     function filterMounts(arr, readWrite) {
         if (!Array.isArray(arr)) return [];
         return arr.filter(p => {
-            // String form: "/path" → bind /path /path
+            // 文字列の形式: "/path" → /pathを/pathへbindする
             if (typeof p === 'string') {
                 const r = validateMountPath(p, { readWrite });
                 if (!r.valid) {
@@ -881,7 +888,7 @@ function loadBwrapMountsConfig(configPath, logFn) {
                 }
                 return r.valid;
             }
-            // Object form: { src, dst } → bind src dst (different paths)
+            // オブジェクトの形式: { src, dst } → srcをdstへbindする (異なるパス)
             if (p && typeof p === 'object'
                 && typeof p.src === 'string' && typeof p.dst === 'string') {
                 const srcRes = validateMountPath(p.src, { readWrite });
@@ -889,8 +896,8 @@ function loadBwrapMountsConfig(configPath, logFn) {
                     warn(`BwrapConfig: rejected mount src "${p.src}": ${srcRes.reason}`);
                     return false;
                 }
-                // dst is the in-sandbox path — skip the $HOME constraint
-                // (the whole point of {src,dst} is to map outside it).
+                // dstはsandbox内のパスのため、$HOMEの制約を適用しない
+                // ({src,dst}は$HOME外へ対応付けるための形式)
                 const dstRes = validateMountPath(p.dst, { readWrite: false });
                 if (!dstRes.valid) {
                     warn(`BwrapConfig: rejected mount dst "${p.dst}": ${dstRes.reason}`);
@@ -928,9 +935,9 @@ function loadBwrapMountsConfig(configPath, logFn) {
 const CRITICAL_MOUNTS = new Set(['/', '/dev', '/proc']);
 
 /**
- * Build the default bwrap args for a session: an empty tmpfs root with
- * only the necessary system paths bound in read-only. User config is
- * merged on top by mergeBwrapArgs.
+ * @brief セッション用の既定のbwrap引数を作成する
+ * @note 空のtmpfsをルートにし、必要なシステムパスのみを読み取り専用でbindする
+ *       ユーザ設定はmergeBwrapArgsで上に重ねる
  */
 function buildDefaultBwrapArgs() {
     const args = [
@@ -943,9 +950,9 @@ function buildDefaultBwrapArgs() {
         '--tmpfs', '/run',
     ];
 
-    // Handle /bin, /lib, /lib64, /sbin: on merged-usr distros
-    // (Fedora, recent Debian/Ubuntu, openSUSE) these are symlinks into
-    // /usr. On others they are real directories needing separate mounts.
+    // /bin、/lib、/lib64、/sbinを扱う
+    // merged-usrのディストリビューション (Fedora、新しいDebian/Ubuntu、openSUSE) では/usrへのシンボリックリンク
+    // それ以外では実ディレクトリのため、個別にマウントする
     for (const dir of ['/bin', '/lib', '/lib64', '/sbin']) {
         try {
             const target = fs.readlinkSync(dir);
@@ -960,14 +967,13 @@ function buildDefaultBwrapArgs() {
     return args;
 }
 
-// Mount modes as the app sends them: a base access level ("ro", "rw",
-// "rwd"), with "+hide" appended when the folder holds protected
-// subpaths and "+hide+glob" when one of those is a leaf glob. Only the
-// base picks the bind type, so "ro+hide" must stay read-only. A missing
-// mode keeps the old read-write default; an unrecognized one fails
-// closed to read-only.
+// アプリが送るマウントモード: 基本のアクセスレベル ("ro"、"rw"、"rwd") に、
+// フォルダが保護対象のsubpathを持つ場合は"+hide"、その中にleaf globがある場合は"+hide+glob"が付く
+// bindの種類は基本のレベルのみで決まるため、"ro+hide"は読み取り専用のまま扱う
+// モードがない場合は従来の読み書き可能を既定にし、認識できないモードは安全側の読み取り専用にする
 const MOUNT_MODE_BASES = new Set(['ro', 'rw', 'rwd']);
 
+/** @brief マウントモードをbindの種類と基本レベルに変換する */
 function parseMountMode(mode) {
     if (mode === undefined || mode === null || mode === '') {
         return { bindType: '--bind', base: 'rw', known: true };
@@ -983,8 +989,10 @@ function parseMountMode(mode) {
     };
 }
 
-// A leaf glob from the app's protected-subpath list: "*" and "?" only,
-// matched case-insensitively like the app's own classifier.
+/**
+ * @brief アプリの保護subpath一覧のleaf globを正規表現にする
+ * @note 特殊文字は"*"と"?"のみで、アプリの判定と同じく大文字と小文字を区別しない
+ */
 function leafGlobToRegExp(glob) {
     const body = glob.split('').map((c) => {
         if (c === '*') return '[^/]*';
@@ -995,22 +1003,21 @@ function leafGlobToRegExp(glob) {
 }
 
 /**
- * Build the bwrap args that hide a mount's protected subpaths, the
- * "hide" list the app computes for every granted folder (credential
- * stores, keys, browser profiles). Each entry is relative to the mount
- * root: { path } for a fixed location, or { path, match: "leaf-glob" }
- * where the last segment is a glob. A protected directory is covered by
- * an empty read-only tmpfs and a protected file by /dev/null. Paths are
- * resolved on the host first, so a symlink inside the mount is hidden
- * where it lands; one that leaves the mount is not reachable through
- * this mount and is skipped.
+ * @brief マウント内の保護対象のsubpathを隠すbwrap引数を作成する
  *
- * Returns { ok: true, args, hidden } or { ok: false, reason }. A
- * malformed entry fails the whole mount, mirroring the app, which does
- * not mount a folder whose protected list it could not compute.
+ * アプリは許可した全フォルダについて、隠す対象のhide一覧 (認証情報の保存先、鍵、ブラウザのプロファイル) を計算する
+ * 各項目はマウントのルートからの相対で、固定の場所は{ path }、
+ * 末尾の要素がglobのものは{ path, match: "leaf-glob" }
+ * 保護対象のディレクトリは空の読み取り専用tmpfsで、ファイルは/dev/nullで覆う
+ * パスは先にホスト上で解決するため、マウント内のシンボリックリンクはリンク先を隠す
+ * マウント外へ出るリンクはこのマウントからは到達できないため飛ばす
  *
- * fsApi (lstatSync, statSync, realpathSync, readdirSync) is injectable
- * for tests.
+ * 不正な項目が1つでもある場合はマウント全体を失敗にする
+ * (アプリも保護一覧を計算できなかったフォルダはマウントしない)
+ *
+ * fsApi (statSync、realpathSync、readdirSync) はテスト用に差し替えられる
+ *
+ * @returns { ok: true, args, hidden }または{ ok: false, reason }
  */
 function buildHideArgs(hostRoot, guestRoot, hide, fsApi = fs) {
     if (hide === undefined || hide === null) {
@@ -1046,7 +1053,7 @@ function buildHideArgs(hostRoot, guestRoot, hide, fsApi = fs) {
         let names = [];
         try {
             names = fsApi.readdirSync(path.join(hostRoot, dirRel));
-        } catch (_) { /* no such directory: nothing to hide */ }
+        } catch (_) { /* ディレクトリがない: 隠すものはない */ }
         for (const n of names) {
             if (re.test(n)) wanted.add(dirRel ? `${dirRel}/${n}` : n);
         }
@@ -1067,10 +1074,10 @@ function buildHideArgs(hostRoot, guestRoot, hide, fsApi = fs) {
         try {
             real = fsApi.realpathSync(path.join(hostRoot, rel));
         } catch (_) {
-            continue; // absent or dangling: nothing to read
+            continue; // 存在しないかリンク先がない: 読めるものはない
         }
         if (real === realRoot || !real.startsWith(realRoot + path.sep)) {
-            continue; // lands outside this mount
+            continue; // このマウントの外に解決される
         }
         const inside = path.relative(realRoot, real);
         if (seen.has(inside)) continue;
@@ -1078,7 +1085,7 @@ function buildHideArgs(hostRoot, guestRoot, hide, fsApi = fs) {
         try {
             isDir = fsApi.statSync(real).isDirectory();
         } catch (_) {
-            continue; // removed since realpath: nothing to read
+            continue; // realpathの後に削除された: 読めるものはない
         }
         seen.add(inside);
         resolvedEntries.push({ inside, isDir, real });
@@ -1103,6 +1110,7 @@ function buildHideArgs(hostRoot, guestRoot, hide, fsApi = fs) {
     return { ok: true, args, hidden };
 }
 
+/** @brief spawn直前にホストのマウント元を再検証し、解決後のパスを返す */
 function revalidateHostMount(hostPath, fsApi) {
     const api = fsApi || fs;
     if (typeof hostPath !== 'string' || !hostPath || !path.isAbsolute(hostPath)) {
@@ -1128,10 +1136,11 @@ function revalidateHostMount(hostPath, fsApi) {
         if (st.isDirectory()) {
             return { valid: true, realPath: real };
         }
-    } catch (_) { /* not an existing directory */ }
+    } catch (_) { /* 既存のディレクトリではない */ }
     return { valid: false, reason: `outside $HOME and not an existing directory: ${real}` };
 }
 
+/** @brief マウント元をfdで開き、開いた実体が検証したパスと一致することを確かめる */
 function openMountFd(realPath, fsApi) {
     const api = fsApi || fs;
     let st = null;
@@ -1172,6 +1181,7 @@ function openMountFd(realPath, fsApi) {
 
 let _bindFdSupportCache = null;
 
+/** @brief bwrapが--bind-fdに対応しているかを判定する (結果はキャッシュする) */
 function bwrapSupportsBindFd() {
     if (_bindFdSupportCache === null) {
         let help;
@@ -1187,10 +1197,12 @@ function bwrapSupportsBindFd() {
     return _bindFdSupportCache;
 }
 
+/** @brief --bind-fd対応の判定結果を差し替える (テスト用、undefinedで未判定に戻す) */
 function _setBwrapBindFdCache(value) {
     _bindFdSupportCache = value === undefined ? null : !!value;
 }
 
+/** @brief 接続フォルダのbwrap引数と、子プロセスへ渡すfdの一覧を作成する */
 function buildSessionMountArgs(mountRecords, sessionMnt, opts) {
     const o = opts || {};
     const fsApi = o.fsApi || fs;
@@ -1245,6 +1257,7 @@ const DEFAULT_FLAG_ARITY = {
     '--tmpfs': 1, '--dev': 1, '--proc': 1, '--ro-bind': 2, '--symlink': 2,
 };
 
+/** @brief 既定のbwrap引数に、無効化と追加マウントのユーザ設定を反映する */
 function mergeBwrapArgs(defaultArgs, config) {
     const result = [];
     const disabled = new Set(
@@ -1260,9 +1273,8 @@ function mergeBwrapArgs(defaultArgs, config) {
         i = end;
     }
 
-    // Pre-create each destination's parent inside the empty tmpfs root.
-    // --dir on the parent (not the destination itself) creates all missing
-    // intermediate directories without colliding with single-file binds.
+    // 空のtmpfsルート内に、各マウント先の親を先に作成する
+    // マウント先ではなく親に--dirを指定すると、単一ファイルのbindと衝突せずに不足する中間ディレクトリを全て作成する
     for (const [flag, mounts] of [
         ['--ro-bind', config.additionalROBinds],
         ['--bind', config.additionalBinds],
@@ -1280,9 +1292,9 @@ function mergeBwrapArgs(defaultArgs, config) {
 /**
  * @brief セッションに接続されたフォルダのファイルを読む
  *
- * セッションは接続フォルダにシンボリックリンクを作れるので、パスの文字列では
- * 判定せず、開いたファイルの実際の場所で判定する。開いた後に判定するため、
- * 判定と読み取りの間に差し替えられることもない。
+ * セッションは接続フォルダにシンボリックリンクを作成できるため、パスの文字列では判定せず、
+ * 開いたファイルの実際の場所で判定する
+ * 開いた後に判定するため、判定と読み取りの間に差し替えられることもない
  *
  * @param {string} filePath ホストの絶対パス
  * @param {object} mounts 接続名からhostPathとhideへの対応
@@ -1291,7 +1303,7 @@ function mergeBwrapArgs(defaultArgs, config) {
  */
 function readSessionFile(filePath, mounts, maxBytes) {
     const C = fs.constants;
-    // O_NONBLOCKは、FIFOを開いてデーモンが止まるのを防ぐ
+    // O_NONBLOCKは、FIFOを開く際にデーモンが停止することを防ぐ
     const fd = fs.openSync(filePath, C.O_RDONLY | C.O_NONBLOCK);
     try {
         const real = fs.readlinkSync(`/proc/self/fd/${fd}`);
@@ -1318,19 +1330,19 @@ function readSessionFile(filePath, mounts, maxBytes) {
 }
 
 // ============================================================
-// LocalBackend — Shared logic for host-local backends
+// LocalBackend: ホスト上で動くbackendの共通処理
 // ============================================================
 
 /**
- * Common base for backends that run processes locally (Host and Bwrap).
- * Provides shared implementations of process management, file I/O,
- * SDK installation, and lifecycle methods. Subclasses implement
- * spawn(), and BwrapBackend also remembers mounts for the next spawn.
+ * @brief ホスト上でプロセスを実行するbackend (HostとBwrap) の共通の基底クラス
  *
- * emitEvent broadcasts events (stdout, stderr, exit, error,
- * networkStatus, etc.) to subscribers.
+ * プロセス管理、ファイル入出力、SDKの導入、ライフサイクルの共通実装を提供する
+ * サブクラスはspawn()を実装し、BwrapBackendは次のspawnに向けてマウントも記憶する
+ *
+ * emitEventはイベント (stdout、stderr、exit、error、networkStatus等) を購読者へ配信する
  */
 class LocalBackend {
+    /** @brief 状態とイベントの配信先を初期化する */
     constructor(emitEvent, backendName, killSignal) {
         this.emitEvent = emitEvent;
         this.backendName = backendName;
@@ -1340,21 +1352,22 @@ class LocalBackend {
         this.sdkBinaryPath = null;
         this.processes = new Map();
         this.approvedOauthToken = null;
-        // readFileで読めるフォルダ。アプリはreadFileではセッション名、
-        // mountPathではspawnのidを送るので、同じ対応を両方から引けるようにする
+        // readFileで読めるフォルダ
+        // アプリはreadFileではセッション名、mountPathではspawnのidを送るため、同じ対応を両方から引く
         this.sessionMounts = new Map();
     }
 
-    // hostとbwrapには、適用する設定がない
+    /** @brief 何もしない (hostとbwrapには適用する設定がない) */
     async init() {}
 
+    /** @brief 起動済みの状態にして接続を通知する */
     async startVM() {
         if (this.running) {
             log(`${this.backendName}: already running`);
             return {};
         }
 
-        // 起動するVMはないので、直ちに接続済みにする
+        // 起動するVMはないため、直ちに接続済みにする
         this.running = true;
         this.guestConnected = true;
         this.emitEvent({ type: 'networkStatus', status: 'connected' });
@@ -1362,6 +1375,7 @@ class LocalBackend {
         return {};
     }
 
+    /** @brief 全ての子プロセスを終了して切断状態にする */
     async stopVM() {
         log(`${this.backendName}: stopVM`);
         this._killAllProcesses(this.killSignal);
@@ -1369,12 +1383,13 @@ class LocalBackend {
         return {};
     }
 
+    /** @brief 接続フォルダを検証して登録し、ホストのパスを返す */
     async mountPath(params) {
         const { subpath, mountName } = params;
         log(`${this.backendName} mountPath: ${mountName} -> ${subpath}`);
         const check = validateSessionMount(subpath);
         if (!check.valid) {
-            // throwした内容はアプリに{ success: false, error }で返る
+            // throwした内容は{ success: false, error }としてアプリに返る
             throw new Error(`mountPath rejected: ${check.reason}`);
         }
         if (check.offHome) {
@@ -1384,28 +1399,31 @@ class LocalBackend {
         return { guestPath: check.hostPath };
     }
 
+    /** @brief 起動状態を返す */
     isRunning() {
         return { running: this.running };
     }
 
+    /** @brief ゲストの接続状態を返す */
     isGuestConnected() {
         return { connected: this.guestConnected };
     }
 
     /**
-     * Spawn a local process. Subclasses call this with the resolved
-     * command and args to get consistent event wiring.
-     * @param {string} id - Process identifier
-     * @param {string} spawnCmd - Command to execute
-     * @param {string[]} spawnArgs - Arguments array
-     * @param {string} workDir - Working directory
-     * @param {object} env - Environment variables
+     * @brief ホスト上でプロセスを起動する
+     * @note サブクラスは解決済みのコマンドと引数を渡し、イベントの接続を共通化する
+     * @param {string} id プロセスの識別子
+     * @param {string} spawnCmd 実行するコマンド
+     * @param {string[]} spawnArgs 引数の配列
+     * @param {string} workDir 作業ディレクトリ
+     * @param {object} env 環境変数
+     * @param {number[]} [stdioExtra] 子プロセスへ追加で渡すfd
      */
     _spawnLocal(id, spawnCmd, spawnArgs, workDir, env, stdioExtra) {
         const stdio = Array.isArray(stdioExtra) && stdioExtra.length > 0
             ? ['pipe', 'pipe', 'pipe', ...stdioExtra]
             : ['pipe', 'pipe', 'pipe'];
-        // Nodeのエラー文は値ごと出すので、鍵やトークンがログに残る前に断る
+        // Nodeのエラー文は値ごと出力するため、鍵やトークンがログに残る前に拒否する
         for (const [name, value] of Object.entries(env)) {
             if (`${name}${value}`.includes('\0')) {
                 throw new Error('Environment variable '
@@ -1431,11 +1449,10 @@ class LocalBackend {
             }
         });
 
-        // ファイル記述子が枯渇した場合、Nodeは入出力のストリームを作成せず、
-        // 後からerrorを発行する
+        // ファイル記述子が枯渇した場合、Nodeは入出力のストリームを作成せず、後からerrorを発行する
         if (!proc.stdout) return proc;
 
-        // 読み取りの境界で分かれた多バイト文字は、次のデータと繋げて復号する
+        // 読み取りの境界で分かれたマルチバイト文字は、次のデータと結合して復号する
         proc.stdout.setEncoding('utf8');
         proc.stderr.setEncoding('utf8');
         proc.stdout.on('data', (data) => {
@@ -1466,8 +1483,8 @@ class LocalBackend {
      * @brief spawnする子プロセスの環境へOAuthトークンを入れる
      *
      * 優先順はアプリのenv(空文字を含む)、spawnのoauthToken、
-     * addApprovedOauthTokenで受けた値、デーモン起動時の環境。
-     * トークンはspawnのenvオプションだけで渡し、argvやログに載せない。
+     * addApprovedOauthTokenで受けた値、デーモン起動時の環境
+     * トークンはspawnのenvオプションのみで渡し、argvやログに載せない
      *
      * @param {object} env 子プロセスの環境 (直接書き換える)
      * @param {object} params spawnの引数
@@ -1482,16 +1499,15 @@ class LocalBackend {
     }
 
     /**
-     * Resolve the command and the session mounts for a spawn.
-     * Returns null and emits error events if command not found.
+     * @brief spawnに使用するコマンドとセッションのマウントを解決する
+     * @returns コマンドが見つからない場合はエラーイベントを発行してnull
      */
     _prepareSpawn(params) {
         const { id, name, command, additionalMounts } = params;
 
         log(`${this.backendName} spawn: id=${id}, name=${name}, command=${command}`);
 
-        // Validated mount records: spawn-time entries win, rejected ones
-        // never contribute their mode or hide (Finding #1).
+        // 検証済みのマウント記録: spawn時の項目が優先され、拒否した項目のmodeやhideは反映しない (Finding #1)
         const mountRecords = buildMountRecords(
             additionalMounts, this.mountBinds, this.mountOptions
         );
@@ -1539,6 +1555,7 @@ class LocalBackend {
         else mounts[key] = { hostPath, mode, hide };
     }
 
+    /** @brief 全ての子プロセスにシグナルを送り、記録を消す */
     _killAllProcesses(killSignal) {
         for (const [id, proc] of this.processes) {
             try {
@@ -1550,15 +1567,17 @@ class LocalBackend {
         this.processes.clear();
     }
 
+    /** @brief 切断状態にして、承認済みトークンと接続フォルダを破棄する */
     _setDisconnected() {
         this.running = false;
         this.guestConnected = false;
-        // クライアントはspawnのたびに承認し直すので、停止後は持ち越さない
+        // クライアントはspawnのたびに承認し直すため、停止後は持ち越さない
         this.approvedOauthToken = null;
         this.sessionMounts.clear();
         this.emitEvent({ type: 'networkStatus', status: 'disconnected' });
     }
 
+    /** @brief 指定されたプロセスにシグナルを送る (既定はSIGTERM) */
     async kill(params) {
         const { id, signal } = params;
         const proc = this.processes.get(id);
@@ -1572,6 +1591,7 @@ class LocalBackend {
         return {};
     }
 
+    /** @brief 指定されたプロセスの標準入力へ書き込む */
     async writeStdin(params) {
         const { id, data } = params;
         const proc = this.processes.get(id);
@@ -1581,10 +1601,12 @@ class LocalBackend {
         return {};
     }
 
+    /** @brief 指定されたプロセスが実行中かを返す */
     isProcessRunning(params) {
         return { running: !!this.processes.get(params.id) };
     }
 
+    /** @brief セッションの接続フォルダ内のファイルを読み込む */
     async readFile(params) {
         const { processId, filePath, maxBytes } = params;
         log(`${this.backendName} readFile: ${filePath}`);
@@ -1602,6 +1624,7 @@ class LocalBackend {
         return { content: readSessionFile(resolved, mounts, maxBytes) };
     }
 
+    /** @brief SDKのバイナリを解決して記憶する */
     async installSdk(params) {
         const { sdkSubpath, version } = params;
         log(`${this.backendName} installSdk: ${sdkSubpath}@${version}`);
@@ -1612,6 +1635,7 @@ class LocalBackend {
         return {};
     }
 
+    /** @brief 承認されたOAuthトークンを記憶する */
     async addApprovedOauthToken(params) {
         log(`${this.backendName}: addApprovedOauthToken`);
         if (isUsableToken(params?.token)) {
@@ -1620,14 +1644,16 @@ class LocalBackend {
         return {};
     }
 
-    // Local backends have no VM session images. Report the real host
-    // filesystem so the client's disk-pressure logic stays truthful,
-    // and keep session deletion/pruning structural no-ops.
+    // ホスト上のbackendにはVMのセッションイメージがない
+    // クライアントのディスク逼迫判定が正しく動くよう、実際のホストのファイルシステムを報告し、
+    // セッションの削除と整理は形式上の無操作にする
+    /** @brief ゲストがないため、ゲストへの応答は無視する */
     async sendGuestResponse(params) {
         log(`${this.backendName}: sendGuestResponse ignored (no guest)`);
         return {};
     }
 
+    /** @brief ホストのホームディレクトリがあるディスクの容量を返す */
     async getSessionsDiskInfo(params) {
         try {
             const st = fs.statfsSync(os.homedir());
@@ -1642,11 +1668,13 @@ class LocalBackend {
         }
     }
 
+    /** @brief セッションのディレクトリがないため、削除せずに空の結果を返す */
     async deleteSessionDirs(params) {
         log(`${this.backendName}: deleteSessionDirs ignored (no session dirs)`);
         return { deleted: [], errors: {} };
     }
 
+    /** @brief セッションのキャッシュがないため、整理せずに空の結果を返す */
     async pruneSessionCaches(params) {
         return {
             prunedSessions: [],
@@ -1658,19 +1686,22 @@ class LocalBackend {
 }
 
 // ============================================================
-// HostBackend — Run processes directly on host (no isolation)
+// HostBackend: ホスト上で直接プロセスを実行する (分離なし)
 // ============================================================
 
+/** @brief ホスト上で直接プロセスを実行するbackend */
 class HostBackend extends LocalBackend {
+    /** @brief 子プロセスの終了シグナルをSIGTERMにして初期化する */
     constructor(emitEvent) {
         super(emitEvent, 'HostBackend', 'SIGTERM');
     }
 
+    /** @brief ゲストのパスをホストのパスに変換してプロセスを起動する */
     async spawn(params) {
         const prepared = this._prepareSpawn(params);
         if (!prepared) return {};
 
-        // Translate VM guest paths in args, env, and cwd to host paths.
+        // 引数、env、cwd内のVMのゲストパスをホストのパスに変換する
         const { id, actualCommand, mountMap } = prepared;
         const args = cleanSpawnArgs(params.args || [], mountMap);
         const env = this._applyOauthToken(
@@ -1686,14 +1717,16 @@ class HostBackend extends LocalBackend {
 }
 
 // ============================================================
-// BwrapBackend — Bubblewrap namespace sandbox
+// BwrapBackend: bubblewrapの名前空間sandbox
 // ============================================================
 
+/** @brief bubblewrapの名前空間sandboxでプロセスを実行するbackend */
 class BwrapBackend extends LocalBackend {
+    /** @brief マウントの記憶とユーザのマウント設定を初期化する */
     constructor(emitEvent) {
         super(emitEvent, 'BwrapBackend', 'SIGKILL');
         this.mountBinds = new Map(); // mountName -> hostPath
-        // mountName -> { mode, hide } as sent with mountPath()
+        // mountName -> mountPath()で送られた{ mode, hide }
         this.mountOptions = new Map();
         this.bwrapMountsConfig = loadBwrapMountsConfig(null, log);
         const mc = this.bwrapMountsConfig;
@@ -1707,37 +1740,38 @@ class BwrapBackend extends LocalBackend {
         }
     }
 
+    /** @brief 記憶したマウントを破棄して停止する */
     async stopVM() {
         this.mountBinds.clear();
         this.mountOptions.clear();
         return super.stopVM();
     }
 
+    /** @brief マウントを構成し、bwrap内でコマンドを起動する */
     async spawn(params) {
         const prepared = this._prepareSpawn(params);
         if (!prepared) return {};
 
         const { id, name, actualCommand, mountRecords } = prepared;
 
-        // Guest paths (/sessions/...) exist inside our bwrap sandbox,
-        // so pass args and env through as-is (no guest->host translation).
+        // ゲストのパス (/sessions/...) はbwrap sandbox内に存在するため、
+        // 引数とenvは変換せずにそのまま渡す (ゲストからホストへの変換はしない)
         const rawArgs = params.args || [];
         const mergedEnv = this._applyOauthToken(
             buildBaseSpawnEnv(params.env), params);
-        // In the VM, /sessions/<name> is the session user's home and the
-        // app tells the model to reach connected folders at
-        // $HOME/mnt/<folder>. The host HOME inherited from the daemon is
-        // an empty directory here, so use the session home unless the
-        // app sent HOME itself.
+        // VMでは/sessions/<name>がセッションユーザのホームで、
+        // アプリは接続フォルダに$HOME/mnt/<folder>でアクセスするようモデルに伝える
+        // デーモンから継承したホストのHOMEはここでは空のディレクトリのため、
+        // アプリがHOMEを送らない場合はセッションのホームを使用する
         if (params.env?.HOME === undefined) {
             mergedEnv.HOME = `/sessions/${name}`;
         }
 
         const defaultBwrapArgs = buildDefaultBwrapArgs();
 
-        // Preserve DNS resolution: /etc/resolv.conf is often a symlink
-        // to /run/systemd/resolve/stub-resolv.conf which --tmpfs /run
-        // wipes out. Bind-mount the resolved target back in.
+        // DNS解決を維持する: /etc/resolv.confは/run/systemd/resolve/stub-resolv.confへの
+        // シンボリックリンクであることが多く、--tmpfs /runで消える
+        // 解決後のリンク先を改めてbind mountする
         try {
             const resolvedConf = fs.realpathSync('/etc/resolv.conf');
             if (resolvedConf.startsWith('/run/')) {
@@ -1748,24 +1782,23 @@ class BwrapBackend extends LocalBackend {
             log('BwrapBackend: could not resolve /etc/resolv.conf:', e.message);
         }
 
-        // Merge user-configured mounts (disable overrides + additional mounts)
+        // ユーザ設定のマウントを反映する (無効化の上書きと追加マウント)
         const bwrapArgs = mergeBwrapArgs(defaultBwrapArgs, this.bwrapMountsConfig);
 
-        // Create home directory (needed for ~ expansion) but don't
-        // expose real home contents. Must come before any --ro-bind of
-        // subdirectories inside $HOME (e.g. the SDK binary path),
-        // otherwise bwrap processes --dir after the bind and shadows it.
+        // ホームディレクトリを作成する (~の展開に必要) が、実際のホームの内容は公開しない
+        // $HOME内のサブディレクトリ (SDKのバイナリのパス等) の--ro-bindより前に置く必要がある
+        // 後に置くと、bwrapがbindの後に--dirを処理してbindを隠す
         const homeDir = os.homedir();
         bwrapArgs.push('--dir', homeDir);
 
-        // Bind the SDK binary read-only
+        // SDKのバイナリを読み取り専用でbindする
         const sdkDir = path.dirname(actualCommand);
         bwrapArgs.push('--ro-bind', sdkDir, sdkDir);
 
-        // Create /sessions/<name>/mnt/ guest path structure and mount
-        // host directories at guest paths, matching the KVM backend
-        // layout. The claude-code-vm binary translates all paths to
-        // /sessions/ internally, so these must exist inside the sandbox.
+        // /sessions/<name>/mnt/のゲストパス構造を作成し、
+        // KVM backendと同じ配置でホストのディレクトリをゲストのパスにマウントする
+        // claude-code-vmのバイナリは内部で全てのパスを/sessions/に変換するため、
+        // sandbox内に存在する必要がある
         const sessionMnt = `/sessions/${name}/mnt`;
         bwrapArgs.push('--dir', `/sessions/${name}`);
         bwrapArgs.push('--dir', sessionMnt);
@@ -1783,7 +1816,7 @@ class BwrapBackend extends LocalBackend {
                         fs.unlinkSync(rec.hostPath);
                     }
                 }
-            } catch { /* ENOENT is fine — path doesn't exist yet */ }
+            } catch { /* ENOENTは問題ない: パスはまだ存在しない */ }
             try {
                 if (!fs.existsSync(rec.hostPath)) {
                     if (!isUnderHome(rec.hostPath)) {
@@ -1799,7 +1832,7 @@ class BwrapBackend extends LocalBackend {
             }
         }
 
-        // Spawn-time revalidation plus optional --bind-fd hardening.
+        // spawn時の再検証と、対応していれば--bind-fdによる堅牢化をする
         const supportsFd = bwrapSupportsBindFd();
         const built = buildSessionMountArgs(mountRecords, sessionMnt, {
             fsApi: fs, supportsFd, firstFd: 3, logFn: log,
@@ -1808,7 +1841,7 @@ class BwrapBackend extends LocalBackend {
         const boundMounts = built.boundMounts;
         const stdioExtra = built.fdList.map((e) => e.hostFd);
 
-        // Namespace isolation + actual command
+        // 名前空間の分離と実際のコマンド
         bwrapArgs.push(
             '--unshare-pid',
             '--die-with-parent',
@@ -1818,7 +1851,7 @@ class BwrapBackend extends LocalBackend {
             ...rawArgs,
         );
 
-        // Use the primary user mount as cwd (first non-dotfile, non-uploads mount)
+        // ユーザの主マウントをcwdにする (ドット始まりとuploadsを除く最初のマウント)
         const primaryMount = findPrimaryMount(boundMounts);
         const guestWorkDir = primaryMount
             ? `${sessionMnt}/${primaryMount}`
@@ -1827,8 +1860,8 @@ class BwrapBackend extends LocalBackend {
         log(`BwrapBackend spawn: bwrap args=${JSON.stringify(bwrapArgs)}`);
         log(`BwrapBackend spawn: cwd=${guestWorkDir}`);
 
-        // Use host-side cwd for Node's spawn (guest paths don't exist
-        // on host). bwrap --chdir sets the actual cwd inside the sandbox.
+        // Nodeのspawnにはホスト側のcwdを使用する (ゲストのパスはホストに存在しない)
+        // sandbox内の実際のcwdはbwrapの--chdirで設定する
         try {
             this._spawnLocal(id, 'bwrap',
                 ['--chdir', guestWorkDir, ...bwrapArgs],
@@ -1841,15 +1874,15 @@ class BwrapBackend extends LocalBackend {
         return {};
     }
 
+    /** @brief マウントを反映し、次のspawnのbindに向けて記憶する */
     async mountPath(params) {
         const result = await super.mountPath(params);
-        // Store for --bind on next spawn, with the mode and protected
-        // subpaths the app sent, so the bind is not left read-write and
-        // unfiltered.
+        // 次のspawnの--bindに向けて、アプリが送ったmodeと保護対象のsubpathも記憶する
+        // (bindが読み書き可能でfilterなしのままになることを防ぐ)
         const { subpath, mountName, mode, hide } = params;
         const key = mountName || subpath;
         if (mode === 'off') {
-            // 接続の解除。次のspawnでbindしない
+            // 接続の解除: 次のspawnでbindしない
             this.mountBinds.delete(key);
             this.mountOptions.delete(key);
         } else {
@@ -1861,24 +1894,25 @@ class BwrapBackend extends LocalBackend {
 }
 
 // ============================================================
-// KvmBackend — QEMU/KVM virtual machine
+// KvmBackend: QEMU/KVMの仮想マシン
 // ============================================================
 
 const VM_BASE_DIR = path.join(os.homedir(), '.local/share/claude-desktop/vm');
 const VM_SESSION_DIR = path.join(VM_BASE_DIR, 'sessions');
-const VSOCK_GUEST_PORT = 51234;  // 0xC822 — matches guest sdk-daemon
+const VSOCK_GUEST_PORT = 51234;  // 0xC822: ゲストのsdk-daemonと一致する
 const HOST_SHARE_MOUNT_TAG = 'claudeshared';
 const QMP_CAPABILITIES = JSON.stringify({ execute: 'qmp_capabilities' });
 
-/** Event types forwarded from the guest sdk-daemon to subscribers. */
+/** ゲストのsdk-daemonから購読者へ転送するイベント種別 */
 const FORWARDED_EVENTS = new Set([
     'stdout', 'stderr', 'exit', 'networkStatus', 'apiReachability',
     'ready', 'startupStep',
 ]);
 
+/** @brief 未検証のゲストRPCに対する未対応エラーを作成する */
 function unverifiedGuestRpcError(method) {
-    // The client classifies a reply as unsupported only when it starts with
-    // the registered-handler marker; keep the reason for logs and doctors.
+    // クライアントはhandler未登録の目印で始まる応答のみを未対応と分類する
+    // ログとdoctor向けに理由も残す
     return new Error(
         `handler not registered: ${method}`
         + ' (unsupported on KVM backend: guest wire protocol unverified)'
@@ -1888,8 +1922,8 @@ function unverifiedGuestRpcError(method) {
 /**
  * @brief ゲストのイベントをアプリが読む形にそろえる
  *
- * ゲストの終了通知は終了コードをcodeで送るが、アプリはexitCodeだけを
- * 読むため、そのままでは終了コードが失われる。
+ * ゲストの終了通知は終了コードをcodeで送るが、アプリはexitCodeのみを読むため、
+ * そのままでは終了コードが失われる
  *
  * @param {object} event ゲストから届いたイベント
  * @returns {object} アプリへ送るイベント
@@ -1903,11 +1937,11 @@ function normalizeGuestEvent(event) {
 /**
  * @brief アプリのsubpathを検証し、ゲストに渡す'/'起点の相対パスにする
  *
- * ゲストは共有をnosymfollowでマウントするので、ホスト側でsymlinkを
- * 解決したパスを渡す (/home -> /var/homeの環境でも開けるようにする)。
+ * ゲストは共有をnosymfollowでマウントするため、ホスト側でsymlinkを解決したパスを渡す
+ * (/home -> /var/homeの環境にも対応する)
  *
  * @param {string} subpath '/'からの相対パス
- * @returns {{subpath?: string, reason?: string}} 失敗時はreasonだけを持つ
+ * @returns {{subpath?: string, reason?: string}} 失敗時はreasonのみを持つ
  */
 function guestShareSubpath(subpath) {
     const check = validateSessionMount(subpath);
@@ -1919,7 +1953,7 @@ function guestShareSubpath(subpath) {
  * @brief アプリが配布するVHDXを、QEMUで使用するqcow2に変換する
  * @param {string} vhdxPath 変換元
  * @param {string} qcow2Path 変換先
- * @param {string} label エラー文に出す対象の名前
+ * @param {string} label エラー文に表示する対象の名前
  * @param {number} [timeout] 上限 (ミリ秒)
  */
 function convertVhdx(vhdxPath, qcow2Path, label, timeout = 300000) {
@@ -1935,7 +1969,9 @@ function convertVhdx(vhdxPath, qcow2Path, label, timeout = 300000) {
     log(`KvmBackend: ${label} conversion complete`);
 }
 
+/** @brief QEMU/KVMの仮想マシンでプロセスを実行するbackend */
 class KvmBackend {
+    /** @brief 状態とタイムアウトの既定値を初期化する */
     constructor(emitEvent) {
         this.emitEvent = emitEvent;
         this.config = { memoryMB: 8192, cpuCount: 4 };
@@ -1951,10 +1987,9 @@ class KvmBackend {
         this.guestReady = false;
         this.guestStarted = false; // startVMが完了したか
         this._qmpClient = null;
-        this.processes = new Map(); // id -> bridge connection state
-        // Bounded so a QEMU that never answers QMP, or a guest that never
-        // connects, cannot pin the lifecycle queue forever. Tests override
-        // these to small values.
+        this.processes = new Map(); // id -> bridge接続の状態
+        // QEMUがQMPに応答しない場合やゲストが接続しない場合に、
+        // ライフサイクルのキューを永久に塞がないよう上限を設ける (テストは小さい値に差し替える)
         this.qmpConnectTimeout = 30000;
         this.qmpCommandTimeout = 10000;
         this.qmpInitialDelay = 500;
@@ -1964,6 +1999,7 @@ class KvmBackend {
         this._startupAbort = null;
     }
 
+    /** @brief 起動の取り消しを通知するトークンを作成する */
     _cancelToken() {
         const token = { cancelled: false, cancelHandlers: new Set() };
         token.onCancel = (handler) => {
@@ -1984,32 +2020,37 @@ class KvmBackend {
         return token;
     }
 
+    /** @brief 起動中の取り消しトークンを発行する */
     _beginStartup() {
         this._startupAbort = this._cancelToken();
         return this._startupAbort;
     }
 
+    /** @brief 起動の取り消しトークンを解除する */
     _endStartup(token) {
         if (this._startupAbort === token) this._startupAbort = null;
     }
 
+    /** @brief 進行中の起動を取り消す */
     requestStop() {
         const token = this._startupAbort;
         if (token) token.cancel();
     }
 
+    /** @brief 起動が取り消されていればエラーを送出する */
     _throwIfStartupCancelled(startup) {
         if (startup.cancelled) {
             throw new Error('VM startup cancelled');
         }
     }
 
-    // Cancellation-aware delay: a stop wakes the virtiofsd socket wait
-    // immediately instead of leaving it to run out its full timeout.
+    // 取り消しに反応する待機: 停止時はタイムアウトまで待機せず、virtiofsdのソケット待機を直ちに解除する
+    /** @brief 指定時間を待機する (取り消し可能) */
     _waitStartupDelay(startup, ms) {
         return new Promise((resolve) => {
             let settled = false;
             let off = () => {};
+            /** @brief タイマーと取り消し監視を解除して、1度のみ解決する */
             const finish = () => {
                 if (settled) return;
                 settled = true;
@@ -2022,6 +2063,7 @@ class KvmBackend {
         });
     }
 
+    /** @brief 設定を反映し、VMディレクトリの準備とVHDXの変換をする */
     async init(config) {
         if (config.memoryMB !== undefined) {
             this.config.memoryMB = config.memoryMB;
@@ -2030,12 +2072,11 @@ class KvmBackend {
             this.config.cpuCount = config.cpuCount;
         }
 
-        // Ensure VM directory exists
+        // VMディレクトリを用意する
         fs.mkdirSync(VM_BASE_DIR, { recursive: true });
 
-        // Convert VHDX to qcow2 if present in VM_BASE_DIR (manual
-        // placement). The main conversion happens in startVM() using
-        // the app-provided bundlePath.
+        // VM_BASE_DIRにVHDXがあればqcow2に変換する (手動配置)
+        // 主な変換はstartVM()がアプリ指定のbundlePathに対して実行する
         const vhdxPath = path.join(VM_BASE_DIR, 'rootfs.vhdx');
         const qcow2Path = path.join(VM_BASE_DIR, 'rootfs.qcow2');
         if (fs.existsSync(vhdxPath) && !fs.existsSync(qcow2Path)) {
@@ -2045,22 +2086,24 @@ class KvmBackend {
         log('KvmBackend configured:', this.config);
     }
 
+    /** @brief ゲストのCIDを順番に割り当てて返す */
     _allocateCid() {
-        // Allocate a unique guest CID starting at 3 (0-2 are reserved)
-        // Check /dev/vhost-vsock is available and pick next free CID
+        // 3から始まる一意なゲストCIDを割り当てる (0-2は予約済み)
+        // 次の番号はcidFileに保存する
         let cid = 3;
         const cidFile = path.join(VM_BASE_DIR, '.next_cid');
         try {
             cid = parseInt(fs.readFileSync(cidFile, 'utf8').trim(), 10);
             if (isNaN(cid) || cid < 3) cid = 3;
         } catch (_) {
-            // First run, start at 3
+            // 初回は3から始める
         }
         const next = cid >= 65535 ? 3 : cid + 1;
         fs.writeFileSync(cidFile, String(next));
         return cid;
     }
 
+    /** @brief VMを起動し、失敗や取り消しの場合は後片付けする */
     async startVM(params) {
         if (this.running) {
             log('KvmBackend: already running');
@@ -2070,9 +2113,8 @@ class KvmBackend {
         try {
             return await this._startVMWithToken(params, startup);
         } catch (e) {
-            // Reclaim QEMU/helpers/session immediately, whether the start
-            // was cancelled or failed; a queued stop still runs afterwards
-            // and becomes a no-op.
+            // 起動が取り消された場合も失敗した場合も、QEMU、補助プロセス、セッションを直ちに回収する
+            // キューに入ったstopは後で実行され、無操作になる
             try {
                 this.forceCleanup();
             } catch (cleanupError) {
@@ -2085,6 +2127,7 @@ class KvmBackend {
         }
     }
 
+    /** @brief 取り消しを確認しながらVMの起動手順を実行する */
     async _startVMWithToken(params, startup) {
         this._throwIfStartupCancelled(startup);
 
@@ -2097,10 +2140,9 @@ class KvmBackend {
             step: 'prepare_session', status: 'running',
         });
 
-        // The app downloads VM images (rootfs.vhdx, vmlinuz, initrd)
-        // to bundlePath (~/.config/Claude/vm_bundles/claudevm.bundle/).
-        // Convert VHDX to qcow2 if needed (the app downloads VHDX
-        // format using the win32 manifest entries).
+        // アプリはVMイメージ (rootfs.vhdx、vmlinuz、initrd) を
+        // bundlePath (~/.config/Claude/vm_bundles/claudevm.bundle/) にダウンロードする
+        // 必要に応じてVHDXをqcow2に変換する (アプリはwin32のmanifest項目によりVHDX形式でダウンロードする)
         const bundleDir = params.bundlePath || VM_BASE_DIR;
         const vhdxPath = path.join(bundleDir, 'rootfs.vhdx');
         const qcow2Path = path.join(bundleDir, 'rootfs.qcow2');
@@ -2111,7 +2153,7 @@ class KvmBackend {
 
         this._throwIfStartupCancelled(startup);
 
-        // Fall back: check VM_BASE_DIR if bundle has no rootfs
+        // fallback: bundleにrootfsがなければVM_BASE_DIRを確認する
         const basePath = fs.existsSync(qcow2Path)
             ? qcow2Path
             : path.join(VM_BASE_DIR, 'rootfs.qcow2');
@@ -2120,8 +2162,8 @@ class KvmBackend {
                 `rootfs not found in ${bundleDir} or ${VM_BASE_DIR}`);
         }
 
-        // ゲストはvirtiofsとsmol-binがないと再起動を繰り返すだけなので、
-        // 何かを起動する前に確かめて理由を返す
+        // ゲストはvirtiofsとsmol-binがないと再起動を繰り返すのみのため、
+        // 何かを起動する前に確認して理由を返す
         const virtiofsdBin = findVirtiofsd();
         if (!virtiofsdBin) {
             throw new Error('virtiofsd not found: the KVM backend needs it '
@@ -2129,6 +2171,7 @@ class KvmBackend {
                 + 'package or set COWORK_VM_VIRTIOFSD_BIN.');
         }
         const smolDirs = [bundleDir, VM_BASE_DIR];
+        /** @brief smol-bin.qcow2が存在する最初のパスを返す */
         const findSmolBin = () => smolDirs
             .map(d => path.join(d, 'smol-bin.qcow2'))
             .find(p => fs.existsSync(p));
@@ -2140,12 +2183,12 @@ class KvmBackend {
 
         this._throwIfStartupCancelled(startup);
 
-        // Create session directory
+        // セッションディレクトリを作成する
         const sessionId = crypto.randomUUID();
         this.sessionDir = path.join(VM_SESSION_DIR, sessionId);
         fs.mkdirSync(this.sessionDir, { recursive: true });
 
-        // Create overlay disk
+        // overlayディスクを作成する
         const overlayPath = path.join(this.sessionDir, 'overlay.qcow2');
         this._throwIfStartupCancelled(startup);
         try {
@@ -2160,7 +2203,7 @@ class KvmBackend {
 
         this._throwIfStartupCancelled(startup);
 
-        // Allocate guest CID
+        // ゲストのCIDを割り当てる
         this.guestCid = this._allocateCid();
         this.monitorSock = path.join(this.sessionDir, 'qmp.sock');
         this.bridgeSock = path.join(this.sessionDir, 'bridge.sock');
@@ -2173,9 +2216,8 @@ class KvmBackend {
         await this._startVirtiofsd(virtiofsdBin, virtiofsSock, startup);
         this._throwIfStartupCancelled(startup);
 
-        // Build QEMU arguments
-        // vhost-user-fs-pci requires a shared memory backend. Use
-        // memory-backend-memfd with share=on.
+        // QEMUの引数を組み立てる
+        // vhost-user-fs-pciには共有メモリのbackendが必要なため、share=onのmemory-backend-memfdを使用する
         const qemuArgs = [
             '-enable-kvm',
             '-object', `memory-backend-memfd,id=mem,size=${memoryGB}G,share=on`,
@@ -2186,7 +2228,7 @@ class KvmBackend {
             '-nographic',
         ];
 
-        // Kernel and initrd (if available)
+        // カーネルとinitrd (存在する場合)
         if (fs.existsSync(vmlinuzPath)) {
             qemuArgs.push('-kernel', vmlinuzPath);
             if (fs.existsSync(initrdPath)) {
@@ -2197,12 +2239,12 @@ class KvmBackend {
             );
         }
 
-        // Disk (rootfs overlay → /dev/vda)
+        // ディスク (rootfsのoverlay → /dev/vda)
         qemuArgs.push(
             '-drive', `file=${overlayPath},format=qcow2,if=virtio`
         );
 
-        // Session disk (→ /dev/vdb, formatted by guest sdk-daemon)
+        // セッションディスク (→ /dev/vdb、ゲストのsdk-daemonがフォーマットする)
         const sessionDiskPath = path.join(this.sessionDir, 'sessiondata.qcow2');
         this._throwIfStartupCancelled(startup);
         try {
@@ -2217,15 +2259,15 @@ class KvmBackend {
             logError('KvmBackend: session disk creation failed:', e.message);
         }
 
-        // smol-bin disk (contains SDK binaries → /dev/vdc, detected
-        // by guest via blkid). The app copies smol-bin.vhdx from
-        // resources to bundleDir at startup. Convert to qcow2 if needed.
+        // smol-binディスク (SDKのバイナリを含む → /dev/vdc、ゲストはblkidで検出する)
+        // アプリは起動時にsmol-bin.vhdxをresourcesからbundleDirへコピーする
+        // 必要に応じてqcow2に変換する
         const smolQcow2 = path.join(bundleDir, 'smol-bin.qcow2');
         this._throwIfStartupCancelled(startup);
         if (fs.existsSync(smolVhdx) && !fs.existsSync(smolQcow2)) {
             try {
                 convertVhdx(smolVhdx, smolQcow2, 'smol-bin', 60000);
-            } catch (_) { /* 下で理由を返す */ }
+            } catch (_) { /* 失敗理由は後続で返す */ }
         }
         const smolBinPath = findSmolBin();
         if (!smolBinPath) {
@@ -2242,18 +2284,18 @@ class KvmBackend {
             '-device', `vhost-vsock-pci,guest-cid=${this.guestCid}`
         );
 
-        // QMP monitor
+        // QMPモニタ
         qemuArgs.push(
             '-qmp', `unix:${this.monitorSock},server,nowait`
         );
 
-        // Network
+        // ネットワーク
         qemuArgs.push(
             '-netdev', 'user,id=net0',
             '-device', 'virtio-net-pci,netdev=net0'
         );
 
-        // Host folder share device
+        // ホストのフォルダを共有するデバイス
         qemuArgs.push(
             '-chardev', `socket,id=virtiofs,path=${virtiofsSock}`,
             '-device',
@@ -2262,7 +2304,7 @@ class KvmBackend {
 
         this._throwIfStartupCancelled(startup);
 
-        // Start QEMU
+        // QEMUを起動する
         this.emitEvent({
             type: 'startupStep',
             step: 'start_vm', status: 'running',
@@ -2292,12 +2334,12 @@ class KvmBackend {
 
         this.running = true;
 
-        // Connect to QMP monitor and send capabilities
+        // QMPモニタに接続してcapabilitiesを送信する
         await this._connectQmp(startup);
         this._throwIfStartupCancelled(startup);
 
-        // Wait for guest sdk-daemon to connect via vsock bridge
-        // (_waitForGuest starts both the bridge server and socat listener)
+        // ゲストのsdk-daemonがvsock bridge経由で接続するまで待機する
+        // (_waitForGuestはbridgeサーバとsocatのlistenerの両方を起動する)
         this.emitEvent({
             type: 'startupStep',
             step: 'wait_for_guest', status: 'running',
@@ -2326,9 +2368,9 @@ class KvmBackend {
     /**
      * @brief ホストのフォルダをゲストへ共有するvirtiofsdを起動する
      *
-     * ゲストはアプリのsubpathを共有の起点に連結するので、起点は$HOMEでは
-     * なく'/'にする。引数は公式のcowork-linux-helperと同じにしている。
-     * アクセスできる範囲は、このデーモンのユーザ権限に限られる。
+     * ゲストはアプリのsubpathを共有の起点に連結するため、起点は$HOMEではなく'/'にする
+     * 引数は公式のcowork-linux-helperと同じである
+     * アクセスできる範囲は、このデーモンのユーザ権限に限られる
      *
      * @param {string} bin virtiofsdの絶対パス
      * @param {string} socketPath 作成させるソケットのパス
@@ -2366,12 +2408,12 @@ class KvmBackend {
     }
 
     /**
-     * @brief ゲストがセッションを受け付けるまで待つ
+     * @brief ゲストがセッションを受け付けるまで待機する
      *
-     * ゲストのデーモンは最初の接続の後、smol-binの更新を当てて再起動し、
-     * それから共有と/sessionsをマウントする。その前のspawnは失敗するので、
-     * /sessionsを調べるRPCが成功するまで繰り返す。
-     * 取り消されたときは何もせずに戻り、期限を過ぎたときは例外を投げる。
+     * ゲストのデーモンは最初の接続の後、smol-binの更新を適用して再起動し、
+     * その後で共有と/sessionsをマウントする
+     * マウント前のspawnは失敗するため、/sessionsを調べるRPCが成功するまで繰り返す
+     * 取り消された場合は何もせずに戻り、期限を過ぎた場合は例外を送出する
      *
      * @param {object} token 取り消し用のトークン (_cancelToken)
      * @param {number} deadline 打ち切る時刻 (ミリ秒)
@@ -2401,6 +2443,7 @@ class KvmBackend {
         }
     }
 
+    /** @brief QMPモニタに接続し、capabilitiesをネゴシエーションする (失敗しても解決する) */
     _connectQmp(token) {
         const timeout = this.qmpConnectTimeout;
         const start = Date.now();
@@ -2412,6 +2455,7 @@ class KvmBackend {
             let deadlineTimer = null;
             let offCancel = () => {};
 
+            /** @brief タイマーと取り消し監視を解除して、結果を1度のみ確定する */
             const finish = (ok, reason) => {
                 if (done) return;
                 done = true;
@@ -2429,6 +2473,7 @@ class KvmBackend {
                 resolve();
             };
 
+            /** @brief QMPソケットへの接続を1回試行する */
             const connect = () => {
                 if (done) return;
                 let client;
@@ -2442,6 +2487,7 @@ class KvmBackend {
                 current = client;
                 let qmpBuffer = '';
 
+                /** @brief 現在の接続を破棄して、再試行に進む */
                 const abandon = () => {
                     if (current !== client) return;
                     current = null;
@@ -2482,6 +2528,7 @@ class KvmBackend {
                 client.on('close', abandon);
             };
 
+            /** @brief 期限内なら再接続を予約し、期限超過なら失敗で終了する */
             const retry = () => {
                 if (done) return;
                 if (Date.now() - start >= timeout) {
@@ -2505,16 +2552,17 @@ class KvmBackend {
         });
     }
 
+    /** @brief ゲストの接続をbridge socketへ中継するsocatを起動する */
     _startVsockBridge() {
-        // The guest sdk-daemon connects TO the host (CID=2) on the vsock port.
-        // We listen on vsock and forward to a local Unix bridge socket so that
-        // _forwardToGuest can connect to the bridge to reach the guest daemon.
+        // ゲストのsdk-daemonはvsockポートでホスト (CID=2) へ接続する
+        // vsockで待ち受けてローカルのUnix bridge socketへ中継し、
+        // これにより_forwardToGuestがbridgeに接続してゲストのデーモンへ到達可能になる
         //
-        // Direction: guest → vsock:51234 → socat → bridge.sock
-        //            _forwardToGuest → bridge.sock → socat → vsock → guest
+        // 方向: ゲスト → vsock:51234 → socat → bridge.sock
+        //       _forwardToGuest → bridge.sock → socat → vsock → ゲスト
         //
-        // socat listens on the vsock port for the guest's outbound connection
-        // and bridges it to a Unix socket that we can use for bidirectional RPC.
+        // socatはvsockポートでゲストからの接続を待ち受け、
+        // 双方向RPCに使用するUnix socketへ中継する
         try {
             this.socatProcess = spawnProcess('socat', [
                 `VSOCK-LISTEN:${VSOCK_GUEST_PORT},reuseaddr,fork`,
@@ -2533,10 +2581,10 @@ class KvmBackend {
         }
     }
 
+    /** @brief bridge socketのサーバを起動し、ゲストの接続を受け付ける */
     _startBridgeServer() {
-        // Create a Unix socket server that accepts connections from socat
-        // (guest→vsock→socat→bridge.sock) and from _forwardToGuest.
-        // The first inbound connection from socat is the guest sdk-daemon.
+        // socat (ゲスト→vsock→socat→bridge.sock) と_forwardToGuestからの接続を受け付けるUnix socketサーバを作成する
+        // socatからの最初の着信接続がゲストのsdk-daemonである
         return new Promise((resolve) => {
             this._bridgeServer = net.createServer((conn) => {
                 if (!this.guestConnected) {
@@ -2549,7 +2597,7 @@ class KvmBackend {
                         this._handleGuestData(data);
                     });
 
-                    // errorの後には必ずcloseが来るので、状態はcloseで戻す
+                    // errorの後には必ずcloseが発生するため、状態はcloseで戻す
                     conn.on('error', (err) => {
                         logError('KvmBackend: guest connection error:', err.message);
                     });
@@ -2564,7 +2612,7 @@ class KvmBackend {
                         this._failPendingRequests('Guest connection closed');
                     });
 
-                    // 起動後につなぎ直したゲストは、準備ができたかを調べ直す
+                    // 起動後に再接続したゲストは、準備ができたかを改めて確認する
                     if (this.guestStarted) {
                         this._waitForGuestReady(connection,
                             Date.now() + this.guestWaitTimeout
@@ -2591,8 +2639,9 @@ class KvmBackend {
         });
     }
 
+    /** @brief ゲストから受信したメッセージを解析して振り分ける */
     _handleGuestData(data) {
-        // Parse and route incoming messages from guest sdk-daemon
+        // ゲストのsdk-daemonから受信したメッセージを解析して振り分ける
         this._guestBuffer = Buffer.concat([this._guestBuffer, data]);
         while (true) {
             const parsed = parseMessage(this._guestBuffer);
@@ -2600,17 +2649,17 @@ class KvmBackend {
             this._guestBuffer = parsed.remaining;
             const msg = parsed.message;
 
-            // Log all guest messages as decoded JSON for debugging
+            // デバッグ用に、全てのゲストメッセージを復号したJSONでログに記録する
             log('KvmBackend: guest message:', JSON.stringify(msg).substring(0, 500));
 
             if (FORWARDED_EVENTS.has(msg.type)) {
                 this._emitGuestEvent(msg);
             } else if (msg.type === 'event' && FORWARDED_EVENTS.has(msg.event)) {
-                // Guest sends {type:"event", event:"networkStatus", params:{...}}
+                // ゲストは{type:"event", event:"networkStatus", params:{...}}を送る
                 this._emitGuestEvent({ type: msg.event, ...msg.params });
             } else if (msg.type === 'response' || msg.success !== undefined) {
-                // Response to a request we sent — route to pending callback
-                // Guest sends {type:"response", id:"1", result:{success:true}}
+                // 送信したリクエストへの応答: 保留中のコールバックに渡す
+                // ゲストは{type:"response", id:"1", result:{success:true}}を送る
                 if (msg.error) {
                     log(`KvmBackend: guest response ERROR for id=${msg.id}:`, JSON.stringify(msg.error));
                 }
@@ -2627,12 +2676,14 @@ class KvmBackend {
         }
     }
 
+    /** @brief ゲストのイベントをアプリ向けに整えて配信する */
     _emitGuestEvent(event) {
         if (event.type === 'exit') this.processes.delete(event.id);
         this.emitEvent(normalizeGuestEvent(event));
     }
 
-    // 接続が切れた後に応答は届かないので、時間切れを待たずに失敗させる
+    // 接続が切れた後に応答は届かないため、時間切れを待機せずに失敗させる
+    /** @brief 保留中の全リクエストを失敗させる */
     _failPendingRequests(message) {
         const pending = this._pendingCallbacks;
         if (!pending) return;
@@ -2640,11 +2691,12 @@ class KvmBackend {
         for (const cb of pending.values()) cb({ error: { message } });
     }
 
+    /** @brief bridgeを起動し、ゲストの接続か期限か取り消しまで待機する */
     async _waitForGuest(token) {
         if (token.cancelled) return;
 
-        // Start the bridge Unix socket server, then start socat to listen on
-        // vsock. The guest sdk-daemon will connect after boot.
+        // bridgeのUnix socketサーバを起動してから、vsockで待ち受けるsocatを起動する
+        // ゲストのsdk-daemonは起動後に接続する
         const bridgeReady = this._startBridgeServer();
         this._startVsockBridge();
 
@@ -2652,6 +2704,7 @@ class KvmBackend {
             let settled = false;
             let offCancel = () => {};
 
+            /** @brief タイマーと取り消し監視を解除して、1度のみ解決する */
             const finish = () => {
                 if (settled) return;
                 settled = true;
@@ -2669,9 +2722,9 @@ class KvmBackend {
         });
     }
 
-    // The command owns the socket it was written to: a concurrent cleanup
-    // may destroy it and null `_qmpClient`, which must settle the command
-    // instead of leaving its timer to touch a missing client.
+    // コマンドは書き込んだsocketを保持する: 並行する後片付けがsocketを破棄して_qmpClientをnullにしても、
+    // タイマが存在しないclientに触れないよう、コマンドを確定させる必要がある
+    /** @brief QMPコマンドを送信して応答を返す */
     _sendQmpCommand(command) {
         return new Promise((resolve, reject) => {
             const client = this._qmpClient;
@@ -2682,6 +2735,7 @@ class KvmBackend {
 
             let responseBuffer = '';
             let timer = null;
+            /** @brief タイマーとリスナーを解除して、応答を確定する */
             const settle = (err, value) => {
                 clearTimeout(timer);
                 client.removeListener('data', onData);
@@ -2689,14 +2743,16 @@ class KvmBackend {
                 if (err) reject(err);
                 else resolve(value);
             };
+            /** @brief 受信データを蓄積し、JSONが完成した時点で確定する */
             const onData = (data) => {
                 responseBuffer += data.toString();
                 try {
                     settle(null, JSON.parse(responseBuffer));
                 } catch (_) {
-                    // Incomplete JSON, keep buffering
+                    // JSONが未完成のため、蓄積を続ける
                 }
             };
+            /** @brief 応答前の切断をエラーとして確定する */
             const onClose = () => {
                 settle(new Error('QMP connection closed'));
             };
@@ -2717,7 +2773,8 @@ class KvmBackend {
     /**
      * @brief 保留中のSDKをゲストに導入する
      *
-     * 保留はゲストが成功を返したときだけ消す。失敗は例外で伝える。
+     * 保留はゲストが成功を返した場合のみ消す
+     * 失敗は例外で伝える
      */
     async _ensureSdkInstalled() {
         const pending = this._pendingSdkInstall;
@@ -2729,6 +2786,7 @@ class KvmBackend {
         }
     }
 
+    /** @brief ゲストへリクエストを送り、応答を返す */
     _forwardToGuest(request, timeoutMs = 30000) {
         return new Promise((resolve, reject) => {
             if (!this._guestConn || !this.guestConnected) {
@@ -2736,7 +2794,7 @@ class KvmBackend {
                 return;
             }
 
-            // Assign a unique ID if not present, so we can match responses
+            // 応答の対応付けのため、IDがなければ一意なIDを割り当てる
             if (request.id === undefined) {
                 if (!this._nextRequestId) this._nextRequestId = 1;
                 request.id = String(this._nextRequestId++);
@@ -2762,9 +2820,9 @@ class KvmBackend {
             });
 
             try {
-                // Guest expects {type:"request", method:..., params:..., id:...}
+                // ゲストは{type:"request", method:..., params:..., id:...}の形式を想定する
                 const wireMsg = { type: 'request', ...request };
-                // paramsはトークンを含むので、ログには伏せた写しを出す
+                // paramsはトークンを含むため、ログには秘匿化したコピーを出力する
                 const { env: guestEnv, ...loggable } = wireMsg.params || {};
                 log('KvmBackend: forwarding to guest:',
                     JSON.stringify(redactSecrets(
@@ -2780,16 +2838,18 @@ class KvmBackend {
     }
 
     // シグナルで終了した場合、exitCodeはnullのままになる
+    /** @brief QEMUが実行中か返す */
     _isQemuRunning() {
         const qemu = this.qemuProcess;
         return !!qemu && qemu.exitCode === null && qemu.signalCode === null;
     }
 
-    // QEMUが終了するか、ms経過するまで待機する
+    /** @brief QEMUが終了するか、ms経過するまで待機する */
     _waitForQemuExit(ms) {
         if (!this._isQemuRunning()) return Promise.resolve();
         const qemu = this.qemuProcess;
         return new Promise((resolve) => {
+            /** @brief 終了の監視を解除して、待機を終える */
             const finish = () => {
                 clearTimeout(timer);
                 qemu.removeListener('exit', finish);
@@ -2800,11 +2860,12 @@ class KvmBackend {
         });
     }
 
+    /** @brief VMを停止して所有するリソースを解放する */
     async stopVM() {
         log('KvmBackend: stopVM');
         this.requestStop();
 
-        // 1. ACPI shutdown via QMP
+        // 1. QMPでACPIシャットダウンする
         try {
             await this._sendQmpCommand('system_powerdown');
             log('KvmBackend: ACPI shutdown sent');
@@ -2812,14 +2873,14 @@ class KvmBackend {
             log('KvmBackend: ACPI shutdown failed:', e.message);
         }
 
-        // 2. Wait up to 10s for QEMU to exit, then force quit via QMP
+        // 2. QEMUの終了を最大10秒待機してから、QMPで強制終了する
         await this._waitForQemuExit(10000);
         if (this._isQemuRunning()) {
             this._sendQmpCommand('quit').catch(() => {});
             await this._waitForQemuExit(3000);
         }
 
-        // 3. SIGKILL if still running
+        // 3. まだ実行中の場合はSIGKILLする
         if (this._isQemuRunning()) {
             try {
                 this.qemuProcess.kill('SIGKILL');
@@ -2829,13 +2890,13 @@ class KvmBackend {
             }
         }
 
-        // 4. Kill helper processes, close connections, remove session
+        // 4. 補助プロセスを終了し、接続を閉じて、セッションを削除する
         this._cleanupOwnedResources();
         return {};
     }
 
-    // Last-resort synchronous cleanup used when shutdown exceeds its
-    // deadline, and after a startup cancellation has settled.
+    // 停止が期限を超えた場合と、起動の取り消しが完了した後に使用する、最終手段の同期的な後片付け
+    /** @brief QEMUをSIGKILLして所有するリソースを解放する */
     forceCleanup() {
         log('KvmBackend: forcing cleanup of owned resources');
         if (this.qemuProcess) {
@@ -2848,7 +2909,9 @@ class KvmBackend {
         this._cleanupOwnedResources();
     }
 
+    /** @brief 所有するプロセス、接続、セッションを解放し、状態を初期化する */
     _cleanupOwnedResources() {
+        /** @brief objがあればmethodを呼び出し、例外は無視する */
         const cleanup = (obj, method) => {
             if (!obj) return;
             try { obj[method](); } catch (_) {}
@@ -2885,28 +2948,30 @@ class KvmBackend {
         this.emitEvent({ type: 'networkStatus', status: 'disconnected' });
     }
 
+    /** @brief VMが実行中か返す */
     isRunning() {
         return { running: this.running };
     }
 
+    /** @brief ゲストが接続済みで準備完了か返す */
     isGuestConnected() {
         return { connected: this.guestConnected && this.guestReady };
     }
 
+    /** @brief ゲストでプロセスを起動する */
     async spawn(params) {
         const { id } = params;
         log(`KvmBackend spawn: id=${id}, forwarding to guest`);
 
-        // Ensure SDK is installed in the guest before spawning
+        // 起動する前に、ゲストにSDKがインストール済みであることを確認する
         await this._ensureSdkInstalled();
 
         const { mounts, rejected } =
             this._guestMounts(params.additionalMounts);
         const guestParams = mounts
             ? { ...params, additionalMounts: mounts } : params;
-        // Events (stdout/stderr/exit) flow back through the single guest
-        // connection -> _handleGuestData, possibly before the reply, so
-        // the process is registered first.
+        // イベント (stdout/stderr/exit) は、単一のゲスト接続から_handleGuestDataに届き、
+        // 応答より先に届く場合があるため、先にプロセスを登録する
         this.processes.set(id, { remote: true });
         try {
             const result = await this._forwardToGuest({
@@ -2918,7 +2983,7 @@ class KvmBackend {
                 failedMounts: [...(result.failedMounts || []), ...rejected],
             };
         } catch (e) {
-            // アプリはエラー文で容量不足などを見分けるので、そのまま返す
+            // アプリはエラー文で容量不足等を見分けるため、そのまま返す
             this.processes.delete(id);
             logError(`KvmBackend: spawn failed: ${e.message}`);
             throw e;
@@ -2928,7 +2993,7 @@ class KvmBackend {
     /**
      * @brief spawnのマウント指定を検証し、ゲストに渡す形にする
      * @param {object} [additionalMounts] マウント名からpathとmodeへの対応
-     * @returns {{mounts: ?object, rejected: string[]}} 拒否した名前も返す
+     * @returns {{mounts: ?object, rejected: string[]}} ゲストに渡すマウントと、拒否した名前
      */
     _guestMounts(additionalMounts) {
         if (!additionalMounts) return { mounts: null, rejected: [] };
@@ -2946,6 +3011,7 @@ class KvmBackend {
         return { mounts, rejected };
     }
 
+    /** @brief ゲストのプロセスを終了する */
     async kill(params) {
         log(`KvmBackend kill: id=${params.id}`);
         try {
@@ -2956,9 +3022,10 @@ class KvmBackend {
         return {};
     }
 
+    /** @brief ゲストのプロセスの標準入力へ書き込む */
     async writeStdin(params) {
-        // Guest RPC treats stdin as a notification (fire-and-forget),
-        // not a request. Sending as type:"request" returns "unknown method".
+        // ゲストのRPCはstdinをリクエストではなく通知 (送りっぱなし) として扱う
+        // type:"request"で送ると"unknown method"が返る
         if (!this._guestConn || !this.guestConnected) {
             log('KvmBackend: writeStdin: guest not connected');
             return {};
@@ -2973,11 +3040,13 @@ class KvmBackend {
         return {};
     }
 
+    /** @brief プロセスが登録されているか返す */
     isProcessRunning(params) {
         const { id } = params;
         return { running: this.processes.has(id) };
     }
 
+    /** @brief ゲストにパスをマウントする */
     async mountPath(params) {
         const { mountName } = params;
         log(`KvmBackend mountPath: ${mountName} -> ${params.subpath}`);
@@ -2989,12 +3058,14 @@ class KvmBackend {
         return { guestPath: result.mountPoint };
     }
 
+    /** @brief ゲストのファイルを読み込む */
     async readFile(params) {
         log(`KvmBackend readFile: ${params.filePath}`);
         // ゲストが拒否した時や未接続の時に、ホスト側で読み直さない
         return this._forwardToGuest({ method: 'readFile', params });
     }
 
+    /** @brief ゲストにSDKをインストールする (未準備の場合はspawnまで保留する) */
     async installSdk(params) {
         const { sdkSubpath, version } = params;
         log(`KvmBackend installSdk: ${sdkSubpath}@${version}`);
@@ -3002,7 +3073,7 @@ class KvmBackend {
         if (share.reason) {
             throw new Error(`installSdk rejected: ${share.reason}`);
         }
-        // Forward to guest so it can prepare the SDK (or defer until spawn)
+        // ゲストにSDKを準備させるために転送する (転送できない場合はspawnまで延期する)
         this._pendingSdkInstall = { ...params, sdkSubpath: share.subpath };
         if (this.guestConnected && this.guestReady) {
             try {
@@ -3010,7 +3081,7 @@ class KvmBackend {
                 return {};
             } catch (e) {
                 logError(`KvmBackend: installSdk failed: ${e.message}`);
-                // 接続が残っていれば拒否なので、呼び出し元に伝えて終える
+                // 接続が残っている場合は拒否されたということであるため、呼び出し元に伝えて終了する
                 if (this.guestConnected) {
                     this._pendingSdkInstall = null;
                     throw e;
@@ -3021,9 +3092,10 @@ class KvmBackend {
         return {};
     }
 
+    /** @brief 承認済みOAuthトークンをゲストに登録する */
     async addApprovedOauthToken(params) {
         log('KvmBackend: addApprovedOauthToken');
-        // Forward to guest if connected
+        // 接続済みの場合はゲストに転送する
         if (this.guestConnected) {
             try {
                 await this._forwardToGuest({
@@ -3036,27 +3108,36 @@ class KvmBackend {
         return {};
     }
 
+    /** @brief 未検証のゲストRPCのため、常にエラーを送出する */
     async sendGuestResponse(params) {
         throw unverifiedGuestRpcError('sendGuestResponse');
     }
 
+    /** @brief 未検証のゲストRPCのため、常にエラーを送出する */
     async getSessionsDiskInfo(params) {
         throw unverifiedGuestRpcError('getSessionsDiskInfo');
     }
 
+    /** @brief 未検証のゲストRPCのため、常にエラーを送出する */
     async deleteSessionDirs(params) {
         throw unverifiedGuestRpcError('deleteSessionDirs');
     }
 
+    /** @brief 未検証のゲストRPCのため、常にエラーを送出する */
     async pruneSessionCaches(params) {
         throw unverifiedGuestRpcError('pruneSessionCaches');
     }
 }
 
 // ============================================================
-// Backend Detection
+// backendの判定
 // ============================================================
 
+/**
+ * @brief 使用するbackendを判定して作成する
+ * @param {function} emitEvent イベントを配信する関数
+ * @returns {object} KvmBackend、BwrapBackend、HostBackendのいずれか
+ */
 function detectBackend(emitEvent) {
     const override = BACKEND_OVERRIDE;
     if (override) {
@@ -3073,10 +3154,9 @@ function detectBackend(emitEvent) {
         }
     }
 
-    // Auto-detect: try bwrap first. If bwrap is installed but the
-    // sandbox probe fails, stop at host rather than silently falling
-    // through to KVM — KVM auto-selection in that state leads users
-    // into a broken retry loop when the rootfs isn't ready (#351).
+    // 自動判定: 最初にbwrapを試す
+    // bwrapがインストール済みでsandboxのprobeが失敗した場合は、黙ってKVMに進まずにhostで止める
+    // この状態でKVMを自動選択すると、rootfsが未準備の場合にユーザが壊れた再試行ループに陥る (#351)
     let bwrapInstalled = false;
     try {
         execFileSync('which', ['bwrap'], { stdio: 'pipe' });
@@ -3091,13 +3171,13 @@ function detectBackend(emitEvent) {
                 stdio: 'pipe', timeout: 5000
             });
             log('Backend: bwrap');
-            // Hint for users upgrading from KVM-first auto-detection
+            // KVM優先の自動判定から更新したユーザ向けの案内
             try {
                 fs.accessSync('/dev/kvm',
                     fs.constants.R_OK | fs.constants.W_OK);
                 log('Note: KVM is available but bwrap is now the default. '
                     + 'Set COWORK_VM_BACKEND=kvm for full VM isolation.');
-            } catch (_) { /* KVM not available, no hint needed */ }
+            } catch (_) { /* KVMが使用できないため、案内は不要 */ }
             return new BwrapBackend(emitEvent);
         } catch (e) {
             logError(`bwrap probe failed: ${e.message || '(no message)'}`);
@@ -3113,9 +3193,9 @@ function detectBackend(emitEvent) {
         }
     }
 
-    // Note: rootfs is NOT checked here — the app downloads it to
-    // bundlePath which isn't known until startVM(). The rootfs
-    // check happens at startVM time instead.
+    // 注: rootfsはここでは確認しない
+    // アプリはrootfsをbundlePathにダウンロードするが、bundlePathはstartVM()まで不明である
+    // rootfsの確認は、代わりにstartVMの時に行う
     try {
         fs.accessSync('/dev/kvm', fs.constants.R_OK | fs.constants.W_OK);
         execFileSync('which', ['qemu-system-x86_64'], { stdio: 'pipe' });
@@ -3131,16 +3211,18 @@ function detectBackend(emitEvent) {
 }
 
 // ============================================================
-// VMManager — Thin Dispatcher
+// VMManager: 薄いディスパッチャ
 // ============================================================
 
+/** @brief リクエストをbackendに振り分け、VMのライフサイクルとイベント配信を管理する */
 class VMManager {
+    /** @brief backendを判定し、ライフサイクルキューを初期化する */
     constructor() {
         this.eventSubscribers = new Set();
         this.backend = detectBackend((event) => this.broadcastEvent(event));
-        // startVM and stopVM share one FIFO so a second start cannot
-        // create a second overlay/sessionDir and a stop cannot tear down
-        // a VM while it is still starting. Status reads bypass the queue.
+        // startVMとstopVMは1つのFIFOを共有し、2回目の開始が2つ目のoverlay/sessionDirを作成することと、
+        // 停止が起動中のVMを破棄することを防ぐ
+        // 状態の読み取りはキューを経由しない
         this._vmLifecycleBusy = false;
         this._vmLifecycleQueue = [];
         this._vmLifecycleActive = null;
@@ -3148,6 +3230,7 @@ class VMManager {
         this.shutdownTimeout = 30000;
     }
 
+    /** @brief VMのライフサイクル操作をFIFOに追加し、結果を返す */
     _enqueueVMLifecycle(kind, task) {
         if (this._shuttingDown) {
             return Promise.reject(new Error('Shutting down'));
@@ -3155,6 +3238,7 @@ class VMManager {
         let entry;
         const promise = new Promise((resolve, reject) => {
             let settled = false;
+            /** @brief Promiseを1度のみ確定する */
             const settle = (fn, value) => {
                 if (settled) return;
                 settled = true;
@@ -3164,6 +3248,7 @@ class VMManager {
             const done = new Promise((resolvePromise) => {
                 resolveDone = resolvePromise;
             });
+            /** @brief このentryを実行中にして、taskを実行する */
             const run = () => {
                 this._vmLifecycleActive = entry;
                 let result;
@@ -3206,6 +3291,7 @@ class VMManager {
         return promise;
     }
 
+    /** @brief 完了した操作を解除して、次の操作を実行する */
     _releaseVMLifecycle(entry) {
         if (this._vmLifecycleActive === entry) {
             this._vmLifecycleActive = null;
@@ -3225,6 +3311,7 @@ class VMManager {
         }
     }
 
+    /** @brief 保留中と実行中のstart操作を取り消す */
     _cancelPendingStarts(error) {
         for (const entry of this._vmLifecycleQueue) {
             if (entry.kind === 'start') entry.cancel(error);
@@ -3233,6 +3320,7 @@ class VMManager {
         if (active && active.kind === 'start') active.cancel(error);
     }
 
+    /** @brief シャットダウンを開始し、ライフサイクル操作を取り消す */
     beginShutdown() {
         if (this._shuttingDown) return;
         this._shuttingDown = true;
@@ -3245,6 +3333,7 @@ class VMManager {
         if (this._vmLifecycleActive) this._vmLifecycleActive.cancel(error);
     }
 
+    /** @brief VMを停止し、期限を超えた場合は強制的に後片付けする */
     async shutdown() {
         const active = this._vmLifecycleActive;
         this.beginShutdown();
@@ -3270,10 +3359,11 @@ class VMManager {
         }
     }
 
-    // Resolves true when the deadline wins, false when the promise settles.
+    /** @brief 期限が先の場合はtrue、promiseが先に確定した場合はfalseで解決する */
     _waitWithDeadline(promise, ms) {
         return new Promise((resolve) => {
             let settled = false;
+            /** @brief タイマーを解除して、タイムアウトの有無を1度のみ返す */
             const finish = (timedOut) => {
                 if (settled) return;
                 settled = true;
@@ -3288,31 +3378,34 @@ class VMManager {
         });
     }
 
-    // --- Configuration ---
+    // --- 設定 ---
 
+    /** @brief メモリとCPUの設定をbackendに適用する */
     configure(params) {
         const config = {};
         if (params.memoryMB !== undefined) config.memoryMB = params.memoryMB;
         if (params.cpuCount !== undefined) config.cpuCount = params.cpuCount;
-        // init is async but configure is sync in the protocol —
-        // fire-and-forget is fine for config
+        // initは非同期だが、protocolではconfigureは同期である
+        // 設定は完了を待機しなくても問題ない
         this.backend.init(config).catch((e) => {
             logError('Backend init error:', e.message);
         });
-        // Log only the applied settings: params may also carry env-like
-        // values (proxy URLs with credentials) whose keys look harmless.
+        // 適用した設定のみをログに記録する: paramsにはキー名が無害に見えるenv類の値
+        // (認証情報を含むproxy URL等) が含まれる場合がある
         log('Configured:', config);
         return {};
     }
 
-    // --- VM Lifecycle (serialized) ---
+    // --- VMライフサイクル (直列化) ---
 
+    /** @brief VMの開始をキューに追加する */
     async startVM(params) {
         return this._enqueueVMLifecycle(
             'start', () => this.backend.startVM(params)
         );
     }
 
+    /** @brief 保留中の開始を取り消し、VMの停止をキューに追加する */
     stopVM() {
         this._cancelPendingStarts(new Error('VM stop requested'));
         if (this.backend && typeof this.backend.requestStop === 'function') {
@@ -3321,8 +3414,9 @@ class VMManager {
         return this._enqueueVMLifecycle('stop', () => this.backend.stopVM());
     }
 
-    // --- Memory ---
+    // --- メモリ ---
 
+    /** @brief ホストのメモリ情報を返す */
     getMemoryInfo() {
         let availableBytes = os.freemem();
         try {
@@ -3341,8 +3435,9 @@ class VMManager {
         };
     }
 
-    // --- Events (managed by VMManager, not backend) ---
+    // --- イベント (backendではなくVMManagerが管理する) ---
 
+    /** @brief socketをイベントの購読者に追加する */
     subscribeEvents(socket) {
         this.eventSubscribers.add(socket);
         socket.on('close', () => {
@@ -3351,6 +3446,7 @@ class VMManager {
         return {};
     }
 
+    /** @brief 全購読者にイベントを配信する */
     broadcastEvent(event) {
         for (const socket of this.eventSubscribers) {
             try {
@@ -3364,12 +3460,12 @@ class VMManager {
 }
 
 // ============================================================
-// Method Dispatch
+// メソッドの振り分け
 // ============================================================
 
 const vm = new VMManager();
 
-// VMManagerが扱うもの以外は、backendを直接呼ぶ
+// VMManagerが扱うもの以外は、backendを直接呼び出す
 const METHODS = {
     configure: (params) => vm.configure(params),
     startVM: (params) => vm.startVM(params),
@@ -3390,27 +3486,32 @@ const METHODS = {
     pruneSessionCaches: (params) => vm.backend.pruneSessionCaches(params),
     getNetworkDrives: () => ({ drives: [] }),
     getMemoryInfo: () => vm.getMemoryInfo(),
-    // 要求の内容はhandleRequestが記録するので、何もしない
+    // リクエストの内容はhandleRequestが記録するため、何もしない
     setDebugLogging: () => ({}),
     subscribeEvents: (params, socket) => vm.subscribeEvents(socket),
 };
 
-// getHostMemory is intentionally absent. Upstream's oDr() probes it and
-// treats a throw as "no host-memory reading" (null), so the dispatcher's
-// `unknown method: getHostMemory` reply is the correct answer here. Deriving
-// a value from os.totalmem()/os.freemem() would report host memory as guest
-// memory; getMemoryInfo already exposes the host figures separately.
-// Keys whose values are credentials. Upstream 18.x sends
-// addApprovedOauthToken {token} and spawn {oauthToken}; the match is
-// substring-based so renamed variants (accessToken, apiKey, ...) stay hidden.
+// getHostMemoryは意図的に実装しない
+// 上流のoDr()はgetHostMemoryを調べ、例外を「ホストメモリの値なし」 (null) として扱うため、
+// ディスパッチャの"unknown method: getHostMemory"という応答が正しい回答になる
+// os.totalmem()/os.freemem()から値を導くと、ホストのメモリがゲストのメモリとして報告される
+// ホストの値はgetMemoryInfoが別に提供している
+// 値が認証情報であるキー
+// 上流18.xはaddApprovedOauthToken {token}とspawn {oauthToken}を送る
+// 部分一致で照合するため、名前を変えた派生 (accessToken、apiKey等) も隠される
 const SECRET_KEY_PATTERN =
     /token|secret|passw(?:or)?d|api[-_]?key|authorization|credential|cookie/i;
 const REDACT_MAX_DEPTH = 8;
 
 /**
- * Return a copy of `value` that is safe to write to the daemon log: the
- * value of every secret-looking key is replaced with '[redacted]' at any
- * nesting depth. Logging only; the request itself is never modified.
+ * @brief デーモンのログに安全に書き込めるvalueのコピーを返す
+ *
+ * 秘密らしいキーの値は、ネストの深さに関係なく全て'[redacted]'に置き換える
+ * ログ用途のみで、リクエスト自体は変更しない
+ *
+ * @param {*} value コピーする値
+ * @param {number} [depth] 現在のネストの深さ
+ * @returns {*} 秘匿化したコピー
  */
 function redactSecrets(value, depth = 0) {
     if (value === null || typeof value !== 'object') return value;
@@ -3427,10 +3528,16 @@ function redactSecrets(value, depth = 0) {
     return out;
 }
 
+/**
+ * @brief リクエストを該当するメソッドに振り分けて応答を作成する
+ * @param {object} request methodとparamsを持つリクエスト
+ * @param {object} socket クライアントのsocket
+ * @returns {Promise<object>} successとresultまたはerrorを持つ応答
+ */
 async function handleRequest(request, socket) {
     const { method, params } = request;
-    // Redact env block (may contain API keys/tokens) and secret-bearing
-    // params (token, oauthToken, ...) before they reach the log.
+    // ログに出力される前に、envブロック (APIキーやトークンを含む可能性がある) と
+    // 秘密を持つparams (token、oauthToken等) を秘匿化する
     if (params) {
         const { env, ...rest } = params;
         const summary = JSON.stringify(redactSecrets(rest)).substring(0, 2000)
@@ -3442,8 +3549,8 @@ async function handleRequest(request, socket) {
 
     const handler = METHODS[method];
     if (!handler) {
-        // The client matches this exact lowercase text to classify
-        // refreshGuestProxy as unsupported and EDR as host-refused.
+        // クライアントはこの小文字の文言と完全一致で照合し、
+        // refreshGuestProxyを未対応、EDRをホストによる拒否と分類する
         return { success: false, error: `unknown method: ${method}` };
     }
 
@@ -3457,21 +3564,23 @@ async function handleRequest(request, socket) {
 }
 
 // ============================================================
-// Socket Server
+// ソケットサーバ
 // ============================================================
 
+/** @brief 古いソケットファイルを削除する */
 function cleanupSocket() {
     try {
         if (fs.existsSync(SOCKET_PATH)) {
             fs.unlinkSync(SOCKET_PATH);
         }
     } catch (e) {
-        // Ignore cleanup errors
+        // 後片付けのエラーは無視する
     }
 }
 
+/** @brief ソケットサーバを起動し、シグナルハンドラを登録する */
 function startServer() {
-    // Clean up stale socket
+    // 残っている古いソケットを片付ける
     cleanupSocket();
 
     const server = net.createServer((socket) => {
@@ -3481,7 +3590,7 @@ function startServer() {
         socket.on('data', (data) => {
             buffer = Buffer.concat([buffer, data]);
 
-            // Process all complete messages in buffer
+            // buffer内の完全なメッセージを全て処理する
             let parsed;
             try {
                 parsed = parseMessage(buffer);
@@ -3494,11 +3603,11 @@ function startServer() {
             while (parsed) {
                 buffer = parsed.remaining;
                 const request = parsed.message;
-                // Dispatch without awaiting so a long request (startVM)
-                // cannot block later frames on the same connection.
+                // 長いリクエスト (startVM) が同じ接続の後続フレームを塞がないように、
+                // 完了を待機せずに振り分ける
                 handleRequest(request, socket).then((response) => {
-                    // Echo back request id so persistent-connection clients
-                    // can match responses to pending requests.
+                    // 持続接続のクライアントが応答と保留中のリクエストを対応付けるため、
+                    // リクエストのidを返す
                     if (request.id !== undefined) {
                         response.id = request.id;
                     }
@@ -3540,18 +3649,19 @@ function startServer() {
     });
 
     server.listen(SOCKET_PATH, () => {
-        // Set socket permissions (owner-only access)
+        // ソケットの権限を設定する (所有者のみアクセス可能)
         try {
             fs.chmodSync(SOCKET_PATH, 0o700);
         } catch (e) {
-            // Non-fatal
+            // 致命的ではない
         }
         console.log(`${LOG_PREFIX} Service started on ${SOCKET_PATH}`);
         logLifecycle('listening', SOCKET_PATH);
     });
 
-    // Graceful shutdown
+    // 正常終了 (graceful shutdown) の処理
     let shuttingDown = false;
+    /** @brief 2重実行を防ぎつつ、サーバーを終了する */
     const shutdown = () => {
         if (shuttingDown) return;
         shuttingDown = true;
@@ -3586,14 +3696,12 @@ function startServer() {
 }
 
 // ============================================================
-// Entry Point
+// エントリポイント
 // ============================================================
 
-// startServer() always removes a stale socket first. The app's retry
-// wrapper has a 10s spawn cooldown (_lastSpawn) preventing duplicate
-// daemon launches, so a simple synchronous cleanup avoids the race
-// condition where an async connection test delays startup while the app
-// is already retrying.
+// startServer()は常に最初に古いソケットを削除する
+// アプリの再試行ラッパには10秒のspawnクールダウン (_lastSpawn) があり、デーモンの重複起動を防ぐ
+// そのため単純な同期的削除により、非同期の接続テストがアプリの再試行中に起動を遅らせる競合を避ける
 if (require.main === module) {
     logLifecycle('startup', `pid=${process.pid} sock=${SOCKET_PATH}`);
     startServer();

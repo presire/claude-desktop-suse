@@ -2,18 +2,18 @@
 # shellcheck disable=SC2030,SC2031,SC2034 # Batsはテストごとにサブシェルで動く、architecture/project_rootは読み込むdependencies.shが参照する
 #
 # @file build-toolchain.bats
-# @brief ビルド用ツールチェーン(Electron取得スクリプト、Node.jsの下限、@electron/asarの固定)のテスト
+# @brief ビルド用ツールチェーン (Electron取得スクリプト、Node.jsの下限、@electron/asarの固定) のテスト
 #
 # fetch-electron-binary.jsはElectronの展開に、Electron側が保守する
-# 強化済みの展開処理(@electron-internal/extract-zip、ESM専用)を使う
-# 保守が止まったextract-zipは使わない
-# こちらには未修正のシンボリックリンク経由の脆弱性が2件ある
-# (GHSA-jmr9-qjv8-65gv と GHSA-7pqw-9j4j-h8q3)
+# 強化済みの展開処理 (@electron-internal/extract-zip、ESM専用) を使用する
+# 保守が止まったextract-zipは使用しない
+# extract-zipには未修正のシンボリックリンク経由の脆弱性が2件ある
+# (GHSA-jmr9-qjv8-65gvとGHSA-7pqw-9j4j-h8q3)
 #
 # ビルドのNode.jsの下限はこちらで決めるものではない
 # @electron/asar 4.xはengines.node >=22.12.0を宣言し、それ未満では起動を拒否する
-# ところがnpmはEBADENGINEを警告として出すだけで、ラッパーの導入を続けてしまう
-# 古いNode.jsのホストでは、存在するのに動かないasarが作られ、後になってパッチの失敗として現れた
+# ところがnpmはEBADENGINEを警告として出すのみで、ラッパーの導入を続けてしまう
+# 古いNode.jsのホストでは、存在するのに動かないasarが作成され、後になってパッチの失敗として現れた
 # ツールチェーンの誤りとしては見えなかった (#839)
 #
 # setup_nodejsが、ダウンロードを決める前に下限判定を必ず呼ぶこと、
@@ -73,10 +73,10 @@ teardown() {
 
 #
 # @brief @electron/getの代替スタブを置く
-# @global TEST_TMP スタブを作る一時ディレクトリ (参照のみ)
+# @global TEST_TMP スタブを作成する一時ディレクトリ (参照のみ)
 #
-# downloadArtifactは環境変数STUB_ELECTRON_ZIPの値を返すだけなので、
-# 取得スクリプトはネットワークを使わずに動く
+# downloadArtifactは環境変数STUB_ELECTRON_ZIPの値を返すのみなので、
+# 取得スクリプトはネットワークを使用せずに動く
 write_electron_get_stub() {
 	local stub_dir="$TEST_TMP/work/node_modules/@electron/get"
 	mkdir -p "$stub_dir"
@@ -90,7 +90,7 @@ write_electron_get_stub() {
 
 #
 # @brief ESM専用の@electron/getと展開用パッケージのスタブを置く
-# @global TEST_TMP スタブを作る一時ディレクトリ (参照のみ)
+# @global TEST_TMP スタブを作成する一時ディレクトリ (参照のみ)
 #
 # 形は@electron/get 5.xに合わせる
 # ローダーが完全にオフラインで動くことを確かめるためのもの
@@ -125,7 +125,7 @@ write_esm_stubs() {
 # @stdout 該当するフラグ (このNodeが知らない場合は何も出力しない)
 #
 # Node 22.12以降はESMをrequire()できるため、
-# ビルドに使うNode 20が出すERR_REQUIRE_ESMを隠してしまう
+# ビルドに使用するNode 20が出すERR_REQUIRE_ESMを隠してしまう
 # どの環境でも同じように失敗させるためにフラグを出す
 node_esm_require_off() {
 	if node --no-experimental-require-module -e '' 2> /dev/null; then
@@ -134,8 +134,8 @@ node_esm_require_off() {
 }
 
 #
-# @brief electronパッケージと@electron/getのスタブだけを持つ最小の作業ディレクトリを作る
-# @global TEST_TMP 作業ディレクトリを作る一時ディレクトリ (参照のみ)
+# @brief electronパッケージと@electron/getのスタブのみを持つ最小の作業ディレクトリを作成する
+# @global TEST_TMP 作業ディレクトリを作成する一時ディレクトリ (参照のみ)
 #
 # 展開用のパッケージは入れない
 # 必要とするテストが自分で追加する
@@ -212,7 +212,7 @@ make_work_dir() {
 }
 
 #
-# @brief 名前と本体を指定してスタブのコマンドを作る
+# @brief 名前と本体を指定してスタブのコマンドを作成する
 # @param $1 コマンド名
 # @param $2 スクリプトの本体
 # @global stub_bin スタブを置くディレクトリ (参照のみ)
@@ -284,14 +284,14 @@ _stub_command() {
 	done
 }
 
-# @electron/asarの固定バージョン (claude-desktop-debian #960)
+# @electron/asarの固定バージョン (claude-desktop-debianの#960)
 
 #
 # @brief Electron 45が入っていて、asarが指定したバージョンを報告する作業ディレクトリを用意する
 # @param $1 asarが報告するバージョン
 # @global work_dir 用意する作業ディレクトリ (参照のみ)
 #
-# これでsetup_electron_asarに残る判断はasarだけになる
+# この準備により、setup_electron_asarに残る判断はasarのみになる
 _stage_asar_work_dir() {
 	local asar_version="$1"
 	local dist="$work_dir/node_modules/electron/dist"

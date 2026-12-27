@@ -13,9 +13,9 @@
 #
 
 # WM_CLASSは--classで渡し、pgrepや/proc/PID/cmdlineでプロセスを照合する目印にのみ使用する
-# Chromiumはこれをウィンドウのクラスに使用しない
+# Chromiumは--classの値をウィンドウのクラスに使用しない
 # 実際のX11のWM_CLASSとWaylandのapp_idは、asarのpackage.jsonにあるdesktopNameで決まる
-# .desktopのStartupWMClassも同じ値から作る (#779)
+# .desktopのStartupWMClassもdesktopNameの値から作成する (#779)
 # @@WM_CLASS@@は、パッケージ作成時にscripts/packaging/{rpm,appimage}.shが置き換える
 readonly WM_CLASS='@@WM_CLASS@@'
 
@@ -84,7 +84,7 @@ log_message() {
 	[[ -n ${log_file:-} ]] || return 0
 	local msg="$*"
 	# CLAUDE://等の大文字表記も拾うため、各文字を大文字小文字の両方で一致させる
-	# この書き方は、tr_TRのIの変換に影響されない
+	# この一致方法は、tr_TRのIの変換に影響されない
 	if [[ $msg == *[Cc][Ll][Aa][Uu][Dd][Ee]://* ]]; then
 		msg=$(printf '%s' "$msg" \
 			| sed -E 's#(claude://[^ ?#]*)([?#])[^ ]*#\1\2<redacted>#gI')
@@ -270,7 +270,7 @@ _detect_password_store() {
 # @global log_file 読み込むログファイル (参照のみ)
 # @return 0: GPUの異常終了あり、1: それ以外
 # @note 先にsetup_loggingを実行しておくこと
-# @note ランチャーは現セッションの見出しを先に書くため、
+# @note ランチャーは現セッションの見出しを先に書き込むため、
 #       前回の起動はログの最後から2番目のセクションになる
 # @note --disable-gpuで復旧した起動は、GPUの異常を出力しない
 #       異常終了の痕跡のみを調べると次の起動でGPUを有効に戻し、
@@ -529,7 +529,7 @@ build_electron_args() {
 		else
 			# ネイティブWaylandでは、globalShortcutをXDGのGlobalShortcutsポータル経由にする
 			# この機能はWaylandのozoneプラットフォームが必要で、XWayland上では無効 (Electron 35以降)
-			# mutterがXWaylandのグラブを扱わないGNOMEの問題 (#404) は、これで解決する
+			# mutterがXWaylandのグラブを扱わないGNOMEの問題 (#404) は、ポータル経由にすると解決する
 			# ポータルにGlobalShortcutsの実装がないコンポジタ (wlroots等) では、何も起きず害もない
 			log_message 'Using native Wayland backend (global shortcuts via XDG portal)'
 			enable_features+=('GlobalShortcutsPortal')
@@ -875,7 +875,7 @@ _cowork_fallback_daemon_pids() {
 #       残ったデーモンは、~/.config/Claude/Local Storage/のLevelDBのロックと、
 #       $XDG_RUNTIME_DIR/cowork-vm-service.sockのUNIXソケットを保持し続ける
 #       そのため次の起動は、通知なく終了するか、古いデーモンに接続して真っ白な画面で止まる
-# @note デーモンが残したファイルを後で削除できるよう、
+# @note デーモンが残したファイルを後続の処理で削除するため、
 #       cleanup_stale_lockとcleanup_stale_cowork_socketより先に実行する
 cleanup_orphaned_cowork_daemon() {
 	local -a pids
@@ -1262,7 +1262,7 @@ _autostart_target_exists() {
 # @brief 消えた起動先を指すautostartエントリのExecを、ランチャーに書き換える (AUTO-1)
 # @param $1 ランチャーの絶対パス
 # @return 0: 常に成功 (失敗しても起動は続ける)
-# @note 「ログイン時に起動」を有効にすると、アプリはExec=<ELFのパス>のエントリを書く
+# @note 「ログイン時に起動」を有効にすると、アプリはExec=<ELFのパス>のエントリを書き込む
 #       そのままではランチャーの処理 (Waylandの選択、GPUの復帰、--class) を経由しない
 # @note 書き換えるのは、起動先が消えている場合のみ (claude-desktop-debian #949)
 #       マウントが外れたAppImageの/tmp/.mount_claude*や、削除したパッケージが該当する
@@ -1339,7 +1339,7 @@ heal_autostart_entry() {
 # @return 0: 成功、1: 改行かCRを含むため表現できない
 # @note 仕様上、エスケープは2段階になる
 #       引用符内の\、"、`、$の前に\を置き、
-#       文字列値として書くために\を\\にする (文字の"はファイル上で\\"になる)
+#       文字列値として書き込むために\を\\にする (文字の"はファイル上で\\"になる)
 # @note %はフィールドコードのため、%%にする
 _desktop_exec_quote() {
 	local escaped="$1"
@@ -1359,7 +1359,7 @@ readonly PORTAL_ENTRY_MARKER='X-Claude-Desktop-Suse-Portal-Alias=true'
 
 #
 # @brief ポータルが要求するidのデスクトップエントリを用意する
-# @param $1 Execに書くランチャーのパス
+# @param $1 Execに記載するランチャーのパス
 # @param $2 アプリのid (desktopNameから.desktopを除いた値)
 # @param $3 Icon=の名前
 # @return 0: 常に成功
@@ -1368,7 +1368,7 @@ readonly PORTAL_ENTRY_MARKER='X-Claude-Desktop-Suse-Portal-Alias=true'
 #       xdg-desktop-portal 1.20以降は、<id>.desktopがないidを拒否する
 # @note RPMパッケージはエントリをシステムに同梱する
 #       統合していないAppImageにはないため、ネイティブWaylandの場合は
-#       $XDG_DATA_HOMEの下に非表示のエイリアスを書く
+#       $XDG_DATA_HOMEの下に非表示のエイリアスを書き込む
 # @note setAsDefaultProtocolClientがclaude://を同じidに関連付けるため、
 #       エイリアスにはx-scheme-handler/claudeも記載し、バックエンドを問わず最新に保つ
 # @note システム側にエントリがあれば、エイリアスは不要
@@ -1398,7 +1398,7 @@ ensure_portal_app_id_entry() {
 	done
 
 	if [[ $ours == false ]]; then
-		# エイリアスを新規に書くのは、ネイティブWaylandの場合のみ
+		# エイリアスを新規に書き込むのは、ネイティブWaylandの場合のみ
 		# XWaylandでは、ポータルへの問い合わせにidを使用しない
 		[[ ${is_wayland:-false} == true &&
 			${use_x11_on_wayland:-true} == false ]] || return 0
@@ -1436,7 +1436,7 @@ ensure_portal_app_id_entry() {
 readonly FILE_MANAGER_ENTRY_MARKER='X-Claude-Generated=true'
 
 #
-# @brief 文字列を、アプリがスクリプトに書く形式の単一引用符で囲む
+# @brief 文字列を、アプリがスクリプトに書き込む形式の単一引用符で囲む
 # @param $1 引用する文字列
 # @note 文字列中の'は'\''にする
 _sh_single_quote() {
@@ -1460,10 +1460,10 @@ _desktop_entry_string_escape() {
 
 #
 # @brief デスクトップエントリの文字列値を、GLibのKeyFileと同じ規則でアンエスケープする
-# @param $1 ファイルに書かれた文字列値
+# @param $1 ファイルに記載された文字列値
 # @return 0: 成功、1: 未知のエスケープを含む
 # @stdout アンエスケープした値
-# @note アプリがそのまま書いた\は未知のエスケープになり得るため、
+# @note アプリがそのまま書き込んだ\は未知のエスケープになり得るため、
 #       呼び出し側は失敗した場合に元の値を使用する
 _desktop_entry_string_unescape() {
 	local s="$1" out='' c i
@@ -1511,7 +1511,7 @@ _file_manager_entry_exec() {
 		fi
 		# SUSEのRPMパッケージとAppImageは、electronバイナリがそのまま起動先になる
 		# (Debianと異なり、claude-desktopに改名しない)
-		# 生成側は\を二重にして書くため、比較の前にGLibと同じ規則で戻す
+		# 生成側は\を二重にして書き込むため、比較の前にGLibと同じ規則で戻す
 		# 戻せない古い形式の値は、そのまま使用する
 		if [[ $line == TryExec=* ]]; then
 			raw=${line#TryExec=}
@@ -1616,7 +1616,7 @@ _file_manager_entry_icon() {
 # @param $3 新しいランチャー
 # @return 0: 変更した、1: 変更なし、または失敗
 # @note アプリは、スクリプトでは単一引用符、メニューではExecの二重引用符と
-#       引用符なしのTryExecで書くため、3つの形式をすべて置き換える
+#       引用符なしのTryExecで書き込むため、3つの形式をすべて置き換える
 # @note 実行権を保つため、元のファイルのモードを引き継ぐ
 # @note 失敗しても項目を壊さないため、一時ファイル経由で置き換える
 _heal_file_manager_entry() {
@@ -1660,7 +1660,7 @@ _heal_file_manager_entry() {
 # @note launcher-common.shの配置先は、RPMパッケージが<prefix>/claude-desktop、
 #       AppImageが<AppDir>/usr/lib
 #       APPDIRや/usr/libを前提にせず、同じ階層か親のどちらにnode_modulesがあるかで判定する
-#       これにより--prefix /usr/lib64でも認識でき、
+#       この判定により--prefix /usr/lib64でも認識でき、
 #       別のRPMや実行中のAppImageを自前と誤認しない
 _file_manager_own_tree() {
 	local dir
@@ -1841,7 +1841,7 @@ _electron_launcher_forward_signal() {
 # @brief 出力の上限内で1行を書き出す (_electron_output_filter_bashで使用する)
 # @param $1 書き出す行
 # @global max、written、capped 呼び出し元のlocal変数 (参照と更新)
-# @return 0: 書き出した、1: 上限に達した (上限を示す行のみを書く)
+# @return 0: 書き出した、1: 上限に達した (上限を示す行のみを出力する)
 #
 _electron_filter_emit() {
 	if (( written >= max )); then
@@ -1863,17 +1863,17 @@ _electron_filter_emit() {
 #       Chromiumがメッセージを繰り返すと、次回起動時のローテーションまでに
 #       ギガバイト単位になる場合があるため、次の2つで抑える
 # @note 同じ行が続く場合は、1行と"[launcher] last line repeated N more times"にまとめる
-# @note 上限を超えたら、それを示す1行を書き、以降は読み込んで破棄する
+# @note 上限を超えたら、超過を示す1行を書き込み、以降は読み込んで破棄する
 #       パイプを閉じないため、ElectronにSIGPIPEは届かない
 # @note 1行ごとに書き出すため、tail -fで追える
 # @note 処理方法は起動ごとに選ぶ
 #       gawk等の場合はawkを使用する (bashより数十倍速い)
 #       mawk (Ubuntuの既定) はパイプの入力をEOFまで溜め込むため、
-#       実行中は何も書かれず、フィルタを停止すると末尾が失われる
+#       実行中は何も書き込まれず、フィルタを停止すると末尾が失われる
 #       mawk 1.3.4の-W interactiveも、4096バイト以上の行で残りの入力を失い、
 #       NULを含む行が途切れるため使用できない
 #       そのため、mawkの場合とawkがない場合はbashで処理する
-# @note 標準入力を読み込み、標準出力に書く
+# @note 標準入力を読み込み、標準出力に書き込む
 #       呼び出し側が標準出力をログに向ける
 _electron_output_filter() {
 	local max="${ELECTRON_LOG_CAP_BYTES:-$((20 * 1024 * 1024))}"
@@ -1970,7 +1970,7 @@ _electron_output_filter_bash() {
 #       呼び出し側のランチャーが行う
 # @note ログは名前付きパイプ経由で濾過する
 #       プロセス置換 (> >(...)) と異なりフィルタのPIDが分かるため、
-#       ログを読み終えてから終了の行を書ける
+#       ログを読み終えてから終了の行を書き込める
 #       パイプを作成できない場合は、直接リダイレクトして起動する
 # @note フィルタの待機は約2秒で打ち切る
 #       パイプを引き継いだヘルパーがElectronより長く残るとパイプが閉じず、

@@ -1,21 +1,21 @@
 #
 # @file wco-shim.sh
-# @brief WCO(Window Controls Overlay、ウィンドウ枠のボタン領域)用のシムを
+# @brief WCO (Window Controls Overlay、ウィンドウ枠のボタン領域) 用のシムを
 #        BrowserViewのプリロードへ埋め込む
 #
 # Linuxのトップバー風の操作を枠なしウィンドウでも成立させるための処理
-# 実行用ではなく、build.shからsourceして使う
+# 実行用ではなく、build.shからsourceして使用する
 #
-# 読み込み元 : build.sh
-# 参照するグローバル変数 : source_dir
-# 変更するグローバル変数 : なし
+# 読み込み元: build.sh
+# 参照するグローバル変数: source_dir
+# 変更するグローバル変数: なし
 #
 
 #
 # @brief WCOシムのソースをmainView.jsの先頭へ直接埋め込む
-# @global source_dir (参照のみ) シムの元ファイル scripts/wco-shim.js を持つリポジトリ
+# @global source_dir (参照のみ) シムの元ファイルscripts/wco-shim.jsを持つリポジトリ
 # @note mainView.jsが見つからない場合は1で終了する
-# @note 埋め込み済みかは __claude_wco_shim の有無で判定し、再実行しても二重に適用されない
+# @note 埋め込み済みかは__claude_wco_shimの有無で判定し、再実行しても二重に適用されない
 #
 patch_wco_shim() {
 	echo '##############################################################'
@@ -35,7 +35,7 @@ patch_wco_shim() {
 	fi
 
 	# サンドボックス化されたプリロードが読み込めるモジュールは
-	# 許可リスト(electron、ipcRenderer、contextBridge、webFrameなど)に限られる
+	# 許可リスト (electron、ipcRenderer、contextBridge、webFrame等) に限られる
 	# 兄弟ファイルへの相対requireはmodule not foundで失敗し、
 	# プリロード全体が中断してしまう
 	# その場合desktopBootFeaturesやmainViewがexposeInMainWorldで

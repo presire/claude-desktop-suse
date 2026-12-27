@@ -1,28 +1,40 @@
-// Stub implementation of claude-native for Linux
+/**
+ * @file claude-native-stub.js
+ * @brief Linux向けのclaude-nativeスタブ実装
+ */
 
-// AuthRequest stub - not available on Linux, will cause fallback to system browser
+/**
+ * @brief AuthRequestのスタブ
+ * @note Linuxでは使用できないため、システムのブラウザへフォールバックする
+ */
 class AuthRequest {
+  /** @brief AuthRequestが利用可能かを返す (Linuxでは常にfalse) */
   static isAvailable() {
     return false;
   }
 
+  /** @brief 認証を開始する (Linuxでは対応していないためエラーを送出する) */
   async start(url, scheme, windowHandle) {
     throw new Error('AuthRequest not available on Linux');
   }
 
+  /** @brief 認証をキャンセルする */
   cancel() {
-    // no-op
+    // 何もしない
   }
 }
 
-// safe-fs: the bundle opens a root directory once and then reaches every
-// path below it through *Beneath(rootFd, segments, ...) so a symlink can't
-// redirect a write outside the root. It closes the returned fds itself with
-// fs.close, and reads the error code from a leading "CODE: " in the message.
-// Linux stand-in for openat(): walk /proc/self/fd/<dirFd>/<segment> one
-// component at a time with O_NOFOLLOW, so a symlinked directory fails with
-// ENOTDIR and a symlinked leaf with ELOOP, which the bundle treats as an
-// unsafe path.
+/**
+ * @note バンドルはルートディレクトリを1回開き、その配下のパスへ
+ *       *Beneath(rootFd, segments, ...)で到達することで、
+ *       シンボリックリンクによるルート外への書き込みを防ぐ
+ * @note バンドルは返されたfdを自身でfs.closeで閉じ、
+ *       メッセージ先頭の"CODE: "からエラーコードを読み取る
+ * @note openat()のLinux向け代替として/proc/self/fd/<dirFd>/<segment>を
+ *       O_NOFOLLOW付きで1要素ずつたどる
+ *       シンボリックリンクのディレクトリはENOTDIR、末端のシンボリックリンクはELOOPで失敗し、
+ *       バンドルは安全でないパスとして扱う
+ */
 const fs = require('fs');
 const { promisify } = require('util');
 
@@ -32,16 +44,19 @@ const fsClose = promisify(fs.close);
 const fsFstat = promisify(fs.fstat);
 const { O_RDONLY, O_DIRECTORY, O_NOFOLLOW } = fs.constants;
 
+/** @brief 先頭にコードを付けたErrorを作成する */
 function fsError(code, message) {
   const err = new Error(`${code}: ${message}`);
   err.code = code;
   return err;
 }
 
+/** @brief /proc/self/fd経由でディレクトリfd配下のパスを返す */
 function atFd(dirFd, name) {
   return `/proc/self/fd/${dirFd}/${name}`;
 }
 
+/** @brief ルート配下のパス要素を検証する */
 function checkSegments(segments) {
   if (!Array.isArray(segments) || segments.length === 0) {
     throw fsError('EINVAL', 'empty path below the root');
@@ -57,10 +72,13 @@ function checkSegments(segments) {
   }
 }
 
-// A link target has to stay below the root: relative, and ".." only as a
-// leading run no longer than the link's own depth (a later ".." could step
-// out through a symlinked component). The bundle filters the targets it
-// keeps (relative node_modules links) by the same rule.
+/**
+ * @brief シンボリックリンクのリンク先がルート配下に収まるか検証する
+ * @note ルート配下に収まる必要があり、相対パスであること
+ * @note ".."はリンク自身の深さを超えない先頭の連続分のみ許可する
+ *       後続の".."はシンボリックリンクの要素を通じてルート外へ出られる
+ * @note バンドルも保持するリンク先 (相対node_modulesリンク) を同じ規則で絞り込む
+ */
 function checkLinkTarget(segments, target) {
   if (typeof target !== 'string' || target === '' || target.includes('\0')) {
     throw fsError('EINVAL', `invalid link target: ${JSON.stringify(target)}`);
@@ -73,9 +91,11 @@ function checkLinkTarget(segments, target) {
   }
 }
 
-// The same rule once the symlinks already on the target's way are followed:
-// "pre/x" leaves the root when pre points out of it. Parts that do not exist
-// yet are taken as they are written.
+/**
+ * @brief リンク先の途中にあるシンボリックリンクを解決した上でルート配下に収まるか検証する
+ * @note 例えばpreがルート外を指す場合、"pre/x"はルート外へ出る
+ * @note まだ存在しない要素は記載どおりの内容として扱う
+ */
 async function checkLinkResolution(rootFd, segments, target) {
   const escapes = () =>
     fsError('EXDEV', 'link target escapes the root directory');
@@ -107,6 +127,7 @@ async function checkLinkResolution(rootFd, segments, target) {
   }
 }
 
+/** @brief ルートfdからO_NOFOLLOWで1要素ずつたどり、末端のパスでfnを実行する */
 async function atLeaf(rootFd, segments, fn) {
   checkSegments(segments);
   let dirFd = rootFd;
@@ -123,13 +144,16 @@ async function atLeaf(rootFd, segments, fn) {
   }
 }
 
-// readdirとlstatは空のsegmentsでルート自身を指す
+/** @brief readdirとlstatは空のsegmentsでルート自身を指す */
 function atEntry(rootFd, segments, fn) {
   return segments.length === 0
     ? fn(atFd(rootFd, '.')) : atLeaf(rootFd, segments, fn);
 }
 
-// バンドルは件数の上限を超えた場合、truncatedで判定する
+/**
+ * @brief ディレクトリの内容を読み取る
+ * @note バンドルは件数の上限を超えた場合、truncatedで判定する
+ */
 function readDirectory(rootFd, segments, max) {
   return atEntry(rootFd, segments, async (p) => {
     const fd = await fsOpen(p, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
@@ -151,7 +175,10 @@ function readDirectory(rootFd, segments, max) {
   });
 }
 
-// バンドルは時刻を秒とナノ秒の組で読み取る
+/**
+ * @brief statの内容をバンドルが読む形式に変換する
+ * @note バンドルは時刻を秒とナノ秒の組で読み取る
+ */
 function statRecord(st) {
   const record = {};
   for (const key of ['dev', 'mode', 'nlink', 'uid', 'gid', 'rdev', 'size',
@@ -167,16 +194,18 @@ function statRecord(st) {
   return record;
 }
 
-// Post-open check of an existing file: the fd must still be the only name of
-// a regular file, and that name must be the one asked for. Same rules and
-// "EMLINK: <reason>" messages as the check the bundle runs itself on Windows.
+/**
+ * @brief 開いた後の既存ファイルを再検証する
+ * @note fdが通常ファイルの唯一の名前であり、その名前が要求した名前と一致する必要がある
+ * @note 規則と"EMLINK: <reason>"のメッセージは、バンドルがWindowsで自身が実行する検査と同じ
+ */
 async function verifyLeaf(rootFd, segments, fd) {
   const opened = await fsFstat(fd, { bigint: true });
   if (!opened.isFile() || opened.nlink === 0n) return;
   if (opened.nlink > 1n) {
     throw fsError('EMLINK', `handle-links:${opened.nlink}`);
   }
-  // A file deleted since it was opened has no name left to disagree with.
+  // 開いた後に削除されたファイルには、不一致となる名前が残っていない
   const refuse = async (reason) => {
     if ((await fsFstat(fd, { bigint: true })).nlink !== 0n) {
       throw fsError('EMLINK', reason);
@@ -200,10 +229,13 @@ async function verifyLeaf(rootFd, segments, fd) {
   }
 }
 
-// rename() that fails with EEXIST instead of replacing. Node has no
-// renameat2(RENAME_NOREPLACE), so a file is linked to the new name first,
-// which is atomic. Directories, and filesystems without hard links, claim
-// the new name with an exclusive create and rename onto that placeholder.
+/**
+ * @brief 既存の名前を置き換えずEEXISTで失敗するrename()を実装する
+ * @note Nodeにはrenameat2(RENAME_NOREPLACE)がないため、ファイルは先に新しい名前へリンクする
+ *       この操作は原子的
+ * @note ディレクトリとハードリンクを使用できないファイルシステムでは、
+ *       排他的な作成で新しい名前を確保し、そのプレースホルダーへrenameする
+ */
 async function renameOntoFree(src, dst) {
   const isDir = (await fsp.lstat(src)).isDirectory();
   if (!isDir) {
@@ -213,7 +245,7 @@ async function renameOntoFree(src, dst) {
       if (err.code !== 'EPERM' && err.code !== 'ENOTSUP') throw err;
       return claimAndRename(src, dst, isDir);
     }
-    // Drop the old name only while it is still the file just linked.
+    // リンクしたファイルと同一である場合のみ、元の名前を削除する
     const [was, now] = await Promise.all([src, dst].map((p) =>
       fsp.lstat(p, { bigint: true })));
     if (was.dev === now.dev && was.ino === now.ino) await fsp.unlink(src);
@@ -222,6 +254,7 @@ async function renameOntoFree(src, dst) {
   return claimAndRename(src, dst, isDir);
 }
 
+/** @brief 排他的に新しい名前を確保してからrenameする */
 async function claimAndRename(src, dst, isDir) {
   if (isDir) await fsp.mkdir(dst);
   else await fsClose(await fsOpen(dst, 'wx'));
@@ -233,11 +266,15 @@ async function claimAndRename(src, dst, isDir) {
   }
 }
 
-// Process memory: read from /proc. The bundle maps every missing field to
-// null. creationTime only has to be stable per process (pid-reuse check).
-const USER_HZ = 100; // /proc clock-tick unit, fixed on Linux
+/**
+ * @note プロセスのメモリ情報は/procから読み取る
+ * @note バンドルは欠けたフィールドをすべてnullにする
+ * @note creationTimeはプロセスごとに安定していればよい (PID再利用の確認用)
+ */
+const USER_HZ = 100; // /procのクロック刻みの単位 (Linuxでは固定)
 let bootTimeMs;
 
+/** @brief /proc/statから起動時刻をミリ秒で読み取る */
 async function readBootTimeMs() {
   if (bootTimeMs === undefined) {
     const m = /^btime (\d+)$/m.exec(await fsp.readFile('/proc/stat', 'utf8'));
@@ -246,9 +283,10 @@ async function readBootTimeMs() {
   return bootTimeMs;
 }
 
+/** @brief /proc/<pid>/statから親PID、CPU時間、生成時刻を読み取る */
 async function readProcStat(pid) {
   const raw = await fsp.readFile(`/proc/${pid}/stat`, 'utf8');
-  // comm (field 2) may contain spaces; fields after it start at state (3).
+  // comm (フィールド2) は空白を含む場合があるため、以降のフィールドはstate (3) から始まる
   const f = raw.slice(raw.lastIndexOf(')') + 2).split(' ');
   const bootMs = await readBootTimeMs();
   return {
@@ -259,6 +297,7 @@ async function readProcStat(pid) {
   };
 }
 
+/** @brief /proc/<pid>/statusからRSS、匿名、スワップの使用量を読み取る */
 async function readProcMemory(pid) {
   const raw = await fsp.readFile(`/proc/${pid}/status`, 'utf8');
   const kb = (key) => {
@@ -268,58 +307,89 @@ async function readProcMemory(pid) {
   return { rss: kb('VmRSS'), anon: kb('RssAnon'), swap: kb('VmSwap') };
 }
 
-// A process that exits mid-read is reported as null, like the native build.
+// 読み取り中に終了したプロセスは、ネイティブビルドと同様にnullとして報告する
 const orNull = (promise) => promise.catch(() => null);
 
 module.exports = {
-  // Windows-only native methods with no Linux equivalent. Newer upstream
-  // (Claude Desktop >= 1.13576.0) calls readRegistryValues() and
-  // getWindowsElevationType() UNCONDITIONALLY at startup — the
-  // managed-config / enterprise-policy lookup — from the top level of
-  // index.pre.js and index.js. The bundle only guards the native module
-  // being null (e.g. `(o=g2())==null?void 0:o.readRegistryValues(r)`),
-  // not the method being absent, so a missing method throws
-  // "<method> is not a function" during top-level execution, before the
-  // logger and main window exist. index.pre.js installs an empty
-  // uncaughtException handler early, so the throw is swallowed: the
-  // process stays alive in the event loop but no window ever appears.
-  // Stub these as neutral no-ops (no registry, no MSIX package, no UAC
-  // on Linux) so the `?? []` / `?? "default"` consumers proceed. Fixing
-  // the stub covers every call site at the source and is robust against
-  // re-minification. Fixes the "hangs indefinitely, app window never
-  // shows up" regression (#729).
+  /**
+   * @note Linuxに同等の機能がないWindows専用のネイティブメソッド
+   *       新しい上流 (Claude Desktop >= 1.13576.0) は起動時に
+   *       readRegistryValues()とgetWindowsElevationType()を無条件で呼び出す
+   *       管理設定とエンタープライズポリシーの参照であり、
+   *       呼び出し元はindex.pre.jsとindex.jsのトップレベル
+   * @note バンドルはネイティブモジュールがnullの場合のみを保護し
+   *       (例: (o=g2())==null?void 0:o.readRegistryValues(r))、
+   *       メソッドの欠落は保護しない
+   *       メソッドが欠けていると、ロガーとメインウィンドウが存在する前の
+   *       トップレベル実行で"<method> is not a function"が送出される
+   * @note index.pre.jsは空のuncaughtExceptionハンドラーを早い段階で登録するため、
+   *       送出された例外は握りつぶされる
+   *       プロセスはイベントループ内で生き残るが、ウィンドウは表示されない
+   * @note Linuxにはレジストリ、MSIXパッケージ、UACがないため、
+   *       中立な何もしない処理としてスタブする
+   *       利用側はnull合体演算子の既定値 (?? []や?? "default") で処理を進める
+   * @note スタブを修正すればすべての呼び出し元を根本で解決でき、
+   *       再minify後も有効
+   *       "ウィンドウが表示されず無限にハングする"回帰 (#729) を修正する
+   */
+  /** @brief Windowsのレジストリ値を読み取る (Linuxでは常に空配列) */
   readRegistryValues: () => [],
+  /** @brief Windowsのレジストリ値へ書き込む (Linuxでは何もしない) */
   writeRegistryValue: () => {},
+  /** @brief Windowsの昇格タイプを返す (Linuxでは常に"default") */
   getWindowsElevationType: () => "default",
+  /** @brief 現在のMSIXパッケージファミリー名を返す (Linuxでは常にnull) */
   getCurrentPackageFamilyName: () => null,
-  // Cloud-sync folder lookup (OneDrive etc.) iterates these with for...of
-  // when a folder is picked; non-iterable results break "Add folder".
+  /**
+   * @note クラウド同期フォルダー (OneDrive等) の参照は、フォルダー選択時に
+   *       for...ofで列挙する
+   *       列挙できない結果を返すと"Add folder"が壊れる
+   */
   enumRegistrySubkeys: () => [],
   enumRegistryValues: () => [],
   enumRegistryValuesAsync: async () => [],
 
-  // Methods 20.3155.1 added. The bundle guards only against the whole module
-  // being null, so each has to exist and answer "unknown" or "not done".
-  // lockScreen must not claim success: the app would treat the screen as
-  // locked.
+  /**
+   * @note バージョン20.3155.1で追加されたメソッド
+   *       バンドルはモジュール全体がnullの場合のみを保護するため、
+   *       各メソッドが存在し"unknown"または"not done"を表す必要がある
+   * @note lockScreenは成功を返してはいけない
+   *       成功を返すとアプリが画面をロック済みとして扱う
+   */
+  /** @brief 画面ロックを実行する (Linuxでは常にfalse) */
   lockScreen: () => false,
+  /** @brief スピーカーがミュートか返す (Linuxでは常にnull) */
   isSpeakerMuted: () => null,
+  /** @brief 再生音の監視を開始する (Linuxでは何もしない) */
   watchPlayingSound: () => undefined,
+  /** @brief ディスプレイUUIDを返す (Linuxでは常にundefined) */
   getDisplayUuid: () => undefined,
 
-  // Called from app 'quit' with (exitCode, timeoutMs): on Windows a watchdog
-  // that ends a process stuck in teardown. No-op on Linux: Electron is
-  // already quitting, and the stub must neither terminate nor delay it.
+  /**
+   * @note アプリの'quit'から (exitCode, timeoutMs) で呼ばれる
+   *       Windowsではteardownで停止したプロセスを終了するウォッチドッグ
+   *       Linuxでは何もしない
+   *       Electronはすでに終了中であり、スタブは終了も遅延もさせてはいけない
+   */
   exitWithin: () => {},
-  // Keeps a new worktree's .ts files away from Windows Search. Linux has no
-  // such indexer, so there is nothing to walk.
+  /**
+   * @note 新しいworktreeの.tsファイルをWindows Searchの対象外にする
+   *       Linuxにはそのようなインデクサーがないため、走査する対象がない
+   */
   leaveTypeScriptOutOfSearch: async () => {},
 
+  /** @brief ルートディレクトリをO_RDONLY|O_DIRECTORYで開く */
   openRootDir: (dirPath) => fsOpen(dirPath, O_RDONLY | O_DIRECTORY),
+  /** @brief ルート配下の相対パスをO_NOFOLLOW付きで開く */
   openBeneath: (rootFd, segments, flags, mode) =>
     atLeaf(rootFd, segments, (p) => fsOpen(p, flags | O_NOFOLLOW, mode)),
+  /** @brief ルート配下にディレクトリを作成する */
   mkdirBeneath: (rootFd, segments, mode) =>
     atLeaf(rootFd, segments, (p) => fsp.mkdir(p, { mode })),
+  /**
+   * @brief ルート配下のパスをrenameする
+   * @note fileOnlyが真の場合は通常ファイルでなければEFTYPEで失敗する
+   */
   renameBeneath: (rootFd, from, to, fileOnly) =>
     atLeaf(rootFd, from, (src) =>
       atLeaf(rootFd, to, async (dst) => {
@@ -328,29 +398,40 @@ module.exports = {
         }
         return fsp.rename(src, dst);
       })),
+  /** @brief ルート配下のパスを既存名を置き換えずにrenameする */
   renameBeneathOntoFreeName: (rootFd, from, to) =>
     atLeaf(rootFd, from, (src) =>
       atLeaf(rootFd, to, (dst) => renameOntoFree(src, dst))),
+  /** @brief ルート配下にハードリンクを作成する (シンボリックリンクはELOOPで拒否する) */
   linkBeneath: (rootFd, from, to) =>
     atLeaf(rootFd, from, (src) =>
       atLeaf(rootFd, to, async (dst) => {
-        // A relative link means something else at another depth.
+        // 相対リンクは深さが異なると別の場所を指す
         if ((await fsp.lstat(src)).isSymbolicLink()) {
           throw fsError('ELOOP', 'the source is a symbolic link');
         }
         return fsp.link(src, dst);
       })),
+  /** @brief 開いた後のファイルを検証する */
   verifyLeafBeneath: verifyLeaf,
+  /** @brief ルート配下のファイルを削除する */
   unlinkBeneath: (rootFd, segments) =>
     atLeaf(rootFd, segments, (p) => fsp.unlink(p)),
+  /** @brief ルート配下のディレクトリを削除する */
   rmdirBeneath: (rootFd, segments) =>
     atLeaf(rootFd, segments, (p) => fsp.rmdir(p)),
+  /** @brief ルート配下のパスをlstatする */
   statBeneath: (rootFd, segments) =>
     atLeaf(rootFd, segments, (p) => fsp.lstat(p)),
+  /** @brief ルート配下のディレクトリを読み取る */
   readdirBeneath: readDirectory,
+  /** @brief ルート配下のパスをlstatし、バンドル形式の記録を返す */
   lstatBeneath: (rootFd, segments) => atEntry(rootFd, segments,
     async (p) => statRecord(await fsp.lstat(p, { bigint: true }))),
-  // symlink(2) never follows or replaces an existing leaf (EEXIST).
+  /**
+   * @brief ルート配下にシンボリックリンクを作成する
+   * @note symlink(2)は既存の末端をたどらず置き換えもしない (EEXIST)
+   */
   symlinkBeneath: (rootFd, segments, target) =>
     atLeaf(rootFd, segments, async (p) => {
       checkLinkTarget(segments, target);
@@ -358,13 +439,16 @@ module.exports = {
       return fsp.symlink(target, p);
     }),
 
-  // DER certificates of the OS trust store. The bundle writes them into the
-  // CA file it hands to uv and to MCP servers on Node.
+  /**
+   * @note OSの信頼ストアにあるDER形式の証明書
+   *       バンドルはこれらの証明書をCAファイルへ書き込み、
+   *       uvとNode上のMCPサーバーへ渡す
+   */
   readTrustedRoots: async () =>
     require('tls').getCACertificates('system').map((pem) =>
       Buffer.from(pem.replace(/-----[^-]+-----|\s/g, ''), 'base64')),
 
-  // Rows for rootPid and its descendants.
+  /** @brief rootPidとその子孫のプロセス情報を返す */
   readProcessTree: async (rootPid) => {
     const children = new Map();
     const stats = new Map();
@@ -396,7 +480,10 @@ module.exports = {
     }
     return rows;
   },
-  // One entry per pid, in order; footprint = private resident + swapped.
+  /**
+   * @brief pidごとに1件のエントリを順番に返す
+   * @note footprintはプライベート常駐メモリとスワップの合計
+   */
   readProcessFootprints: (pids) => Promise.all(pids.map((pid) => orNull(
     Promise.all([readProcStat(pid), readProcMemory(pid)])
       .then(([stat, mem]) => ({
@@ -406,8 +493,11 @@ module.exports = {
       }))
   ))),
 
-  // Electron on Linux gives no hook for the orientation of the print() dialog.
-  // false makes the bundle log that it could not be set.
+  /**
+   * @brief print()ダイアログの向きを設定する
+   * @note LinuxのElectronにはprint()ダイアログの向きを設定するフックがない
+   *       falseを返すと、バンドルは設定できなかったことをログに出力する
+   */
   setNextPrintLandscape: () => false,
 
   AuthRequest

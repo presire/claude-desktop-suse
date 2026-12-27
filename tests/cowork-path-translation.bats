@@ -4,14 +4,14 @@
 # @brief cowork-vm-service.jsにあるゲスト側パスの変換関数のテスト
 #
 # 各テストはサービス本体のexportをrequireして直接呼ぶ (Debian 1a703a6)
-# サービスはrequire.mainのときだけソケットサーバーを起動するため
+# サービスのソケットサーバーはrequire.mainの時のみ起動するため
 # requireでは待ち受けない
-# 読み込み時にログ用の~/.config/Claude/logsが作られるので
+# 読み込み時にログ用の~/.config/Claude/logsが作成されるので
 # setupでHOMEを一時領域へ隔離し、実ユーザーのファイルに触れない
 #
 
 # テスト対象の関数を読み込むNode.jsの前置き
-# 各テストの先頭に付けられるよう変数に入れておく
+# 各テストの先頭に付けるため変数に入れておく
 
 SCRIPT_DIR="$(cd "$(dirname "${BATS_TEST_FILENAME}")" && pwd)"
 
@@ -19,9 +19,9 @@ NODE_PREAMBLE='
 const path = require("path");
 const os = require("os");
 
-// サービス本体をrequireする。ソケットサーバーはrequire.mainのときだけ
-// 起動するため、requireでは待ち受けも副作用も起きない (ログ用の
-// ~/.config/Claude/logsだけは作られるので、setupでHOMEを隔離する)。
+// サービス本体をrequireする
+// ソケットサーバーはrequire.mainの時のみ起動するため、requireでは待ち受けも副作用も起きない
+// ログ用の~/.config/Claude/logsのみ作成されるので、setupでHOMEを隔離する
 const {
     translateGuestPath,
     buildMountRecords,
@@ -37,7 +37,7 @@ const {
 const sub = (p) => path.relative("/", p);
 const homeSub = (p) => sub(path.join(os.homedir(), p));
 
-// Helper: simple assertion
+// 単純なアサーションのヘルパー
 function assert(condition, msg) {
     if (!condition) {
         process.stderr.write("ASSERTION FAILED: " + msg + "\n");
@@ -61,7 +61,8 @@ function assertDeepEqual(actual, expected, msg) {
     assert(a === e, msg + " expected=" + e + " actual=" + a);
 }
 
-// 表形式のテスト用。例外で落ちてもケース名が分かるようにする
+// 表形式のテスト用
+// 例外で落ちた時もケース名が分かる
 function forCases(cases, check) {
     for (const row of cases) {
         try {
@@ -75,13 +76,13 @@ function forCases(cases, check) {
 '
 
 #
-# @brief テスト用の一時ディレクトリを用意し、Node.js側からも使えるよう環境変数へ出す
+# @brief テスト用の一時ディレクトリを用意し、Node.js側からも使用できるよう環境変数へ設定する
 # @global TEST_TMP テスト専用の一時ディレクトリ (本関数で設定する)
 #
 setup() {
 	TEST_TMP=$(mktemp -d)
 	export TEST_TMP
-	# require時に~/.config/Claude/logsを作るため、HOMEは必ず隔離する
+	# require時に~/.config/Claude/logsを作成するため、HOMEは必ず隔離する
 	export HOME="$TEST_TMP/home"
 	export XDG_RUNTIME_DIR="$TEST_TMP/run"
 	mkdir -p "$HOME" "$XDG_RUNTIME_DIR"
@@ -201,7 +202,7 @@ assertEqual(resolveWorkDir(cwd, mountMap), '${TEST_TMP}/workspace',
 const nomatch = '/sessions/abc/mnt/nomatch/dir';
 forCases([
     ['guest path with no mapping', nomatch, {'other': '/host/other'}],
-    // 内部マウントだけならprimaryMountが無く、別の経路でhomedirになる
+    // 内部マウントのみならprimaryMountが無く、別の経路でhomedirになる
     ['no mapping and no primary mount', nomatch,
         {'.claude': '/tmp', 'uploads': '/tmp'}],
     ['nonexistent translated path', '/sessions/abc/mnt/project/deep/missing',

@@ -4,8 +4,8 @@
 # @file config-write-merge.bats
 # @brief patch_config_write_mergeが上流の設定書き込み保護を確認する様子を検証する
 #
-# 上流は劣化ロード時の書き込みを拒否し、通常の保存ではディスク上のmcpServersを
-# 読み直してマージする。SUSE版は書き換えず、この保護が消えた場合にビルドを失敗させる。
+# 上流は劣化ロード時の書き込みを拒否し、通常の保存ではディスク上のmcpServersを読み直してマージする
+# SUSE側は書き換えず、この保護が消えた場合にビルドを失敗させる
 #
 
 SCRIPT_DIR="$(cd "$(dirname "${BATS_TEST_FILENAME}")" && pwd)"          # このテストファイルがあるディレクトリ
@@ -43,7 +43,7 @@ UPSTREAM_WRITER='function kl(e){if(TVe)return U.warn("Refusing config write: the
 }
 
 @test "config write: a missing part of the upstream protection fails the build" {
-	# 2つ組 : 消す断片、置き換える文字列
+	# 2つ組: 消す断片、置き換える文字列
 	local -a cases=(
 		'Refusing config write: the load was degraded' 'Refusing config write'
 		'Promise.resolve("parked")' 'Promise.resolve("written")'

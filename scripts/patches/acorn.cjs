@@ -1,8 +1,11 @@
 'use strict';
 
-// Build-only parser shared by the patch scripts. Resolve from the build work
-// directory, or the repository for standalone patch tests; never fall back to
-// a different parser version.
+/**
+ * @file acorn.cjs
+ * @brief パッチスクリプトで共有するビルド専用パーサー
+ * @note ビルド作業ディレクトリ、または単体のパッチテスト用にリポジトリから解決する
+ *       別バージョンのパーサーへフォールバックしない
+ */
 const acorn = require(require.resolve('acorn', {
 	paths: [process.env.PATCH_WORK_DIR || __dirname, __dirname],
 }));

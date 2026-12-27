@@ -6,19 +6,19 @@
 # クイックエントリで送信したあとメインウィンドウが再表示されない
 # 問題への対処
 #
-# 読み込み元 : build.sh
-# 参照するグローバル変数 : main_js (対象のメインのチャンク)、
+# 読み込み元: build.sh
+# 参照するグローバル変数: main_js (対象のメインのチャンク)、
 #                          project_root (異常終了時に戻る先)、
 #                          work_dir (acornを解決する作業ディレクトリ)、
 #                          _ANCHOR_Q (_common.shで定義)
-# 変更するグローバル変数 : なし
+# 変更するグローバル変数: なし
 #
 
 #
 # @brief クイックウィンドウのhide()にKDE限定の回避策を当て、
 #        送信がメインウィンドウを表示することを検証する
 # @global main_js (参照のみ) 対象のメインのチャンク
-# @global project_root (参照のみ) 失敗したときに戻る先
+# @global project_root (参照のみ) 失敗した時に戻る先
 # @stdout 適用またはスキップのメッセージ
 # @note アンカーが1箇所に定まらない場合や検証できない場合は、
 #       リポジトリのルートへ戻って1で終了する
@@ -28,9 +28,9 @@ patch_quick_window() {
 	local index_js="$main_js"
 
 	# setAlwaysOnTopの呼び出し全体をアンカーにし
-	# "pop-up-menu"という文字列だけでは絞らない
-	# QUICK_ENTRYタグ(呼び出しの直前に渡されるウィンドウ種別の
-	# 列挙キー)を必須にする
+	# "pop-up-menu"という文字列のみでは絞らない
+	# QUICK_ENTRYタグ (呼び出しの直前に渡されるウィンドウ種別の
+	# 列挙キー) を必須にする
 	# プロパティ名なのでminifyされても残る
 	# バンドルは、同じsetAlwaysOnTop呼び出しを持つ
 	# 2つ目のポップアップウィンドウを同梱している (Debian #919)
@@ -41,8 +41,8 @@ patch_quick_window() {
 	anchor_re+="${_ANCHOR_Q}pop-up-menu${_ANCHOR_Q}\\s*\\))"
 
 	# クイックウィンドウの変数名を取り出す
-	# 取り出した名前は、以降の書き換えで識別子として使う
-	# 対象の例 :
+	# 取り出した名前は、以降の書き換えで識別子として使用する
+	# 対象の例:
 	#   Li.QUICK_ENTRY),Sa.setAlwaysOnTop(!0,`pop-up-menu`)
 	if ! _assert_single_anchor_match "$index_js" "$anchor_re" \
 		'quick-window setAlwaysOnTop (QUICK_ENTRY-tagged)'; then
@@ -58,14 +58,14 @@ patch_quick_window() {
 
 	local quick_var_re="${quick_var//\$/\\$}"
 
-	# 第1部 : クイックウィンドウのhide()の前にblur()を挟み
-	# 非表示にした後のisFocused()がfalseを返すようにする
+	# 第1部: クイックウィンドウのhide()の前にblur()を挟み
+	# 非表示にした後のisFocused()がfalseを返す
 	# KDEでのElectronのLinux固有の不具合への対処
-	# hideの呼び出しは||の後ろにある(例 : GUARD()||VAR.hide())ため
+	# hideの呼び出しは||の後ろにある (例: GUARD()||VAR.hide()) ため
 	# 短絡評価の意味を保つには両方の呼び出しを()で囲む必要がある
-	# KDEに限定する理由 :
+	# KDEに限定する理由:
 	# GNOMEやUbuntuではblur()がクイックエントリを壊し (#393)
-	# そちらではフォーカスが古いまま残る不具合も起きない
+	# GNOMEやUbuntuではフォーカスが古いまま残る不具合も起きない
 	local de_check='(process.env.XDG_CURRENT_DESKTOP||"")'
 	de_check+='.toLowerCase().includes("kde")'
 	local hide_re="\|\|\s*${quick_var_re}\.hide\(\)"
@@ -97,19 +97,20 @@ patch_quick_window() {
 		exit 1
 	fi
 
-	# 第2部 : クイックエントリの送信でメインウィンドウが表示されることを
+	# 第2部: クイックエントリの送信でメインウィンドウが表示されることを
 	# 検証する (書き換えはしない)
-	# Quick Entryモジュールの構造(showMainWindowForSendの登録、
+	# Quick Entryモジュールの構造 (showMainWindowForSendの登録、
 	# isFocused()で飛ばさないshow()、DISMISSからの呼び出し、
-	# 添付送信時のshowがdismissより先)を証明する
+	# 添付送信時のshowがdismissより先) を証明する
 	# 登録はm({requestQuickWindowDismissWithPayload:a,...,
 	#          showMainWindowForSend:b,...}) (依存注入) で、
 	# 1件のみであることを求める
 	# 添付送信側は登録先の取得関数g()から分割代入する
 	# 直後に=が続く波括弧は分割代入なので、公開の件数には数えない
 	#
-	# 第1部とは独立に検証する。第1部がバイトを変更しても、第2部の
-	# 検証結果を覆い隠せないようにするため(D-006)。
+	# 第1部とは独立に検証する
+	# 第1部がバイトを変更しても、第2部の検証結果が覆い隠されないため
+	# (D-006)
 	if ! MAIN_JS="$index_js" PATCH_WORK_DIR="${work_dir:-}" \
 		ACORN_CJS="${BASH_SOURCE[0]%/*}/acorn.cjs" \
 		node << 'QUICK_WINDOW_PATCH'
@@ -129,9 +130,9 @@ const defWindow = (text, name, len) => {
     return m ? text.slice(m.index, m.index + len) : null;
 };
 
-// The attachment proof must look inside the whole function that logs
-// "Quick entry submitted": the real show call is before the log and the
-// real dismiss call is after it.
+// 添付の証明は"Quick entry submitted"をログに出す関数全体を調べる
+// 必要がある: 実際のshow呼び出しはログの前、実際のdismiss呼び出しは
+// ログの後にある
 const attachmentLocals = (text) => {
     const match = new RegExp(
         '\\{\\s*requestQuickWindowDismissWithPayload\\s*:\\s*([\\w$]+)' +
@@ -140,10 +141,12 @@ const attachmentLocals = (text) => {
     return match ? { dismiss: match[1], show: match[2] } : null;
 };
 
-// The attachment gate is only correct when show() runs exactly when the
-// submit carries at least one file. A `filePaths` local or a direct
-// `<param>.filePaths.length` expression proves presence; a negated flag or
-// a `=== 0` / `<= 0` test proves absence and must never be accepted.
+// 添付のゲートは、送信がファイルを1つ以上持つ時のみshow()が実行される
+// 場合に正しい
+// filePathsのローカル変数か、<param>.filePaths.lengthの直接の式が
+// 存在を証明する
+// 否定されたフラグや=== 0、<= 0の比較は不在を証明するため、決して
+// 受け付けてはならない
 const filePathsBinding = (fn) => {
     const param = fn.params && fn.params[0];
     if (!param) return null;

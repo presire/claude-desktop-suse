@@ -16,13 +16,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BATS_TEST_FILENAME}")" && pwd)"  # このテス�
 
 #
 # @brief テストごとの作業ディレクトリとRPCハーネスを用意し、HOMEとXDGを隔離する
-# @global TEST_ROOT デーモン用のHOME/XDGを作る一時ディレクトリ
+# @global TEST_ROOT デーモン用のHOME/XDGを作成する一時ディレクトリ
 # @global HARNESS Node.js製のRPCクライアントのパス
 #
 setup() {
 	TEST_ROOT=$(mktemp -d -p "${BATS_TEST_TMPDIR:-/tmp}")
 	export TEST_ROOT
-	# ハーネス内でrequireするサービスが、実ユーザーの領域にログを作らないようにする
+	# ハーネス内でrequireするサービスが、実ユーザーの領域にログを作成するのを防ぐ
 	export HOME="$TEST_ROOT/home"
 	export XDG_RUNTIME_DIR="$TEST_ROOT/run"
 	export XDG_CONFIG_HOME="$HOME/.config"
@@ -162,7 +162,7 @@ function startDaemon(backend, extraEnv) {
 function stopDaemon(child) {
 	try {
 		process.kill(-child.pid, 'SIGKILL');
-	} catch (_) { /* already gone */ }
+	} catch (_) { /* すでに終了している */ }
 }
 
 function connect(socketPath) {
@@ -203,7 +203,7 @@ function makeReader(socket) {
 		buffer = Buffer.concat([buffer, data]);
 		pump();
 	});
-	// No reply can follow a close, so do not sit out the timeout.
+	// closeの後に返信は来ないため、タイムアウトまで待機しない
 	socket.on('close', () => {
 		for (const waiter of waiters.splice(0)) {
 			clearTimeout(waiter.timer);
@@ -340,7 +340,7 @@ async function guestForwardingDisabledSuite() {
 		method: 'classifyCliPlugin',
 		params: { sessionId: 's1' },
 	}));
-	// The control: an event sent over the same path does reach the app.
+	// 対照: 同じ経路で送信したイベントはアプリへ届く
 	backend._handleGuestData(frame({
 		type: 'event',
 		event: 'stdout',
@@ -396,8 +396,9 @@ async function framingSuite() {
 	}
 }
 
-// Fake the two things KvmBackend refuses to start without: a virtiofsd
-// that creates its socket, and a smol-bin image. Returns the virtiofsd path.
+// KvmBackendが起動に必要とする2つを偽装する: ソケットを作成するvirtiofsdと
+// smol-binイメージ
+// virtiofsdのパスを返す
 function fakeKvmDeps(binDir, bundleDir) {
 	const virtiofsd = path.join(binDir, 'virtiofsd');
 	fs.writeFileSync(virtiofsd,
@@ -418,9 +419,9 @@ async function waitRunning(socket, reader, label) {
 	assertEqual(running, true, label);
 }
 
-// The guest side, as recorded from the real guest image: it answers with
-// {result, error}, reports the exit code as `code`, drops its first
-// connection after updating itself and only then mounts /sessions.
+// 実ゲストイメージで記録したゲスト側の挙動
+// {result, error}で応答し、終了コードをcodeとして報告する
+// 自身を更新した後に最初の接続を切断し、その後でのみ/sessionsをマウントする
 async function kvmGuestSuite() {
 	const home = isolatedHome();
 	const { KvmBackend } = require(SERVICE);
@@ -445,7 +446,7 @@ async function kvmGuestSuite() {
 		return socket;
 	};
 
-	// Readiness: an error reply, a dropped connection, then success.
+	// 準備完了: エラー応答、接続切断、その後成功
 	let probes = 0;
 	const reconnected = deferred();
 	handler = (msg, reply, socket) => {
@@ -479,7 +480,7 @@ async function kvmGuestSuite() {
 	assertDeepEqual(backend.isGuestConnected(), { connected: true },
 		'guest: reported connected once ready');
 
-	// Mounts are sent relative to /, symlinks resolved, bad ones reported.
+	// マウントは/からの相対パスで送られ、シンボリックリンクは解決され、不正なものは報告される
 	const offHome = fs.realpathSync(fs.mkdtempSync(path.join(ROOT, 'off-')));
 	fs.mkdirSync(path.join(home, 'proj'));
 	fs.symlinkSync(offHome, path.join(home, 'link'));
@@ -511,7 +512,7 @@ async function kvmGuestSuite() {
 	'mountPath rejected: forbidden path: /proc/1');
 	assertEqual(requests.length, sent, 'guest: forbidden path not forwarded');
 
-	// The exit code survives and the process is forgotten.
+	// 終了コードは保持され、プロセスは記録から消える
 	assertDeepEqual(backend.isProcessRunning({ id: 'p1' }),
 		{ running: true }, 'guest: running before exit');
 	guest.write(frame({ type: 'event', event: 'exit',
@@ -526,7 +527,7 @@ async function kvmGuestSuite() {
 	assertDeepEqual(backend.isProcessRunning({ id: 'p1' }),
 		{ running: false }, 'guest: not running after exit');
 
-	// A guest error reaches the client; the host is not read instead.
+	// ゲストのエラーはクライアントへ届き、代わりにホストを読むことはない
 	const refused = { result: { success: false },
 		error: { code: -1, message: 'no space left on device' } };
 	handler = (msg, reply) => reply(refused);
@@ -538,8 +539,8 @@ async function kvmGuestSuite() {
 	await assertRejects(backend.readFile({ filePath: path.join(home, 'secret') }),
 		'guest: refused read stays refused', 'no space left on device');
 
-	// A refused SDK install is not reported as success, and stays pending
-	// for the next spawn when it was refused on the way there.
+	// 拒否されたSDKインストールは成功として報告されない
+	// 送信中に拒否された場合は、次のspawnのために保留されたままになる
 	const sdk = { sdkSubpath: rel(home), version: '1.2.3' };
 	await assertRejects(backend.installSdk(sdk), 'guest: sdk refused',
 		'no space left on device');
@@ -554,7 +555,7 @@ async function kvmGuestSuite() {
 		['installSdk', 'spawn'], 'guest: sdk retried before the spawn');
 	assertEqual(backend._pendingSdkInstall, null, 'guest: sdk no longer pending');
 
-	// After the start, a lost connection is not ready until it is probed again.
+	// 起動後、接続が切れた場合は再度probeされるまで準備完了にならない
 	backend.guestStarted = true;
 	const closed = new Promise((resolve) => {
 		backend._guestConn.once('close', resolve);
@@ -577,7 +578,7 @@ async function kvmGuestSuite() {
 	assertDeepEqual(backend.isGuestConnected(), { connected: true },
 		'guest: ready again after the reconnect');
 
-	// A silent guest cannot hold the wait past its deadline or a stop.
+	// 応答しないゲストは期限やstopを超えて待機を続けさせない
 	handler = () => {};
 	await assertRejects(withDeadline(
 		backend._waitForGuestReady(token, Date.now() + 50), 2000,
@@ -592,8 +593,8 @@ async function kvmGuestSuite() {
 	await new Promise((resolve) => backend._bridgeServer.close(resolve));
 }
 
-// startVM shares / through virtiofsd, and names what is missing instead of
-// booting a guest that can never become ready.
+// startVMはvirtiofsd経由で/を共有し、準備完了にならないゲストを起動する代わりに
+// 不足しているものを名指しする
 async function kvmShareSuite() {
 	const home = isolatedHome();
 	const binDir = path.join(home, 'bin');
@@ -641,7 +642,7 @@ async function kvmShareSuite() {
 	assertEqual(backend.sessionDir, null, 'share: session reclaimed');
 	assertEqual(backend.virtiofsdProcess, null, 'share: helper reclaimed');
 
-	// A guest that never connects fails the start, and the next one starts over.
+	// 接続しないゲストは起動を失敗させ、次の起動は最初からやり直す
 	fs.writeFileSync(path.join(binDir, 'qemu-system-x86_64'),
 		'#!/bin/sh\nexec tail -f /dev/null\n', { mode: 0o755 });
 	fakeKvmDeps(binDir, bundleDir);
@@ -787,7 +788,7 @@ async function shutdownSuite() {
 	process.env.COWORK_VM_BACKEND = 'host';
 	const { VMManager } = require(SERVICE);
 
-	// Starts run one at a time, and a failed one does not stall the queue.
+	// startは1つずつ実行され、失敗してもキューは詰まらない
 	const serialManager = new VMManager();
 	const serialFake = fakeLifecycleBackend();
 	serialManager.backend = serialFake.backend;

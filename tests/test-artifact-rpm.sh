@@ -7,11 +7,11 @@
 # 実際に導入し、ファイルの配置、.desktop、アイコン、asarの中身、
 # doctorと[--version]、Xvfb上での起動までを順に検証する
 #
-# 使い方 : test-artifact-rpm.sh <成果物のあるディレクトリ>
-# 終了コード : 0 = すべての検査が合格、1 = 失敗あり
+# 使い方: test-artifact-rpm.sh <成果物のあるディレクトリ>
+# 終了コード: 0: すべての検査が合格、1: 失敗あり
 #              SKIPはそのまま記録し、ARTIFACT_FAIL_ON_SKIP=1なら失敗にする
 #
-# 注意 : このスクリプトはパッケージを導入し、削除はしない
+# 注意: このスクリプトはパッケージを導入し、削除はしない
 #        ホストの構成を変えるため、使い捨てのコンテナで実行する
 #
 
@@ -27,7 +27,7 @@ fi
 
 #
 # @brief 中断された起動確認を片付け、使い捨てのユーザーを消す
-# @note trapから呼ばれるため、失敗しても止まらないようにする
+# @note trapから呼ばれるため、失敗しても中断しない
 #
 _rpm_cleanup() {
 	_launch_smoke_cleanup
@@ -161,7 +161,7 @@ assert_contains '/usr/bin/claude-desktop' 'build_electron_args' \
 assert_contains '/usr/bin/claude-desktop' 'run_electron_and_cleanup' \
 	"Launcher keeps Electron as a child (run_electron_and_cleanup)"
 
-# rpmはscriptletが失敗しても警告を出すだけで、導入自体は成功にする
+# rpmはscriptletが失敗しても警告を出すのみで、導入自体は成功にする
 # そのため構文エラーがあっても気付けない
 # rpmが展開する形のまま、すべてのscriptletをshで構文検査する
 for tag in PREIN POSTIN PREUN POSTUN; do
@@ -182,8 +182,8 @@ validate_app_contents "$resources_dir" "$desktop_file"
 assert_doctor_runs /usr/bin/claude-desktop
 
 # --- ランチャーの[--version] (起動しない経路) ---
-# ランチャーはビルド時の版をそのまま持つ
-# rpmはそれを%{VERSION}-%{RELEASE}に分けるため、%{VERSION}の前方一致で比べる
+# ランチャーはビルド時のバージョンをそのまま持つ
+# rpmはバージョンを%{VERSION}-%{RELEASE}に分けるため、%{VERSION}の前方一致で比べる
 run_version_flag_test 'rpm launcher' \
 	"claude-desktop $(rpm -qp --queryformat '%{VERSION}' \
 		"$rpm_file" 2>/dev/null)" rpm \
@@ -192,8 +192,8 @@ run_version_flag_test 'rpm launcher' \
 # --- 画面なしでの起動確認 ---
 # rootで実行している場合は、使い捨ての一般ユーザーに切り替える
 # rootのままではElectronが--no-sandboxなしで中止してしまうためである
-smoke_user=''             # 起動確認に使う使い捨てのユーザー名
-smoke_user_created=false  # useraddで作ったか (後片付けで削除するかの判断に使う)
+smoke_user=''             # 起動確認に使用する使い捨てのユーザー名
+smoke_user_created=false  # useraddで作成したか (後片付けで削除するかの判断に使用する)
 if [[ $(id -u) -eq 0 ]] && command -v useradd &>/dev/null; then
 	smoke_user="claude-smoke-$$"
 	if useradd -m "$smoke_user" 2>/dev/null; then

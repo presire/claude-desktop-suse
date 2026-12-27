@@ -6,12 +6,12 @@
 # 翻訳ファイルの同梱を確認してトレイアイコンを配置したうえで、
 # 機能ごとのパッチを呼び出す
 # 個々の書き換えは各パッチのスクリプトが完結させるので、
-# ここでは何をどの順で適用するかだけを管理する
+# app-asar.shでは何をどの順で適用するかのみを管理する
 #
-# 読み込み元 : build.sh
-# 参照するグローバル変数 : claude_extract_dir、app_staging_dir、asar_exec、
-#                          source_dir、build_format、dark_tray_icons、WM_CLASS
-# 変更するグローバル変数 : main_js、STARTUP_WM_CLASS (exportする)
+# 読み込み元: build.sh
+# 参照するグローバル変数: claude_extract_dir、app_staging_dir、asar_exec、
+#                         source_dir、build_format、dark_tray_icons、WM_CLASS
+# 変更するグローバル変数: main_js、STARTUP_WM_CLASS (exportする)
 #
 
 #
@@ -31,14 +31,14 @@ _read_package_json_field() {
 # @param $1 package.jsonに書き込むdesktopName
 # @stdout .desktopの接尾辞を除いた値
 # @stderr 導出できない場合のエラー
-# @return 0 = 導出できた、1 = 導出できない
+# @return 0: 導出できた、1: 導出できない
 # @note ChromiumはdesktopNameから.desktopの接尾辞を除いた値を、
 #       実行時のX11のWM_CLASSとWaylandのapp_idにする
 #       --class、productName、ELFのファイル名は見ない
 #       そのため値は出荷形式に依存する (rpmはclaude-desktop.desktop、
 #       AppImageはio.github.presire.claude-desktop-suse.desktop)
 #       patch_app_asarがpackage.jsonに書き込む値と同じ変数から導出し、
-#       2つの値がずれないようにする (#779)
+#       2つの値のずれを防ぐ (#779)
 #       空の値を返して先に進まず、ここで失敗させる
 #       項目が無い、または接尾辞が変わったまま出荷すると、
 #       自分のウィンドウをまとめられないdesktopエントリになるため
@@ -65,18 +65,18 @@ _derive_startup_wm_class() {
 #
 # @brief パッチ関数を1つ、現在のシェルで実行する
 # @param $1 実行するパッチ関数の名前
-# @param $2 検証の方法 (check = 前後でダイジェストを比べる、no-check = 比べない)
+# @param $2 検証の方法 (check: 前後でダイジェストを比べる、no-check: 比べない)
 # @global patch_noop_declared (本関数で空にする)
 # @stderr 実行に失敗した場合、または効果を確認できなかった場合のメッセージ
-# @return 0 = 実行でき、効果も確認できた、1 = それ以外
+# @return 0: 実行でき、効果も確認できた、1: それ以外
 # @note パッチは無変更の宣言をpatch_noop_declaredに残すため、
 #       出力をサブシェルで受け取ると宣言が失われてしまう
 #       また、途中まで書き換えて失敗したパッチを、ダイジェストが動いたという理由で
 #       有効とみなしてはいけないため、終了コードが0以外なら段階を失敗させる
-#       最初の実行ではcheckを使い、.vite/buildのダイジェストが変わるか、
+#       最初の実行ではcheckを使用し、.vite/buildのダイジェストが変わるか、
 #       許可リストに載っている無変更であることを確認する
 #       no-checkはPATCH_STAGE_RERUN=1による再実行用で、
-#       個々のパッチが何も変更しないのが正しく、段階全体の冪等性だけを見る
+#       個々のパッチが何も変更しないのが正しく、段階全体の冪等性のみを見る
 #
 _run_suse_patch_function() {
 	local fn="$1"
@@ -112,7 +112,7 @@ _run_suse_patch_function() {
 # @brief パッチ段階を中断し、ビルド全体を失敗させる
 # @global project_root (参照のみ)
 # @stderr 中断したことを示すメッセージ
-# @note 原因は呼び出し元が既に出しているため、ここでは案内だけを出す
+# @note 原因は呼び出し元が既に出しているため、本関数では案内のみを出す
 #       カレントディレクトリはステージング先なので、元に戻してから終了する
 #
 _suse_patch_stage_fail() {
@@ -123,13 +123,13 @@ _suse_patch_stage_fail() {
 
 #
 # @brief 機能ごとのパッチを、依存関係のある順に適用する
-# @param $1 検証の方法 (check または no-check、省略時はcheck)
+# @param $1 検証の方法 (checkまたはno-check、省略時はcheck)
 # @stdout 各パッチの進捗
 # @note カレントディレクトリはapp_staging_dirで、main_jsは解決済みという前提
 #       PATCH_STAGE_RERUN=1の冪等性の自己検査が、適用済みのツリーに
 #       全く同じ順序を再実行できるよう、段階を関数として切り出している
 #       再実行ではno-checkを渡し、個々のパッチの効果判定が
-#       冪等性ガードを失敗とみなさないようにする
+#       冪等性ガードを失敗とみなすことを防ぐ
 #       1つでも失敗したら、後続のパッチは適用せずに段階を中断する
 #
 _run_suse_patch_stage() {
@@ -144,7 +144,7 @@ _run_suse_patch_stage() {
 	# Linuxではトレイのコンテキストメニューを残す
 	# 上流の使用量メニューの分岐は、setContextMenuを右クリック時の
 	# popUpContextMenuに置き換えるが、ElectronのLinuxでは動かない
-	# 代わりに左クリックをトレイの起動として記録し、使用量の取得に使う
+	# 代わりに左クリックをトレイの起動として記録し、使用量の取得に使用する
 	_run_suse_patch_function patch_tray_linux_context_menu "$mode" || _suse_patch_stage_fail
 
 	# Linuxでファイルマネージャー連携エントリの生成を有効にする
@@ -161,7 +161,7 @@ _run_suse_patch_stage() {
 
 	# ディレクトリかどうかを調べる補助関数で.asarのパスを除外する
 	# ElectronのASAR仮想ファイルシステムがapp.asarをフォルダと誤認し、
-	# Coworkへの振り分けを誤って起こさないようにするため (#383、#622、#632)
+	# Coworkへの誤った振り分けを防ぐため (#383、#622、#632)
 	_run_suse_patch_function patch_asar_path_filter "$mode" || _suse_patch_stage_fail
 
 	# 引数からのファイルドロップ収集で.asarのパスを除外する
@@ -170,17 +170,17 @@ _run_suse_patch_stage() {
 	_run_suse_patch_function patch_asar_argv_file_drop_guard "$mode" || _suse_patch_stage_fail
 
 	# Linux向けのCoworkモードを有効にする (TypeScriptのVMクライアントとUnixソケット)
-	# 実バンドルでは必須のサブパッチが1つでも欠けたら書き込まずに失敗する
+	# 実バンドルでは必須のサブパッチが1つでも欠けた場合は書き込まずに失敗する
 	_run_suse_patch_function patch_cowork_linux "$mode" || _suse_patch_stage_fail
 
 	# GitHub組み込みMCPのPEサイドカーをLinuxで起動しない
 	_run_suse_patch_function patch_pe_sidecar_linux_guard "$mode" || _suse_patch_stage_fail
 
 	# claude.aiのデスクトップ用トップバーがLinuxで描画されるよう、
-	# WCO(Window Controls Overlay、ウィンドウ枠のボタン領域) の互換処理を
+	# WCO (Window Controls Overlay、ウィンドウ枠のボタン領域) の互換処理を
 	# BrowserViewのプリロードに差し込む
 	# このトップバーの表示は、バンドルのisWindows()による判定に依存しており、
-	# 互換処理の中でもここが要になる
+	# 互換処理の中でもisWindows()の判定への対応が要になる
 	# あわせてmatchMediaとwindowControlsOverlayも補う (保険)
 	# 詳しくはdocs/learnings/linux-topbar-shim.mdを参照する
 	_run_suse_patch_function patch_wco_shim "$mode" || _suse_patch_stage_fail
@@ -195,7 +195,7 @@ _run_suse_patch_stage() {
 
 	# --add-dirの振り分けとセッションの復元から.asarのパスを取り除く
 	# #640より前の壊れたセッションが、ローカルエージェントモードを
-	# クラッシュさせないようにするため (#649)
+	# クラッシュさせるのを防ぐため (#649)
 	_run_suse_patch_function patch_asar_additional_dirs_guard "$mode" || _suse_patch_stage_fail
 }
 
@@ -205,8 +205,8 @@ _run_suse_patch_stage() {
 # @global app_staging_dir (参照のみ: app.asarを展開する作業ディレクトリ)
 # @global asar_exec (参照のみ: asarコマンドのパス)
 # @global source_dir (参照のみ: scriptsとassetsを持つリポジトリのルート)
-# @global build_format (参照のみ: rpm または appimage)
-# @global dark_tray_icons (参照のみ: 暗いテーマ向けのアイコンを使うか)
+# @global build_format (参照のみ: rpmまたはappimage)
+# @global dark_tray_icons (参照のみ: 暗いテーマ向けのアイコンを使用するか)
 # @global WM_CLASS (参照のみ: 期待するウィンドウクラス)
 # @global main_js 解決したメインプロセスのJavaScript (本関数で設定する)
 # @global STARTUP_WM_CLASS 導出した値 (本関数で設定し、exportする)
@@ -229,24 +229,24 @@ patch_app_asar() {
 	cp "$source_dir/scripts/frame-fix-wrapper.js" app.asar.contents/frame-fix-wrapper.js || exit 1
 
 	cat > app.asar.contents/frame-fix-entry.js << EOFENTRY
-// Load frame fix first
+// 最初にウィンドウ枠の調整を読み込む
 require('./frame-fix-wrapper.js');
-// Then load original main
+// 次に元のメインエントリを読み込む
 require('./${original_main}');
 EOFENTRY
 
 	# BrowserWindowのウィンドウ枠とtitleBarStyleの調整は、
 	# frame-fix-wrapper.jsがrequire('electron')にProxyを仕掛けて実行時に行う
-	# そのためsedでの書き換えは要らず、ラッパーがオプションを見て
+	# そのためsedでの書き換えは不要で、ラッパーがオプションを見て
 	# ポップアップとメインウィンドウを区別し、frameをtrueかfalseにする
 
 	# package.jsonを書き換え、pkg.desktopNameを設定する
 	# KDE Plasma Waylandで、インストールした.desktopファイルと
-	# ウィンドウが同じグループになるようにするため (#562)
+	# ウィンドウを同じグループにするため (#562)
 	# 値は出荷形式で変える
 	# rpmではclaude-desktop.desktopをインストールする
 	# AppImageはAppDirの中にio.github.presire.claude-desktop-suse.desktopを
-	# 同梱し、Gear LeverやAppImageLauncherが統合に使うidになる
+	# 同梱し、Gear LeverやAppImageLauncherが統合に使用するidになる
 	echo 'Modifying package.json to load frame fix...'
 	local desktop_name='claude-desktop.desktop'
 	if [[ ${build_format:-} == 'appimage' ]]; then
@@ -282,10 +282,10 @@ console.log('Updated package.json: main entry, desktopName=' + process.argv[1]);
 		exit 1
 	fi
 
-	# 分割されたメインプロセスのチャンクはここで1度だけ解決する
+	# 分割されたメインプロセスのチャンクは、パッチ適用の前に1度のみ解決する
 	# 以降のパッチはmain_jsを読む
 	# 上流1.19367.0以降、index.jsは本体のチャンク
-	# (index.chunk-<hash>.js)をrequireするだけのスタブになった
+	# (index.chunk-<hash>.js) をrequireするのみのスタブになった
 	# パッチのアンカーはスタブではなくチャンクの中にある
 	local stub_js='app.asar.contents/.vite/build/index.js'
 	main_js=$(_resolve_main_js "$stub_js") || {
@@ -304,11 +304,11 @@ console.log('Updated package.json: main entry, desktopName=' + process.argv[1]);
 	# パッチと実行時の処理が前提にする上流の形が、パッチ前に残っているかを確認する
 	# 分割されたバンドルではアンカーがindex.chunk-<hash>.jsにあるため、
 	# index.jsではなく解決後のファイルを確認する
-	#   MB-1  : メニューバーを表示したままにする既定値 (トレイのパッチが前提にする)
-	#   FM-1  : ファイルマネージャー項目の書き出し処理
-	#           (Linuxで有効にするパッチと、ランチャーの修復が頼る)
-	#   ORG-1 : org-pluginsのLinux分岐 (SUSEはorg-pluginsのパッチを持たない)
-	#   CC-1  : getHostPlatformのLinux分岐 (同梱のClaude Codeを選ぶ)
+	#   MB-1: メニューバーを表示したままにする既定値 (トレイのパッチが前提にする)
+	#   FM-1: ファイルマネージャー項目の書き出し処理
+	#         (Linuxで有効にするパッチと、ランチャーの修復が頼る)
+	#   ORG-1: org-pluginsのLinux分岐 (SUSEはorg-pluginsのパッチを持たない)
+	#   CC-1: getHostPlatformのLinux分岐 (同梱のClaude Codeを選ぶ)
 	local tripwire
 	for tripwire in _check_mb1_tripwire _check_file_manager_tripwire \
 		_check_org_plugins_tripwire _check_claude_code_tripwire; do
@@ -326,7 +326,7 @@ console.log('Updated package.json: main entry, desktopName=' + process.argv[1]);
 		app.asar.contents/node_modules/@ant/claude-native/index.js || exit 1
 
 	# 翻訳はapp.asar内のresources/i18nに同梱されており、
-	# メインプロセスはそこから読む (__dirname/../../resources/i18n)
+	# メインプロセスはresources/i18nから読む (__dirname/../../resources/i18n)
 	local -a bundled_locales=(app.asar.contents/resources/i18n/*.json)
 	if [[ ! -f ${bundled_locales[0]} ]]; then
 		echo 'Error: no locale JSON in app.asar resources/i18n' >&2
@@ -367,10 +367,10 @@ console.log('Updated package.json: main entry, desktopName=' + process.argv[1]);
 	rm -f "$parse_state"
 
 	# 任意で有効にする冪等性の自己検査
-	# 上流のDebian版のPATCH_STAGE_RERUN=1と同じ考え方で、
+	# 上流のclaude-desktop-debianのPATCH_STAGE_RERUN=1と同じ考え方で、
 	# 適用済みのツリーに同じパッチを再実行し、1バイトでも変われば失敗させる
 	# つまり、冪等性ガードが自分の出力を見落として二重に適用した場合を検出する
-	# 変数が未設定のときの既定の動作は変えない
+	# 変数が未設定の場合の既定の動作は変えない
 	if [[ ${PATCH_STAGE_RERUN:-} == '1' ]]; then
 		echo 'PATCH_STAGE_RERUN=1: re-running patch stage' \
 			'to verify idempotency...'

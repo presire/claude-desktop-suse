@@ -8,12 +8,12 @@
 # ウィンドウクラス、asarの中身、doctorと[--version]、
 # Xvfb上での起動までを順に検証する
 #
-# 使い方 : test-artifact-appimage.sh <成果物のあるディレクトリ>
-# 終了コード : 0 = すべての検査が合格、1 = 失敗あり
+# 使い方: test-artifact-appimage.sh <成果物のあるディレクトリ>
+# 終了コード: 0: すべての検査が合格、1: 失敗あり
 #              SKIPはそのまま記録し、ARTIFACT_FAIL_ON_SKIP=1なら失敗にする
 #
-# 注意 : 導入を伴わないため、ホストのパッケージには触れない
-#        FUSEが使えない環境ではマウントの検査だけをSKIPにする
+# 注意: 導入を伴わないため、ホストのパッケージには触れない
+#        FUSEが使用できない環境ではマウントの検査のみをSKIPにする
 #
 
 artifact_dir="${1:?Usage: $0 <artifact-dir>}"
@@ -42,7 +42,7 @@ _unmount_appimage() {
 }
 
 #
-# @brief AppImageの検査で作ったものを、1か所で片付ける
+# @brief AppImageの検査で作成したものを、1か所で片付ける
 # @note 中断された起動と一時ディレクトリは_launch_smoke_cleanupが片付ける
 #       マウントと展開ディレクトリはAppImage固有なので、ここで扱う
 #
@@ -80,9 +80,9 @@ fi
 
 # --- FUSEでのマウント ---
 # AppImageは静的なtype2ランタイムを内蔵し、FUSEを自分で組み込む
-# そのため必要なのはfusermount3だけで、libfuse2は要らない
+# そのため必要なのはfusermount3のみで、libfuse2は要らない
 # --appimage-mountはマウント先を表示してから、止められるまでマウントを保持する
-# その下にAppRunが現れれば、単に展開したのではなく実際にマウントできたと分かる
+# マウント先にAppRunが現れれば、単に展開したのではなく実際にマウントできたと分かる
 if ! command -v fusermount3 &>/dev/null \
 	&& ! command -v fusermount &>/dev/null; then
 	skip "fusermount3/fusermount not installed (zypper install fuse3)"
@@ -93,7 +93,7 @@ else
 	"$appimage_file" --appimage-mount > "$mount_log" 2>&1 &
 	mount_pid=$!
 	mount_point=''
-	# マウントが終わるまで最大10秒待ち、AppRunが現れた時点で成功とみなす
+	# マウントが終わるまで最大10秒待機し、AppRunが現れた時点で成功とみなす
 	for _ in {1..100}; do
 		mount_point=$(head -1 "$mount_log")
 		[[ -n $mount_point && -x $mount_point/AppRun ]] && break
@@ -156,7 +156,7 @@ fi
 assert_file_exists "$appdir/.DirIcon"
 
 # AppStreamのメタデータ
-# project_licenseは、利用者が起動するClaudeアプリ自身のライセンスを書く
+# project_licenseは、利用者が起動するClaudeアプリ自身のライセンスを記載する
 # RPMに載せているmetainfoと揃えるためである
 appdata="$appdir/usr/share/metainfo/${component_id}.appdata.xml"
 assert_file_exists "$appdata"
@@ -199,7 +199,7 @@ validate_app_contents "$resources_dir" "$appdir/${component_id}.desktop"
 assert_doctor_runs "$appimage_file"
 
 # --- ランチャーの[--version] (起動しない経路) ---
-# 焼き込まれた版は成果物のファイル名から取る
+# 焼き込まれたバージョンは成果物のファイル名から取る
 # (claude-desktop-<version>-<arch>.AppImage)
 appimage_version="$(basename "$appimage_file")"
 appimage_version="${appimage_version#claude-desktop-}"

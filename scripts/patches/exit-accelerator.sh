@@ -6,12 +6,12 @@
 # キーボードショートカットが無く、[Ctrl]+[Q]では終了できない
 # 同じ終了項目はトレイのコンテキストメニューにもあるが、
 # X11のトレイメニューはGTKがアクセラレータグループ無しで組み立てるため、
-# そちらに割り当てるとGTKの検査に引っかかるだけで、実際には効かない
-# そのためアプリケーションメニューの終了項目にだけ割り当てる
+# トレイに割り当てるとGTKの検査に引っかかるうえ、実際には効かない
+# そのためアプリケーションメニューの終了項目にのみ割り当てる
 #
-# 読み込み元 : build.sh
-# 参照するグローバル変数 : main_js
-# 変更するグローバル変数 : なし
+# 読み込み元: build.sh
+# 参照するグローバル変数: main_js
+# 変更するグローバル変数: なし
 #
 
 #
@@ -28,13 +28,16 @@ const fs = require('fs');
 const indexJs = process.env.INDEX_JS;
 let code = fs.readFileSync(indexJs, 'utf8');
 
-// Anchor on i18n ids, which survive re-minification. The Exit label
-// (7fdcqxofEs) appears in both the application File menu and the tray
-// context menu. Only the File menu entry gets the accelerator: Electron
-// builds the X11 tray menu through GTK with a null accel group, so an
-// accelerator there trips `GTK_IS_ACCEL_GROUP (accel_group)` without
-// adding a working shortcut. The File menu Exit follows Settings
-// (qHPWFPPXPZ); the tray Exit follows "Show App" (DQTgg21B7g).
+// 再minify後も残るi18nのidをアンカーにする
+// Exitのラベル (7fdcqxofEs) はアプリケーションのFileメニューと
+// トレイのコンテキストメニューの両方に現れる
+// アクセラレータを付けるのはFileメニューの項目のみである
+// ElectronはX11のトレイメニューをaccel groupがnullのままGTK経由で
+// 組み立てるため、トレイにアクセラレータを付けても
+// GTK_IS_ACCEL_GROUP (accel_group) の検査に失敗し、有効なショートカットに
+// ならない
+// FileメニューのExitはSettings (qHPWFPPXPZ) の後、
+// トレイのExitは"Show App" (DQTgg21B7g) の後にある
 const q = '[`"\']';
 const id = (value) => 'id:\\s*' + q + value + q;
 const exitRe = new RegExp(id('7fdcqxofEs') +

@@ -15,11 +15,11 @@
 #
 # StartupWMClassが実際に起動するウィンドウのWM_CLASSと食い違うと、
 # タスクバーやドックでは別のアプリとして並んでしまう
-# desktopNameからの導出を確かめる (自動起動エントリを書くラッパー側はframe-fix.bats)
+# desktopNameからの導出を確かめる (自動起動エントリを書き込むラッパー側はframe-fix.bats)
 #
 # 上流のclaude-desktop-debianから移植した
 # SUSEの呼び出し一覧はcleanup_stale_cowork_socketを残している
-# (SUSEのデーモンが今もそのソケットを使うため)
+# (SUSEのデーモンが今もcowork-vm-service.sockを使用するため)
 # ポータル用の項目とVMバンドル用の関数は無い
 #
 
@@ -33,7 +33,7 @@ readonly PACKAGING_SCRIPTS=(
 
 # 起動前に走る一連の呼び出しを、ランチャーが実行する順に並べたもの
 # 2つの形式で1つの配列を共有しているのは意図的で、
-# 片方のランチャーだけに追加して他方で忘れると、ここで落ちる
+# 片方のランチャーのみに追加して他方で忘れると、ここで落ちる
 readonly PRELAUNCH_CALLS=(
 	cleanup_replaced_desktop_ui
 	cleanup_orphaned_cowork_daemon
@@ -46,8 +46,8 @@ readonly PRELAUNCH_CALLS=(
 )
 
 # ランチャーがコマンド位置で実行してよい外部プログラム
-# 今のところRPM版ランチャーの「Electronが無い」ダイアログだけで、
-# 増やすときは意図して足す
+# 今のところRPM向けランチャーの「Electronが無い」ダイアログのみで、
+# 増やす時は意図して追加する
 readonly ALLOWED_EXTERNAL=(
 	zenity
 	kdialog
@@ -89,7 +89,7 @@ teardown() {
 # @param $1 パッケージ用スクリプト名
 # @stdout 行番号と本文をコロンで区切った行 (grep -nと同じ形なので、cut -d: -f1で番号を戻せる)
 #
-# 行頭のcat > ... << EOFと、行頭だけのEOFの組を手掛かりに切り出し、
+# 行頭のcat > ... << EOFと、行頭のみのEOFの組を手掛かりに切り出し、
 # ランチャーのsetup_logging呼び出しを含む1つの範囲に絞る
 # rpmの<< SPECEOFは開始と見なさず、終端も^EOF$ではないため、
 # 範囲がつながることはない
@@ -111,7 +111,7 @@ launcher_heredoc() {
 }
 
 #
-# @brief 標準入力の行番号付きの行から、指定した関数の呼び出し行の番号だけを返す
+# @brief 標準入力の行番号付きの行から、指定した関数の呼び出し行の番号のみを返す
 # @param $1 関数名
 # @stdout 呼び出し行の行番号
 #
@@ -146,7 +146,7 @@ file_calls() {
 
 @test "pre-launch: every call appears once in order after setup_logging and before Electron" {
 	# Electronの後に走る後片付けは起動前の後片付けではない
-	# また、log_messageはsetup_loggingが先に走っていないと使えない
+	# また、log_messageはsetup_loggingが先に走っていないと使用できない
 	local script body start end call line lines count prev offenders=''
 	for script in "${PACKAGING_SCRIPTS[@]}"; do
 		body=$(launcher_heredoc "$script")
@@ -184,7 +184,7 @@ file_calls() {
 }
 
 @test "pre-launch: no pre-launch call site sits outside the launcher heredoc" {
-	# cat >のすぐ横に書いた呼び出しは、起動時ではなくビルド時に走ってしまう
+	# cat >のすぐ横に記述した呼び出しは、起動時ではなくビルド時に走ってしまう
 	local script body call inside in_file offenders=''
 	for script in "${PACKAGING_SCRIPTS[@]}"; do
 		body=$(launcher_heredoc "$script")
@@ -224,7 +224,7 @@ file_calls() {
 @test "pre-launch: the bundled Electron is not handed app.asar on argv (#696/#700)" {
 	# Electronはresources/app.asarを自動で読み込むため、argvに余分な項目を
 	# 渡すとアプリには開くべきファイルとして届く
-	# rpm版はPATH上のelectronを使う場合に限ってこれを残している
+	# RPM向けはPATH上のelectronを使用する場合に限ってapp.asarの引数を残している
 	local body appimage_hits rpm_hits
 	body=$(uncommented_launcher appimage.sh)
 	appimage_hits=$(grep -c 'app\.asar' <<<"$body" || true)
@@ -250,7 +250,7 @@ file_calls() {
 # 先にバックスラッシュで継続する行をつなぐため、継続行のオプションが
 # コマンドとして読まれることはない
 # 続いて引用符で囲まれた文字列、[[ ... ]]の判定、${...}の展開を落とすため、
-# その中の語もコマンドとして読まれることはない
+# 文字列や判定、展開の中の語もコマンドとして読まれることはない
 command_words() {
 	uncommented_launcher "$1" \
 		| sed -E -e ':a' -e '/\\$/N' -e 's/\\\n[[:space:]]*/ /' -e 'ta' \

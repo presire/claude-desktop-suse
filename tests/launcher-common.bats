@@ -13,9 +13,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BATS_TEST_FILENAME}")" && pwd)"
 
 #
 # @brief electron_argsに指定の値が含まれるかを調べる
-# @param $1 探す値 (グロブパターンも可、例 : '*GlobalShortcutsPortal*')
+# @param $1 探す値 (グロブパターンも可、例: '*GlobalShortcutsPortal*')
 # @global electron_args (参照のみ) build_electron_argsが組み立てた引数
-# @return 0 = 見つかった、1 = 見つからない
+# @return 0: 見つかった、1: 見つからない
 #
 has_electron_arg() {
 	local pattern="$1"
@@ -42,7 +42,7 @@ count_electron_arg() {
 # @param $1 スタブが返す終了コード
 # @global _CLAUDE_UNSHARE (本関数で設定する) スタブのパス
 # @global TEST_TMP (参照のみ) スタブと引数ログの置き場所
-# @note 失敗時はseccompで拒否されたときと同じエラーを出力し、
+# @note 失敗時はseccompで拒否された時と同じエラーを出力し、
 #       引数は$TEST_TMP/unshare.argsに残す
 #
 _stub_unshare() {
@@ -66,7 +66,7 @@ _restrict_userns() {
 
 #
 # @brief PATHの先頭にdbus-sendのスタブを置く
-# @param $1 スタブの種類 (kwallet6 = 応答する、secrets-ok = kwalletd6以外なら応答する、他は失敗)
+# @param $1 スタブの種類 (kwallet6: 応答する、secrets-ok: kwalletd6以外なら応答する、他は失敗)
 # @global TEST_TMP (参照のみ) スタブの置き場所
 # @note PATHの先頭に入れるため、以降のdbus-send呼び出しはこのスタブが受ける
 #
@@ -99,11 +99,11 @@ STUB
 }
 
 #
-# @brief テストごとの隔離環境を作り、ランチャーの補助関数を読み込む
+# @brief テストごとの隔離環境を作成し、ランチャーの補助関数を読み込む
 # @global TEST_TMP (本関数で設定する) テスト専用ディレクトリ
-# @global HOME / XDG_CACHE_HOME / XDG_CONFIG_HOME / XDG_DATA_HOME / XDG_DATA_DIRS / XDG_STATE_HOME / XDG_RUNTIME_DIR (本関数で設定する) 一時領域へ隔離する
+# @global HOME、XDG_CACHE_HOME、XDG_CONFIG_HOME、XDG_DATA_HOME、XDG_DATA_DIRS、XDG_STATE_HOME、XDG_RUNTIME_DIR (本関数で設定する) 一時領域へ隔離する
 # @global DBUS_SESSION_BUS_ADDRESS (本関数で設定する) ホストのキーリングに接続しないよう、存在しないバスを指す
-# @global _CLAUDE_USERNS_MAX / _CLAUDE_USERNS_CLONE / _CLAUDE_USERNS_AA (本関数で設定する) プローブ用の擬似sysctl
+# @global _CLAUDE_USERNS_MAX、_CLAUDE_USERNS_CLONE、_CLAUDE_USERNS_AA (本関数で設定する) プローブ用の擬似sysctl
 # @global _CLAUDE_UNSHARE (本関数で設定する) unshareのスタブのパス
 # @note window manager classは@@WM_CLASS@@をClaudeに置換してから読み込む
 #
@@ -189,7 +189,7 @@ _path_without_cmp() {
 }
 
 # =============================================================================
-# log_message : claude://のURLに載るOAuthとマジックリンクのトークンを伏せる
+# log_message: claude://のURLに載るOAuthとマジックリンクのトークンを伏せる
 # =============================================================================
 
 @test "log_message: redacts the query and fragment of every claude:// URL (GHSA-v8w2-684j-rjqh)" {
@@ -219,7 +219,7 @@ _path_without_cmp() {
 }
 
 # =============================================================================
-# check_display : DISPLAYとWAYLAND_DISPLAYの組み合わせを確認する
+# check_display: DISPLAYとWAYLAND_DISPLAYの組み合わせを確認する
 # =============================================================================
 
 @test "check_display: succeeds only when DISPLAY or WAYLAND_DISPLAY is set" {
@@ -235,7 +235,7 @@ _path_without_cmp() {
 }
 
 # =============================================================================
-# detect_display_backend : X11とWaylandのどちらで起動するかを決める
+# detect_display_backend: X11とWaylandのどちらで起動するかを決める
 # =============================================================================
 
 @test "detect_display_backend: XWayland by default, native Wayland for CLAUDE_USE_WAYLAND=1 or Niri" {
@@ -259,7 +259,7 @@ _path_without_cmp() {
 }
 
 # =============================================================================
-# _userns_sandbox_block_reason : ユーザー名前空間のサンドボックスを使えない理由を返す (#884)
+# _userns_sandbox_block_reason: ユーザー名前空間のサンドボックスを使用できない理由を返す (#884)
 # =============================================================================
 
 @test "_userns_sandbox_block_reason: userns available - creates the zygote's namespaces, no output" {
@@ -300,7 +300,7 @@ _path_without_cmp() {
 }
 
 # =============================================================================
-# build_electron_args : Electronの起動引数を組み立てる
+# build_electron_args: Electronの起動引数を組み立てる
 # =============================================================================
 
 @test "build_electron_args: X11 rpm - no feature flags, sandbox or GPU override" {
@@ -383,7 +383,7 @@ _path_without_cmp() {
 		build_electron_args rpm
 		[[ $(count_electron_arg '--disable-gpu') -eq 1 ]] \
 			|| { echo "case: XRDP_SESSION=$xrdp"; return 1; }
-		# ソフトウェアラスタライザはGPUプロセスを無効にしたときの
+		# ソフトウェアラスタライザはGPUプロセスを無効にした時の
 		# Chromium側のフォールバックであり、併せて無効にすると起動が中断されることがある
 		run has_electron_arg '--disable-software-rasterizer'
 		[[ $status -ne 0 ]] || { echo "case: XRDP_SESSION=$xrdp"; return 1; }
@@ -402,7 +402,7 @@ _path_without_cmp() {
 }
 
 # =============================================================================
-# _previous_launch_hit_gpu_fatal : 直前の起動がGPUプロセスのFATALで終わったかを調べる
+# _previous_launch_hit_gpu_fatal: 直前の起動がGPUプロセスのFATALで終わったかを調べる
 # =============================================================================
 
 @test "_previous_launch_hit_gpu_fatal: needs both GPU failure signatures" {
@@ -437,7 +437,7 @@ LOG
 }
 
 # =============================================================================
-# _detect_password_store : 利用できるパスワードストアを選ぶ
+# _detect_password_store: 利用できるパスワードストアを選ぶ
 # =============================================================================
 
 @test "_detect_password_store: env var wins, else kwallet6, gnome-libsecret or basic by dbus-send" {
@@ -491,7 +491,7 @@ LOG
 }
 
 # =============================================================================
-# load_launcher_config : ユーザー設定ファイルを読み込む
+# load_launcher_config: ユーザー設定ファイルを読み込む
 # =============================================================================
 
 #
@@ -521,13 +521,13 @@ _write_launcher_cfg() {
 }
 
 # =============================================================================
-# cleanup_stale_lock : 終了済みプロセスが残したSingletonLockを片付ける
+# cleanup_stale_lock: 終了済みプロセスが残したSingletonLockを片付ける
 # =============================================================================
 
 @test "cleanup_stale_lock: removes a dead PID's lock and keeps a live one" {
 	local config_dir="$XDG_CONFIG_HOME/Claude"
 	mkdir -p "$config_dir"
-	# ほぼ確実に存在しないPID 99999999を使う
+	# ほぼ確実に存在しないPID 99999999を使用する
 	ln -s "myhost-99999999" "$config_dir/SingletonLock"
 	setup_logging
 	cleanup_stale_lock
@@ -541,11 +541,11 @@ _write_launcher_cfg() {
 }
 
 # =============================================================================
-# cleanup_stale_cowork_socket : Coworkデーモンが残したソケットを片付ける
+# cleanup_stale_cowork_socket: Coworkデーモンが残したソケットを片付ける
 # =============================================================================
 
 @test "cleanup_stale_cowork_socket: removes stale socket file" {
-	# -Sで判定できるよう、pythonで実際のunixソケットを作る
+	# -Sで判定できるよう、pythonで実際のunixソケットを作成する
 	# ソケット名に見える通常ファイルでは判定できない
 	local sock="$XDG_RUNTIME_DIR/cowork-vm-service.sock"
 	python3 -c "
@@ -566,7 +566,7 @@ s.close()
 }
 
 # =============================================================================
-# Coworkデーモンと補助プロセスの後始末 : argvの形で対象を見分ける
+# Coworkデーモンと補助プロセスの後始末: argvの形で対象を見分ける
 # 終了対象を列挙するpgrepは偽プロセスのPIDのみを返すように差し替え、
 # ホストで動作中のClaude Desktopを終了させない
 # =============================================================================
@@ -574,7 +574,7 @@ s.close()
 #
 # @brief プロセスのargv[0]がnodeかどうかを調べる
 # @param $1 PID
-# @note openSUSEの/usr/bin/nodeは/usr/bin/node24などをexecし直す
+# @note openSUSEの/usr/bin/nodeは/usr/bin/node24等をexecし直す
 #
 _runs_node() {
 	local -a argv
@@ -596,7 +596,7 @@ _start_fake_daemon() {
 	printf 'setInterval(() => {}, 1000);\n' > "$dir/cowork-vm-service.js"
 	node "$dir/cowork-vm-service.js" > /dev/null 2>&1 3>&- &
 	fake_daemon=$!
-	# execが済むまで待ち、/proc/PID/cmdlineがnodeのものになったことを確かめる
+	# execが済むまで待機し、/proc/PID/cmdlineがnodeのものになったことを確かめる
 	local i
 	for ((i = 0; i < 50; i++)); do
 		_runs_node "$fake_daemon" && return 0
@@ -606,7 +606,7 @@ _start_fake_daemon() {
 }
 
 #
-# @brief デーモンのファイル名をargvに含むだけの無関係なプロセスを起動する
+# @brief 単にデーモンのファイル名をargvに含む無関係なプロセスを起動する
 # @global bystander (本関数で設定する) 起動したプロセスのPID
 # @note 部分一致で殺していた頃は、エディタやtailやgrepまで巻き込んでいた
 #
@@ -649,7 +649,7 @@ _still_running() {
 }
 
 @test "_is_cowork_fallback_daemon, _is_claude_extension_server: accept a versioned node (node24)" {
-	# 版付きの名前はopenSUSEのnode、argv[0]のみを見るので実体は問わない
+	# バージョン付きの名前はopenSUSEのnode、argv[0]のみを見るので実体は問わない
 	local daemon="$TEST_TMP/res/cowork-vm-service.js"
 	local server="$XDG_CONFIG_HOME/Claude/Claude Extensions/ext.test/server.js"
 	mkdir -p "${daemon%/*}" "${server%/*}"
@@ -711,7 +711,7 @@ _still_running() {
 
 #
 # @brief 拡張機能のMCPサーバーと同じargvの形でnodeを起動する
-# @param $@ 前に付けるラッパーコマンド (setsidなど、省略可)
+# @param $@ 前に付けるラッパーコマンド (setsid等、省略可)
 # @global ext_server (本関数で設定する) 起動したプロセスのPID
 # @note スクリプトは拡張機能ディレクトリの下に置く
 #       nodeが無い環境ではテストをスキップする
@@ -778,13 +778,13 @@ _start_ext_server() {
 }
 
 # =============================================================================
-# Electronの出力フィルタ : 出力に上限を設ける
+# Electronの出力フィルタ: 出力に上限を設ける
 # =============================================================================
 
 #
-# @brief フィルタの経路を固定するawkの代役を$TEST_TMP/bin-$1に作る
-# @param $1 awk = awk経路 (本物のawkへ渡す)、
-#           bash = bash経路 (mawkを名乗りフィルタとしては失敗する)
+# @brief フィルタの経路を固定するawkの代役を$TEST_TMP/bin-$1に作成する
+# @param $1 awk: awk経路 (本物のawkへ渡す)、
+#           bash: bash経路 (mawkを名乗りフィルタとしては失敗する)
 #
 _stub_filter_awk() {
 	local version='stub awk' body='exit 1'
@@ -827,7 +827,7 @@ _check_filter_paths() {
 	local input want
 	want=$'line-1\nline-2\n[launcher] output cap (14 bytes) reached; further output dropped this session'
 	# 順に、別々の行が続く場合、上限をまたぐ繰り返し、
-	# 繰り返しの要約だけが上限を超える場合
+	# 繰り返しの要約のみが上限を超える場合
 	for input in \
 		'line-1\nline-2\nline-3\nline-4\nline-5\nline-6\nline-7\nline-8\n' \
 		'line-1\nline-2\nline-3\nline-3\nline-3\nline-4\n' \
@@ -837,7 +837,7 @@ _check_filter_paths() {
 }
 
 # =============================================================================
-# run_electron_and_cleanup : Electronを起動し、出力を流し切ってから後始末する
+# run_electron_and_cleanup: Electronを起動し、出力を流し切ってから後始末する
 # =============================================================================
 
 @test "run_electron_and_cleanup: logs filtered output, returns child status" {
@@ -855,7 +855,7 @@ _check_filter_paths() {
 	grep -q 'last line repeated 1 more times' "$log_file"
 	grep -q 'Electron exited with code: 7' "$log_file"
 	grep -q 'cleanup ran' "$log_file"
-	# 終了行を書く前に、出力をすべて読み切っておく必要がある
+	# 終了行を書き込む前に、出力をすべて読み切っておく必要がある
 	[[ $(grep -n '^hello$' "$log_file" | cut -d: -f1) \
 		-lt $(grep -n 'Electron exited with code' "$log_file" | cut -d: -f1) ]]
 	# 処理の後にfifo用のディレクトリが削除される
@@ -864,14 +864,14 @@ _check_filter_paths() {
 }
 
 # =============================================================================
-# ensure_portal_app_id_entry : WaylandのアプリID用にデスクトップエントリを用意する
+# ensure_portal_app_id_entry: WaylandのアプリID用にデスクトップエントリを用意する
 # =============================================================================
 
 #
 # @brief portal連携のテスト用に、アプリIDと表示バックエンドを用意する
 # @global portal_id (本関数で設定する) アプリID
 # @global portal_entry (本関数で設定する) デスクトップエントリのパス
-# @global is_wayland / use_x11_on_wayland (本関数で設定する) 表示バックエンドの状態
+# @global is_wayland、use_x11_on_wayland (本関数で設定する) 表示バックエンドの状態
 #
 _portal_setup() {
 	setup_logging
@@ -884,7 +884,7 @@ _portal_setup() {
 #
 # @brief GLibと同じ手順でExec行を解釈し、argv[0]を出力する
 # @param $1 デスクトップエントリのファイル
-# @param $2 Execを読むグループ名 (既定 Desktop Entry)
+# @param $2 Execを読むグループ名 (既定のDesktop Entry)
 # @stdout 実行コマンドの先頭要素
 # @note GLibのKeyFileは文字列のアンエスケープ、フィールドコードの展開
 #       (%uを落として%%を%にする)、シェル風の引数分割を行う
@@ -957,12 +957,12 @@ PY
 }
 
 # =============================================================================
-# heal_autostart_entry : 消えた起動先を指すautostartエントリを直す
+# heal_autostart_entry: 消えた起動先を指すautostartエントリを直す
 # =============================================================================
 
 #
-# @brief autostart用のデスクトップエントリを書き出し、そのパスを出力する
-# @param $1 Exec行に書くコマンド
+# @brief autostart用のデスクトップエントリを書き出し、書き出したエントリのパスを出力する
+# @param $1 Exec行に書き込むコマンド
 # @stdout 書き出したエントリのパス
 #
 _autostart_entry_with() {
@@ -1002,7 +1002,7 @@ _autostart_entry_with() {
 }
 
 # =============================================================================
-# backup_user_config : 起動前に設定とCoworkストアの控えを世代管理する
+# backup_user_config: 起動前に設定とCoworkストアの控えを世代管理する
 # (Debianのテスト群から移植、SUSEは5世代を保持する)
 # =============================================================================
 
@@ -1099,7 +1099,7 @@ _write_user_config() {
 }
 
 # =============================================================================
-# heal_file_manager_entries : アプリ生成のNautilus/KDE項目をランチャーへ直す
+# heal_file_manager_entries: アプリ生成のNautilus/KDE項目をランチャーへ直す
 # (上流のclaude-desktop-debian FM-1テスト群から移植、SUSEのelectron配置に合わせる)
 # =============================================================================
 
@@ -1143,7 +1143,7 @@ _fm_setup() {
 }
 
 #
-# @brief アプリが書く形のNautilusスクリプトを作る
+# @brief アプリが書き込む形のNautilusスクリプトを作成する
 # @param $1 スクリプトが起動するexecPath
 #
 _write_fm_script() {
@@ -1160,9 +1160,9 @@ _write_fm_script() {
 }
 
 #
-# @brief アプリが書く形のKDEサービスメニューを作る
+# @brief アプリが書き込む形のKDEサービスメニューを作成する
 # @param $1 TryExec/Execが起動するexecPath
-# @param $2 Icon=の名前 (既定 electron)
+# @param $2 Icon=の名前 (既定のelectron)
 #
 _write_fm_menu() {
 	local exec="$1" icon="${2:-electron}"
@@ -1185,7 +1185,7 @@ _write_fm_menu() {
 }
 
 #
-# @brief アプリが書く形のSend to Claude Nautilusスクリプトを作る
+# @brief アプリが書き込む形のSend to Claude Nautilusスクリプトを作成する
 # @param $1 スクリプトが起動するexecPath
 #
 _write_fm_send_script() {
@@ -1206,7 +1206,7 @@ _write_fm_send_script() {
 }
 
 #
-# @brief アプリが書く形のSend to Claudeサービスメニューを作る
+# @brief アプリが書き込む形のSend to Claudeサービスメニューを作成する
 # @param $1 メニューが参照するNautilusスクリプト
 #
 _write_fm_send_menu() {
@@ -1231,8 +1231,8 @@ _write_fm_send_menu() {
 #
 # @brief GLibでデスクトップエントリの文字列値を読む
 # @param $1 デスクトップエントリのファイル
-# @param $2 グループ名 (既定 Desktop Entry)
-# @param $3 キー名 (既定 TryExec)
+# @param $2 グループ名 (既定のDesktop Entry)
+# @param $3 キー名 (既定のTryExec)
 # @stdout アンエスケープされた値
 # @note TryExecはExecではないためshell_parse_argvを通さず文字列として読む
 #

@@ -7,9 +7,9 @@
 # 2. addTrustedFolderに.asarパスを拒否させる
 # 3. --add-dirのCLI引き渡しとセッション復元から.asarの項目を取り除く
 #
-# 読み込み元 : build.sh
-# 参照するグローバル変数 : main_js、project_root、_ANCHOR_Q (_common.shで定義)
-# 変更するグローバル変数 : なし
+# 読み込み元: build.sh
+# 参照するグローバル変数: main_js、project_root、_ANCHOR_Q (_common.shで定義)
+# 変更するグローバル変数: なし
 #
 
 #
@@ -42,7 +42,7 @@ patch_config_write_merge() {
 }
 
 #
-# @brief addTrustedFolderが.asarパスを受け付けないようにする
+# @brief addTrustedFolderで.asarパスを拒否する
 # @global main_js (参照のみ) メインプロセス用index.jsの起点
 # @global project_root (参照のみ) 異常終了時に戻る先
 # @stdout 適用またはスキップのメッセージ
@@ -64,14 +64,15 @@ const chunks = fs.readdirSync(buildDir)
     .sort()
     .map((name) => path.join(buildDir, name))
     .map((file) => ({ file, code: fs.readFileSync(file, 'utf8') }));
-// The method name is not minified, only the parameter is. The raw and
-// patched forms are matched separately so a rerun recognises its own
-// output; the raw negative lookahead keeps a patched site from matching
-// as raw (the method head is a prefix of its own patched form). The
-// trailing ";" in the patched `return;` is load-bearing: the async stat
-// helper patched by patch_asar_path_filter injects
-// `if(PARAM.endsWith(".asar"))return null;`, which must not register
-// as this guard.
+// minifyされるのは引数のみで、メソッド名はminifyされない
+// 元の形とパッチ済みの形を別々に照合するため、再実行時に自分の出力を
+// 認識できる
+// 元の形の照合を抑える否定先読みは、パッチ済みの箇所を元の形として
+// 一致させない (メソッドの先頭はパッチ済みの形の接頭辞でもある)
+// パッチ済みのreturn;にある末尾の;は重要で、
+// patch_asar_path_filterがパッチするasyncのstatヘルパーが注入する
+// if(PARAM.endsWith(".asar"))return null;がこのガードとして
+// 登録されない
 const guardTail =
     '\\(\\s*"\\.asar"\\s*\\)\\s*\\)\\s*return\\s*;';
 const head = 'async\\s+addTrustedFolder\\(\\s*([\\w$]+)\\s*\\)\\s*\\{';
@@ -152,12 +153,13 @@ const chunks = chunkPaths.map((file) => ({
     file,
     code: fs.readFileSync(file, 'utf8'),
 }));
-// The raw upstream form and the form this patch writes are matched
-// separately, so a rerun recognises its own output. The flag is wrapped
-// in a joiner (`w.push(Y7("--add-dir",t))` -> "--add-dir=<dir>"), and
-// session restore reads `d=u?[]:l.userSelectedFolders??[]`; the restore
-// shape is tied to its log message so the other userSelectedFolders
-// reads in the same chunk never match.
+// 上流の元の形とこのパッチが書き込む形を別々に照合するため、再実行時に
+// 自分の出力を認識できる
+// フラグは結合処理 (w.push(Y7("--add-dir",t)) -> "--add-dir=<dir>") で
+// 包まれており、セッション復元はd=u?[]:l.userSelectedFolders??[]を
+// 読む
+// 復元の形はログメッセージと結び付けてあるため、同じチャンク内の他の
+// userSelectedFoldersの読み取りには一致しない
 const asarFilter = '.filter(_d=>!_d.endsWith(".asar"))';
 const restoreTail =
     '(?=\\s*;[\\s\\S]{0,600}?Filtering out deleted folder from session)';
@@ -194,8 +196,8 @@ if (dispatchRaw.length === 1) {
     console.log('  .asar --add-dir filter already present (idempotent)');
 }
 
-// Searched after the dispatch rewrite so the offsets stay valid when both
-// live in one chunk.
+// 両方が同じチャンクにある場合でも位置がずれないよう、dispatchの
+// 書き換え後に検索する
 const sessionRaw = findAll(new RegExp(
     '(?<![\\w$.(])([\\w$]+\\.userSelectedFolders\\s*\\?\\?\\s*\\[\\s*\\])' +
     restoreTail, 'g'));

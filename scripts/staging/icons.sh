@@ -4,13 +4,13 @@
 #
 # wrestoolとicotoolでアイコンを抽出し、BrowserWindowのタイトルバー用の
 # アプリアイコンをresourcesへ複製する
-# --dark指定時は既定のトレイアイコンを暗色版へ差し替え、
-# 最後にトレイアイコンを完全不透明のPNGへ変換してパネル上で消えないようにする
+# --dark指定時は既定のトレイアイコンを暗色バージョンへ差し替え、
+# 最後にトレイアイコンを完全不透明のPNGへ変換し、パネル上で消えない状態にする
 #
-# 読み込み元 : build.sh
-# 参照するグローバル変数 : claude_extract_dir, project_root, work_dir,
+# 読み込み元: build.sh
+# 参照するグローバル変数: claude_extract_dir, project_root, work_dir,
 #   electron_resources_dest, dark_tray_icons
-# 変更するグローバル変数 : なし
+# 変更するグローバル変数: なし
 #
 
 #
@@ -19,10 +19,10 @@
 # @global project_root (参照のみ) 処理の終了時に戻る先
 # @global work_dir (参照のみ) 抽出したPNGの置き場所
 # @global electron_resources_dest (参照のみ) アイコンの複製先
-# @global dark_tray_icons (参照のみ) trueなら暗色版のトレイアイコンを既定にする
+# @global dark_tray_icons (参照のみ) trueなら暗色バージョンのトレイアイコンを既定にする
 # @note claude.exeやアイコンの抽出に失敗した場合はexit 1で中断する
-#       トレイアイコン群やImageMagickが無い場合は警告だけで続行する
-#       (--dark指定時に暗色版が無い場合はexit 1で中断する)
+#       トレイアイコン群やImageMagickが無い場合は警告のみで続行する
+#       (--dark指定時に暗色バージョンが無い場合はexit 1で中断する)
 #
 process_icons() {
 	section_header 'Icon Processing'
@@ -53,7 +53,7 @@ process_icons() {
 	cd "$project_root" || exit 1
 
 	# BrowserWindowのタイトルバーに出すアイコンをresourcesへ複製する
-	# 256x256があればそれを使い、無ければ最も大きいものを代わりにする
+	# 256x256の画像があれば使用し、無ければ最も大きいものを代わりにする
 	local app_icon=''
 	for candidate in "$work_dir"/claude_*_256x256x32.png; do
 		[[ -f $candidate ]] && app_icon="$candidate" && break
@@ -76,7 +76,7 @@ process_icons() {
 	cp "$claude_locale_src/Tray"* "$electron_resources_dest/" 2>/dev/null || \
 		echo 'Warning: No tray icon files found'
 
-	# --dark指定時は既定のトレイアイコンを暗色版で置き換える
+	# --dark指定時は既定のトレイアイコンを暗色バージョンで置き換える
 	# アプリが参照するのはDarkの付かない名前なので、複製して名前を揃える
 	if [[ $dark_tray_icons == true ]]; then
 		echo 'Replacing default tray icons with dark-mode variants...'

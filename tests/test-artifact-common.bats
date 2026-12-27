@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 #
 # @file test-artifact-common.bats
-# @brief 成果物検証の共通ヘルパー(tests/test-artifact-common.sh)のテスト
+# @brief 成果物検証の共通ヘルパー (tests/test-artifact-common.sh) のテスト
 #
 # 実成果物の検証では合格側しか通らないため、
 # test-artifact-rpm.shとtest-artifact-appimage.shが依存する
@@ -38,7 +38,7 @@ teardown() {
 }
 
 #
-# @brief ヘッダだけを持つ検査用のASARを作る
+# @brief ヘッダのみを持つ検査用のASARを作成する
 # @param $1 出力先
 # @param $2 ヘッダのJSON
 # @note 実物と同じく、4バイト目のペイロード長、12バイト目の
@@ -61,7 +61,7 @@ fs.writeFileSync(process.argv[1], Buffer.concat([prefix, payload]));
 }
 
 #
-# @brief ELF64ヘッダだけを持つ検査用のバイナリを作る
+# @brief ELF64ヘッダのみを持つ検査用のバイナリを作成する
 # @param $1 出力先
 # @param $2 e_machineの値 (x86_64は62、aarch64は183)
 #

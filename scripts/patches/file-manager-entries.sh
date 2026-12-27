@@ -3,38 +3,39 @@
 # @file patches/file-manager-entries.sh
 # @brief Linuxでもアプリ生成のファイルマネージャー項目を有効にする
 #
-# Windows版のapp.asarは、Linux固有のNautilus/KDE項目の生成を
-# 次のゲートで止めている。
+# Windows向けのapp.asarは、Linux固有のNautilus/KDE項目の生成を
+# 次のゲートで止めている
 #
 #   function <name>(){return!1}
 #
 # この関数はファイルマネージャー項目の書き込み (Hho) と削除 (Uho) の
-# 両方を制御しており、Windowsでは不要な処理を止めるためのものだ。
-# SUSE版はWindowsのnupkgをLinux向けに組み直すため、ゲートを
-# process.platform === "linux" に変え、ExecとTryExecを直列化する。
-# Windowsでは従来どおり無効のままにする。
+# 両方を制御しており、Windowsでは不要な処理を止めるためのものである
+# 本プロジェクトはWindowsのnupkgをLinux向けに組み直すため、ゲートを
+# process.platform === "linux"に変え、ExecとTryExecを直列化する
+# Windowsでは従来どおり無効のままにする
 #
 # アンカーには、ゲート直前のサービスメニューのパス
-# "kservices5/ServiceMenus" を使う。この文字列はバンドル内で一意で、
-# minifyされても残る。ゲートの関数名はリリースごとに変わるため、
-# 名前を直書きせず、パス解決関数の直後にある無引数の!1関数を捕捉する。
+# "kservices5/ServiceMenus"を使用する
+# kservices5/ServiceMenusはバンドル内で一意で、minifyされても残る
+# ゲートの関数名はリリースごとに変わるため、名前を直書きせず、
+# パス解決関数の直後にある無引数の!1関数を捕捉する
 #
-# 次の場合はビルドを止める (fail-closed)。
+# 次の場合はビルドを止める (fail-closed)
 #   * パスのアンカーが0件または複数件
 #   * アンカーの直後に!1ゲートがちょうど1件ない
 #   * 独自のLinuxゲートと上流の!1ゲートが混在している
 #
-# 読み込み元 : build.sh
-# 参照するグローバル変数 : main_js
-# 変更するグローバル変数 : なし
+# 読み込み元: build.sh
+# 参照するグローバル変数: main_js
+# 変更するグローバル変数: なし
 #
 
 #
 # @brief ファイルマネージャー項目のLinuxゲートを有効にする
 # @global main_js (参照のみ) パッチ対象のメインプロセス用index.js
 # @stdout 適用またはスキップのメッセージ
-# @return 0 = 適用した、または適用済み、1 = アンカーが安全に決められない
-# @note ゲートと.desktopの直列化を、Acornで確定した実コード範囲だけに適用する
+# @return 0: 適用した、または適用済み、1: アンカーが安全に決められない
+# @note ゲートと.desktopの直列化を、Acornで確定した実コード範囲のみに適用する
 #       適用済みの場合はバイト列を変えずに戻るため、再実行しても冪等になる
 #
 patch_file_manager_entries_linux() {
@@ -89,7 +90,7 @@ function parse(source) {
 }
 const original = parse(code);
 
-// ゲート直前のサービスメニュー解決処理にだけ現れる安定した文字列。
+// ゲート直前のサービスメニュー解決処理にのみ現れる安定した文字列
 const anchor = 'kservices5/ServiceMenus';
 const anchorCount = code.split(anchor).length - 1;
 if (anchorCount !== 1) {
@@ -98,13 +99,13 @@ if (anchorCount !== 1) {
 }
 
 // 上流のminifierは文字列を二重引用符・単一引用符・バッククォートの
-// いずれでも出力するため、パスの区切りは3種類すべてを受ける。
+// いずれでも出力するため、パスの区切りは3種類すべてを受ける
 const quote = '[`"\']';
 
-// kservices5/ServiceMenus を含むパス解決関数の直後に続く、
-// 無引数で!1を返す関数だけをゲートとみなす。
+// kservices5/ServiceMenusを含むパス解決関数の直後に続く、
+// 無引数で!1を返す関数のみをゲートとみなす
 // パス解決関数の本体に波括弧が増えた場合は、別の関数を巻き込まないよう
-// 一致させずに失敗させる。
+// 一致させずに失敗させる
 const resolver =
 	'function\\s+[\\w$]+\\s*\\(\\s*[\\w$]+\\s*\\)\\s*\\{' +
 	'[^{}]*' + quote + 'kservices5\\/ServiceMenus' + quote +
@@ -152,14 +153,15 @@ if (upstream.length === 1 && enabled.length === 0) {
 		' upstream and ' + enabled.length + ' Linux gate(s)');
 }
 
-// 生成側の直列化。TryExecは文字列値、Execはシェルとキーファイルの
-// 二段階でエスケープする。ミニファイされた関数名には依存しない。
+// 生成側の直列化
+// TryExecは文字列値、Execはシェルとキーファイルの二段階でエスケープする
+// ミニファイされた関数名には依存しない
 const serializationMarker = '/*claude-suse:file-manager-serialize*/';
-// ASTで確定した関数の全範囲に、既知の変換形だけを一致させる。
+// ASTで確定した関数の全範囲に、既知の変換形のみを一致させる
 const quoteFunctionShape =
 	/^function\s+([\w$]+)\s*\(\s*([\w$]+)\s*\)\s*\{\s*return\s*`"\$\{\s*\2\s*\.\s*replace\s*\(\s*\/\[\\\\"`\$]\/g\s*,\s*\(\s*([\w$]+)\s*=>\s*`\\\\\$\{\3\}`\s*\)\s*\)\s*\.\s*replaceAll\s*\(\s*(["'`])%\4\s*,\s*\4%%\4\s*\)\s*\}"`\s*\}/;
-// 既知のメニューテンプレート関数だけを、配列のjoin終端まで切り出す。
-// 本体の文字列・テンプレート補間・コメント内の波括弧には依存しない。
+// 既知のメニューテンプレート関数のみを、配列のjoin終端まで切り出す
+// 本体の文字列・テンプレート補間・コメント内の波括弧には依存しない
 const templateFunctionShape =
 	/^function\s+([\w$]+)\s*\(\s*([\w$]+)\s*,\s*([\w$]+)\s*\)\s*\{\s*return\s*\[[\s\S]*?\]\s*\.\s*join\s*\(\s*`\\n`\s*\)\s*\}/;
 if (updated.includes(serializationMarker)) {
@@ -170,8 +172,8 @@ if (updated.includes(serializationMarker)) {
 	messages.push('Serialized generated file-manager Exec and TryExec');
 }
 
-// Acorn supports the input's using declarations even on the Node 22 build
-// host. An input parse failure never disables the output check.
+// AcornはNode 22のビルドホストでも入力のusing宣言に対応する
+// 入力の解析に失敗しても出力の検査は省略しない
 parse(updated);
 
 if (updated === code) {
@@ -198,7 +200,7 @@ for (const message of messages) {
 }
 
 //
-// @brief 既知のExec引用関数だけを厳密に切り出す
+// @brief 既知のExec引用関数のみを厳密に切り出す
 // @param indexJsCode 対象のJavaScript
 // @param before Execのpercentアンカーの位置
 // @return { start, end, name, arg, source }、形が違えばnull
@@ -224,7 +226,7 @@ function quoteFunctionAt(indexJsCode, before) {
 }
 
 //
-// @brief 既知のメニューテンプレート関数だけを厳密に切り出す
+// @brief 既知のメニューテンプレート関数のみを厳密に切り出す
 // @param indexJsCode 対象のJavaScript
 // @param before KonqPopupMenuアンカーの位置
 // @return { start, end, source }、形が違えばnull
@@ -281,16 +283,17 @@ function execPercentMatches(analysis) {
 // @param indexJsCode パッチ対象のJavaScript
 // @return 直列化を追加したJavaScript
 // @note Exec引用関数は空白と引用符の揺れを許して特定し、
-//       minifyされた名前は捕捉して使う
+//       minifyされた名前は捕捉して使用する
 //       TryExecはKonqPopupMenu/Pluginを含むテンプレート関数の
-//       `TryExec=${...}` だけを書き換える
+//       TryExec=${...}のみを書き換える
 //       挿入するヘルパー名は既存の識別子と衝突しないよう動的に決める
 //
 function serializeEntries(indexJsCode) {
 	const backslash = String.fromCharCode(92);
 
 	// 上流はダブルクォート、シングルクォート、バッククォートの
-	// いずれも出力し得る。コロンやカンマ前後の空白も許す。
+	// いずれも出力し得る
+	// コロンやカンマ前後の空白も許す
 	const analysis = parse(indexJsCode);
 	const execMatches = execPercentMatches(analysis);
 	if (execMatches.length !== 1) {
@@ -303,13 +306,14 @@ function serializeEntries(indexJsCode) {
 		fail('cannot parse the file-manager Exec quote function');
 	}
 	// 一段目でシェル用に \ " ` $ を逃がし、二段目でキーファイル用に
-	// バックスラッシュを二重化する。%はフィールドコードなので%%にする。
+	// バックスラッシュを二重化する
+	// %はフィールドコードなので%%にする
 	const execReplacement = quoteReplacement(quoteFunction.name, quoteFunction.arg);
 	let result = indexJsCode.slice(0, quoteFunction.start) + execReplacement +
 		indexJsCode.slice(quoteFunction.end);
 
 	// メニューを組み立てるテンプレート関数は
-	// X-KDE-ServiceTypes=KonqPopupMenu/Plugin を一意に含む。
+	// X-KDE-ServiceTypes=KonqPopupMenu/Pluginを一意に含む
 	const templateAnchor = 'X-KDE-ServiceTypes=KonqPopupMenu/Plugin';
 	const templateCount = result.split(templateAnchor).length - 1;
 	if (templateCount !== 1) {

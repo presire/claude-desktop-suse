@@ -71,7 +71,7 @@ teardown() {
 }
 
 #
-# @brief ランチャーの判定関数を使うテスト向けにlauncher-common.shを読み込む
+# @brief ランチャーの判定関数を使用するテスト向けにlauncher-common.shを読み込む
 #
 # launcher-common.shは自身のディレクトリからdoctor.shを読み込むため、
 # 一時ディレクトリへ両方を複製してから読み込む
@@ -83,13 +83,13 @@ _source_launcher_common() {
 	# shellcheck source=scripts/launcher-common.sh
 	source "$TEST_TMP/launcher-common.sh"
 	_doctor_colors
-	# ホストのキーリングを調べないようにする
+	# ホストのキーリングの検査を防ぐ
 	# shellcheck disable=SC2317 # テスト用のスタブは読み込んだヘルパーから間接的に呼び出されるため
 	_detect_password_store() { echo 'basic'; }
 }
 
 # =============================================================================
-# _doctor_check_chrome_sandbox : AppImageの扱い
+# _doctor_check_chrome_sandbox: AppImageの扱い
 # =============================================================================
 
 @test "_doctor_check_chrome_sandbox: appimage is informational, never FAIL" {
@@ -101,7 +101,7 @@ _source_launcher_common() {
 }
 
 # =============================================================================
-# _doctor_check_singleton_lock : rmの案内
+# _doctor_check_singleton_lock: rmの案内
 # =============================================================================
 
 @test "_doctor_check_singleton_lock: suggests rm for a broken lock, never for a live holder" {
@@ -134,14 +134,14 @@ _source_launcher_common() {
 }
 
 # =============================================================================
-# _doctor_check_device_registry : 秘密情報を出力しない
+# _doctor_check_device_registry: 秘密情報を出力しない
 # =============================================================================
 
 @test "_doctor_check_device_registry: prints no ids or key material and leaves the file unchanged" {
 	mkdir -p "$XDG_CONFIG_HOME/Claude"
 	local registry="$XDG_CONFIG_HOME/Claude/ant-device-registry.json"
 	local uuid='a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d'
-	# 2つ組 : ファイルの内容、出力に含まれる判定
+	# 2つ組: ファイルの内容、出力に含まれる判定
 	local -a cases=(
 		'{"acct-secret-id":"none:1761200000000"}'
 		'Device registry: not registered'
@@ -167,7 +167,7 @@ _source_launcher_common() {
 }
 
 # =============================================================================
-# _doctor_check_effective_sandbox : 実行時のサンドボックスの状態
+# _doctor_check_effective_sandbox: 実行時のサンドボックスの状態
 # =============================================================================
 
 @test "_doctor_check_effective_sandbox: rpm on native Wayland reports the state actually used" {
@@ -185,13 +185,13 @@ _source_launcher_common() {
 }
 
 # =============================================================================
-# run_doctor : 終了コードの契約
+# run_doctor: 終了コードの契約
 # =============================================================================
 
 @test "run_doctor: returns the number of [FAIL] lines as its exit status" {
 	_source_launcher_common
 
-	# FAILの件数がホストの状態で変わらないようにする
+	# FAILの件数がホストの状態で変わるのを防ぐ
 	export _DOCTOR_ETC_ROOT="$TEST_TMP/etc"
 	export _DOCTOR_DEV_ROOT="$TEST_TMP/dev"
 	mkdir -p "$TEST_TMP/bin"
@@ -214,7 +214,7 @@ _source_launcher_common() {
 }
 
 # =============================================================================
-# _doctor_check_display_server : ランチャーと同じ表示バックエンドの判定
+# _doctor_check_display_server: ランチャーと同じ表示バックエンドの判定
 # =============================================================================
 
 @test "_doctor_check_display_server: Niri reports native Wayland, as the launcher runs it" {
@@ -246,12 +246,12 @@ _source_launcher_common() {
 }
 
 # =============================================================================
-# _doctor_check_password_store : 認証情報の保存先
+# _doctor_check_password_store: 認証情報の保存先
 # =============================================================================
 
 @test "_doctor_check_password_store: warns only for the plaintext basic store, never fails" {
 	_source_launcher_common
-	# 3つ組 : 検出されるストア、CLAUDE_PASSWORD_STORE、判定
+	# 3つ組: 検出されるストア、CLAUDE_PASSWORD_STORE、判定
 	local -a cases=(
 		gnome-libsecret '' '[PASS]'
 		basic '' '[WARN]'
@@ -278,7 +278,7 @@ _source_launcher_common() {
 }
 
 # =============================================================================
-# _doctor_check_disk_space : 空き容量の段階
+# _doctor_check_disk_space: 空き容量の段階
 # =============================================================================
 
 @test "_doctor_check_disk_space: tiers by free space, an unreadable value is not a PASS" {

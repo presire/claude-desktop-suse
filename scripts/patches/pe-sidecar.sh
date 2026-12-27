@@ -1,35 +1,38 @@
 #
 # @file pe-sidecar.sh
-# @brief Windows用PEサイドカーをLinuxで起動しないようにするパッチ (E)
+# @brief Windows用PEサイドカーをLinuxで起動させないパッチ (E)
 #
 # Windowsの.nupkg由来のバンドルには、GitHubの組み込みMCPサーバーとして
-# github-mcp-server.exe (WindowsのPE) が同梱されている。Linuxでも
-# app.isPackagedが真になるRPM/AppImageでは、この.exeをそのままspawnしようと
-# するため、ENOEXECになるか、binfmt_miscにWineが登録されていれば
-# 意図せずWine経由で起動してしまう。
+# github-mcp-server.exe (WindowsのPE) が同梱されている
+# Linuxでもapp.isPackagedが真になるRPM/AppImageでは、
+# github-mcp-server.exeをそのままspawnしようとするため、ENOEXECになるか、
+# binfmt_miscにWineが登録されていれば意図せずWine経由で起動してしまう
 #
 # ここでは、GitHub組み込みMCPの接続関数の先頭で、Linuxでは明示的な
-# 「Linuxでは未対応」エラーを返す。ただし未パッケージの開発ビルドが
-# CLAUDE_DESKTOP_GITHUB_MCP_BINARYでネイティブのLinuxバイナリを指定して
-# いる場合だけは、上流のd()もそのパスを使うため通す。パッケージ済みの
-# ビルドは上流が環境変数を見ないので、指定があっても起動させない。
+# 「Linuxでは未対応」エラーを返す
+# ただし未パッケージの開発ビルドがCLAUDE_DESKTOP_GITHUB_MCP_BINARYで
+# ネイティブのLinuxバイナリを指定している場合のみ、上流のd()も
+# CLAUDE_DESKTOP_GITHUB_MCP_BINARYのパスを使用するため通す
+# パッケージ済みのビルドは上流が環境変数を見ないので、指定があっても
+# 起動させない
 #
 # Microsoft 365側 (office365-mcp-stdio.mjs / msalBrokerWorker.js) は、
 # msal-node-runtime.nodeのrequireをtry/catchで包んでおり、Linuxでは
-# StartupErrorとして扱われてbrokerが無効になる。PEを実行しないため、
-# ここでは変更しない (tests/pe-sidecar-linux.batsで挙動を検証する)。
+# StartupErrorとして扱われてbrokerが無効になる
+# PEを実行しないため、ここでは変更しない (tests/pe-sidecar-linux.batsで
+# 挙動を検証する)
 #
-# 読み込み元 : build.sh
-# 参照するグローバル変数 : main_js、project_root
-# 変更するグローバル変数 : なし
+# 読み込み元: build.sh
+# 参照するグローバル変数: main_js、project_root
+# 変更するグローバル変数: なし
 #
-# @note minifyされた識別子は使わず、安定したエクスポート名と文字列を使う
+# @note minifyされた識別子は使用せず、安定したエクスポート名と文字列を使用する
 # @note GitHubのチャンクが無いバンドルでは何もせず、_declare_patch_noopを宣言する
 # @note チャンクはあるがアンカーが一意に定まらない場合は、失敗する
 #
 
 #
-# @brief GitHub組み込みMCPのPEサイドカーをLinuxで起動しないようにする
+# @brief GitHub組み込みMCPのPEサイドカーをLinuxで起動させない
 # @global main_js (参照のみ) パッチ対象のメインプロセス用index.js
 # @global project_root (参照のみ) 異常終了時に戻る先
 # @stdout 検出結果と適用結果
@@ -107,8 +110,8 @@ PE_SIDECAR_PATCH
 		return 1
 	fi
 
-	# GitHubのチャンクが無いバンドルでは、上で何も書き換えずに終了している。
-	# その場合もパッチ段階が「効果なし」で失敗しないよう、no-opを宣言する。
+	# GitHubのチャンクが無いバンドルでは、上で何も書き換えずに終了している
+	# その場合もパッチ段階が「効果なし」で失敗しないよう、no-opを宣言する
 	if ! grep -qF 'github-mcp-server.exe' "${main_js%/*}"/*.js 2>/dev/null; then
 		_declare_patch_noop
 	fi

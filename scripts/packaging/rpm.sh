@@ -8,22 +8,22 @@
 # アイコン・デスクトップエントリ・ランチャーをまとめてパッケージに入れる
 # 生成物はファイル名を統一するため作業ディレクトリ直下へ移し替える
 #
-# 使い方 : rpm.sh <version> <architecture> <work_dir> <app_staging_dir>
+# 使い方: rpm.sh <version> <architecture> <work_dir> <app_staging_dir>
 #          <package_name> <description> [install_prefix]
-# 終了コード : 0 = RPMを生成できた、1 = 引数不正または生成の失敗
+# 終了コード: 0: RPMを生成できた、1: 引数不正または生成の失敗
 #
 
 # メインスクリプトから受け取る引数
 version="$1"
 architecture="$2"
-work_dir="$3"           # 作業ディレクトリの最上位 (例 : ./build)
+work_dir="$3"           # 作業ディレクトリの最上位 (例: ./build)
 app_staging_dir="$4"    # アプリ一式を用意したディレクトリ
 package_name="$5"
 description="$6"
 install_prefix="${7:-/usr/lib}"
 
-# 版番号は生成するランチャーの--versionの即時応答とrpmのVersionの
-# 両方に入るため、不正な値はパッケージを作る前に弾いて上流で止める
+# バージョンは生成するランチャーの--versionの即時応答とrpmのVersionの
+# 両方に入るため、不正な値はパッケージを作成する前に弾いて上流で止める
 if [[ -z $version || ! $version =~ ^[0-9]+(\.[0-9]+)+(-[0-9]+(\.[0-9]+)*)?$ ]]; then
 	echo "Error: invalid build version '$version'" >&2
 	echo 'Expected a non-empty version starting with a digit' >&2
@@ -33,9 +33,9 @@ fi
 echo '--- Starting RPM Package Build ---'
 echo "Version: $version"
 
-# rpmのVersionにはハイフンを入れられないため、版にハイフンがあれば
+# rpmのVersionにはハイフンを入れられないため、バージョンにハイフンがあれば
 # ハイフンの前をversion、後ろをreleaseとして分ける
-# 例 : "1.1.799-1.3.3" は rpm_version="1.1.799"、rpm_release="1.3.3" になる
+# 例: "1.1.799-1.3.3" は rpm_version="1.1.799"、rpm_release="1.3.3" になる
 if [[ $version == *-* ]]; then
 	rpm_version="${version%%-*}"
 	rpm_release="${version#*-}"
@@ -71,7 +71,7 @@ rm -rf "$rpmbuild_dir"
 echo "Creating RPM build structure in $rpmbuild_dir..."
 mkdir -p "$rpmbuild_dir"/{BUILD,RPMS,SOURCES,SPECS,SRPMS} || exit 1
 
-# launcher-common.shなどを参照するため、このスクリプトの場所を控える
+# launcher-common.sh等を参照するため、このスクリプトの場所を控える
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # specが参照するファイルを先に集めておくステージング領域
@@ -102,24 +102,24 @@ echo 'Creating launcher script...'
 cat > "$staging_dir/claude-desktop" << EOF
 #!/usr/bin/env bash
 
-# Source shared launcher library
+# 共有ランチャーライブラリを読み込む
 source "$install_prefix/$package_name/launcher-common.sh"
 
-# Handle --doctor flag before anything else
+# 他の処理より先に--doctorフラグを処理する
 if [[ "\${1:-}" == '--doctor' ]]; then
 	local_electron_path="$install_prefix/$package_name/node_modules/electron/dist/electron"
 	run_doctor "\$local_electron_path" 'rpm'
 	exit \$?
 fi
 
-# --version fast path: print baked version and exit 0 before any
-# logging, display detection, D-Bus/sandbox, or Electron launch.
+# --versionの高速パス: 埋め込まれたバージョンを表示し、終了コード0で終了する
+# ログ出力、ディスプレイ検出、D-Bus/サンドボックス、Electronの起動より前に処理する
 if [[ "\${1:-}" == '--version' ]]; then
 	echo "$package_name $version"
 	exit 0
 fi
 
-# Setup logging and environment
+# ログ出力と環境を準備する
 setup_logging || exit 1
 setup_electron_env
 cleanup_replaced_desktop_ui
@@ -132,13 +132,13 @@ heal_file_manager_entries '/usr/bin/$package_name' \
 	'/usr/share/icons/hicolor/256x256/apps/claude-desktop.png'
 backup_user_config
 
-# Log startup info
+# 起動情報を記録する
 log_message '--- Claude Desktop Launcher Start ---'
 log_message "Timestamp: \$(date)"
 log_message "Arguments: \$@"
 log_session_env
 
-# Check for display
+# ディスプレイを確認する
 if ! check_display; then
 	log_message 'No display detected (TTY session)'
 	echo 'Error: Claude Desktop requires a graphical desktop environment.' >&2
@@ -146,14 +146,14 @@ if ! check_display; then
 	exit 1
 fi
 
-# Detect display backend
+# ディスプレイバックエンドを検出する
 detect_display_backend
 if [[ \$is_wayland == true ]]; then
 	log_message 'Wayland detected'
 fi
 ensure_portal_app_id_entry '/usr/bin/$package_name' 'claude-desktop' 'claude-desktop'
 
-# Determine Electron executable path
+# Electron実行ファイルのパスを決める
 electron_exec='electron'
 local_electron_path="$install_prefix/$package_name/node_modules/electron/dist/electron"
 if [[ -f \$local_electron_path ]]; then
@@ -175,24 +175,24 @@ else
 	fi
 fi
 
-# Build electron args
+# Electronの引数を組み立てる
 build_electron_args 'rpm'
 
-# The bundled Electron auto-loads resources/app.asar; passing it again
-# reaches the app as a file to open (claude-desktop-debian #696/#700).
-# Only a PATH-resolved electron boots default_app and needs the path.
+# 同梱のElectronはresources/app.asarを自動で読み込む
+# このパスを再度渡すと開くファイルとしてアプリに届く (claude-desktop-debian #696/#700)
+# PATHから解決したelectronのみdefault_appを起動するため、このパスが必要になる
 if [[ \$electron_exec == 'electron' ]]; then
 	electron_args+=("$install_prefix/$package_name/node_modules/electron/dist/resources/app.asar")
 fi
 
-# Change to application directory
+# アプリケーションのディレクトリへ移動する
 app_dir="$install_prefix/$package_name"
 log_message "Changing directory to \$app_dir"
 cd "\$app_dir" || { log_message "Failed to cd to \$app_dir"; exit 1; }
 
-# Execute Electron. The launcher stays alive as Electron's parent so
-# it can filter output into the log and reap Cowork/helper processes
-# the app leaves behind when it exits.
+# Electronを実行する
+# ランチャーはElectronの親として常駐し、出力をログへ絞り込み、
+# アプリが終了時に残したCoworkやヘルパープロセスを回収する
 log_message "Executing: \$electron_exec \${electron_args[*]} \$*"
 run_electron_and_cleanup "\$electron_exec" "\${electron_args[@]}" "\$@"
 EOF
@@ -205,7 +205,7 @@ echo 'Creating RPM spec file...'
 icon_install_cmds=""
 icon_file_entries=""
 # icotoolはclaude.icoの中の位置でファイル名を付けるが、
-# その順序はリリースごとに変わるためサイズの接尾辞だけで照合する
+# その順序はリリースごとに変わるためサイズの接尾辞のみで照合する
 for size in 16 24 32 48 64 256; do
 	icon_source_path=''
 	for candidate in "$work_dir"/claude_*_"${size}x${size}"x32.png; do
@@ -229,18 +229,18 @@ Summary:        $description
 License:        Proprietary
 URL:            https://claude.ai
 
-# Disable automatic dependency scanning (we bundle everything)
+# 自動の依存関係スキャンを無効にする (すべてを同梱する)
 AutoReqProv:    no
-# diffutilsのcmpはランチャーがバックアップとエントリの比較に使う
+# diffutilsのcmpはランチャーがバックアップとエントリの比較に使用する
 Requires:       diffutils
 
-# Disable debug package generation
+# デバッグパッケージの生成を無効にする
 %define debug_package %{nil}
 
-# Disable binary stripping (Electron binaries don't like it)
+# バイナリのストリップを無効にする (Electronのバイナリで問題が起きるため)
 %define __strip /bin/true
 
-# Disable build ID generation (avoids issues with Electron binaries)
+# ビルドIDの生成を無効にする (Electronのバイナリでの問題を避ける)
 %define _build_id_links none
 
 %description
@@ -255,44 +255,45 @@ mkdir -p %{buildroot}$install_prefix/$package_name
 mkdir -p %{buildroot}/usr/share/applications
 mkdir -p %{buildroot}/usr/bin
 
-# Install icons
+# アイコンをインストールする
 $icon_install_cmds
 
-# Copy application files
+# アプリケーションファイルを複製する
 cp -r $app_staging_dir/node_modules %{buildroot}$install_prefix/$package_name/
 cp $app_staging_dir/app.asar %{buildroot}$install_prefix/$package_name/node_modules/electron/dist/resources/
 cp -r $app_staging_dir/app.asar.unpacked %{buildroot}$install_prefix/$package_name/node_modules/electron/dist/resources/
 
-# Copy shared launcher library (launcher-common.sh sources doctor.sh
-# at runtime, so both must live in the same directory)
+# 共有ランチャーライブラリを複製する (launcher-common.shは実行時に
+# doctor.shを読み込むため、両方を同じディレクトリへ置く必要がある)
 cp $(dirname "$script_dir")/launcher-common.sh %{buildroot}$install_prefix/$package_name/
 sed -i "s/@@WM_CLASS@@/$WM_CLASS/" %{buildroot}$install_prefix/$package_name/launcher-common.sh
 cp $(dirname "$script_dir")/doctor.sh %{buildroot}$install_prefix/$package_name/
 
-# Install desktop entry
+# デスクトップエントリをインストールする
 install -Dm 644 $staging_dir/claude-desktop.desktop %{buildroot}/usr/share/applications/claude-desktop.desktop
 
-# Install launcher script
+# ランチャースクリプトをインストールする
 install -Dm 755 $staging_dir/claude-desktop %{buildroot}/usr/bin/claude-desktop
 
-# Install AppStream metainfo (GNOME Software / KDE Discover)
+# AppStreamのメタ情報をインストールする (GNOME Software / KDE Discover)
 install -Dm 644 $staging_dir/$metainfo_name %{buildroot}/usr/share/metainfo/$metainfo_name
 
-# Normalize file modes. The cp -r above honors the build umask, and the
-# "-" first field of %defattr ships buildroot *file* modes verbatim
-# (only directory modes are forced to 0755), so a umask-077 build would
-# package an unreadable app.asar and a non-executable electron binary.
-# Must run before the chrome-sandbox chmod below so 4755 survives.
+# ファイルモードを正規化する
+# 上のcp -rはビルドのumaskをそのまま反映し、
+# %defattrの先頭フィールド"-"はbuildrootのファイルモードをそのまま同梱する
+# (ディレクトリモードのみ0755に固定される)
+# そのためumaskが077のビルドでは読めないapp.asarと実行できないelectronバイナリが入る
+# 4755が残るよう、下のchrome-sandboxへのchmodより前に実行する
 find %{buildroot}$install_prefix/$package_name -type f -exec chmod u=rwX,go=rX {} +
 
 chmod 4755 %{buildroot}$install_prefix/$package_name/node_modules/electron/dist/chrome-sandbox
 
 %post
-# Update desktop database for MIME types
+# MIMEタイプ用のデスクトップデータベースを更新する
 update-desktop-database /usr/share/applications &> /dev/null || true
 
 %postun
-# Update desktop database after removal
+# 削除後にデスクトップデータベースを更新する
 update-desktop-database /usr/share/applications &> /dev/null || true
 
 %files
@@ -333,7 +334,7 @@ if [[ -z $rpm_file ]]; then
 fi
 
 # ファイル名を揃えるため、作業ディレクトリ直下の一定の名前へ改名する
-# 名前に使うのはハイフン分割前の$versionで、従来の名前と互換になる
+# 名前に使用するのはハイフン分割前の$versionで、従来の名前と互換になる
 final_rpm="$work_dir/${package_name}-${version}-1.${rpm_arch}.rpm"
 if [[ $rpm_file != "$final_rpm" ]]; then
 	mv "$rpm_file" "$final_rpm" || exit 1

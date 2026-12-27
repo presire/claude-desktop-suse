@@ -5,9 +5,10 @@
 # @brief Windows用PEサイドカーがLinuxで実行されないことを確認する
 #
 # Windowsの.nupkg由来のバンドルには、GitHubの組み込みMCPサーバーとして
-# github-mcp-server.exeが同梱されている。Linuxでは実行できない。
+# github-mcp-server.exeが同梱されている
+# Linuxでは実行できない
 # パッケージ済みのLinuxで.exeをspawnしようとするため、
-# 接続関数の先頭で明示的な未対応エラーを返すパッチを当てる。
+# 接続関数の先頭で明示的な未対応エラーを返すパッチを当てる
 #
 
 SCRIPT_DIR="$(cd "$(dirname "${BATS_TEST_FILENAME}")" && pwd)"  # このテストファイルのディレクトリ
@@ -52,9 +53,9 @@ teardown() {
 }
 
 #
-# @brief GitHub組み込みMCPのチャンクに似た最小のファイルを書く
+# @brief GitHub組み込みMCPのチャンクに似た最小のファイルを書き込む
 # @global TEST_TMP 書き込み先の一時ディレクトリ (参照のみ)
-# @return 0 = 書けた、1 = 書けなかった
+# @return 0: 書き込めた、1: 書き込めなかった
 #
 write_github_fixture() {
 	cat > "$TEST_TMP/build/index.chunk-BD.js" << 'FIXTURE'

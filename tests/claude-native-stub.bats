@@ -2,11 +2,11 @@
 # shellcheck disable=SC2030,SC2031 # Batsはテストごとにサブシェルで実行する
 #
 # @file claude-native-stub.bats
-# @brief Linux向けスタブがWindows版と同じ呼び出し方に応答する様子を確認する
+# @brief Linux向けスタブがWindowsのものと同じ呼び出し方に応答する様子を確認する
 #
-# Windowsのバンドルは、クラウド同期フォルダの検索(レジストリ)や安全なファイル操作の
-# 封じ込め(openRootDirと*Beneath)、OS証明書の取得のために@ant/claude-nativeを呼び出す
-# ここではバンドルが使うのと同じ形でスタブを呼び出し、戻り値とエラーの種類を確かめる
+# Windowsのバンドルは、クラウド同期フォルダの検索 (レジストリ) や安全なファイル操作の
+# 封じ込め (openRootDirと*Beneath) 、OS証明書の取得のために@ant/claude-nativeを呼び出す
+# ここではバンドルが使用するのと同じ形でスタブを呼び出し、戻り値とエラーの種類を確かめる
 #
 
 SCRIPT_DIR="$(cd "$(dirname "${BATS_TEST_FILENAME}")" && pwd)"          # このテストファイルがあるディレクトリ
@@ -14,7 +14,7 @@ STUB_JS="$SCRIPT_DIR/../scripts/claude-native-stub.js"                 # 検証�
 
 #
 # @brief テスト用の一時ディレクトリを用意し、スタブのパスと合わせて環境変数へ出す
-# @global TEST_TMP ファイル操作の検証に使う一時ディレクトリ (本関数で設定する)
+# @global TEST_TMP ファイル操作の検証に使用する一時ディレクトリ (本関数で設定する)
 # @global STUB_JS 検証対象のスタブ (nodeの子プロセスからも参照できるようexportする)
 #
 setup() {
@@ -171,7 +171,7 @@ teardown() {
 	'
 	[[ $status -eq 0 ]]
 	[[ $output == 'ENOTDIR,EXDEV,EXDEV,EXDEV,EXDEV,EXDEV,EXDEV,EINVAL,EINVAL,EEXIST,EEXIST,EEXIST|valid' ]]
-	# 拒否された呼び出しは何も作らず、既存の項目も置き換えない
+	# 拒否された呼び出しは何も作成せず、既存の項目も置き換えない
 	[[ -z $(find "$TEST_TMP/outside" -mindepth 1) ]]
 	[[ ! -e $TEST_TMP/new && ! -L $TEST_TMP/root/real/new && ! -L $TEST_TMP/root/new ]]
 	[[ $(< "$TEST_TMP/root/real/file") == 'x' && ! -L $TEST_TMP/root/real/file ]]
@@ -285,8 +285,8 @@ teardown() {
 }
 
 @test "native stub: renameBeneathOntoFreeName keeps an entry that appears during the call" {
-	# 移動元を調べた直後に、別の処理が移動先を作った状態にする
-	# ハードリンクを使えないファイルシステムはlinkの失敗で再現する
+	# 移動元を調べた直後に、別の処理が移動先を作成した状態にする
+	# ハードリンクを使用できないファイルシステムはlinkの失敗で再現する
 	run node -e '
 		const fs = require("fs");
 		const fsp = fs.promises;

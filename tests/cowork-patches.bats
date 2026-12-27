@@ -101,7 +101,7 @@ write_warm_fixture() {
 	grep -qF 'async getDownloadStatus(){if(process.platform==="linux")return zb.NotDownloaded;let e=await xS();' "$main_js"
 	# 起動のクールダウン制御はループ関数側に付く
 	grep -qF 'xTn._lastSpawn' "$main_js"
-	# 上流のwin32 pushは残り、復旧用の2つはその後ろ、末尾の `,e}` の前に入る
+	# 上流のwin32 pushは残り、復旧用の2つはその後ろ、末尾の,e}の前に入る
 	grep -qF 'process.platform==="win32"&&e.push({file:dyc}),e.push({file:"sessiondata.img"}),e.push({file:"rootfs.img.zst",origin:".rootfs.img.zst.origin"}),e}' "$main_js"
 	node --check "$main_js"
 
@@ -132,13 +132,13 @@ write_warm_fixture() {
 	[[ $(sha256sum "$main_js" | cut -d' ' -f1) == "$before" ]]
 }
 
-# Patch 3b : 2.37337.1以降は、claude-nativeのWindowsパイプ識別呼び出しを持たない状態で、
+# Patch 3b: 2.37337.1以降は、claude-nativeのWindowsパイプ識別呼び出しを持たない状態で、
 # パッケージ済みアプリからVMサービスへ接続することを拒否する
 # パッチを当てた接続処理を実際のソケットに対して動かして確認する
 # 接続できるのは、このuidが所有し、他のユーザーが変更できない正規のパスにあるソケットのみである
-# パスは親だけでなく、すべての上位ディレクトリを確認する
+# パスは親のみでなく、すべての上位ディレクトリを確認する
 # ソケットが無い場合は、デーモンの自動起動が動くようENOENTで拒否しなければならない
-# それ以外の検索失敗(ENOTDIR、ELOOP)は、検証用のエラーコードで拒否しなければならない
+# それ以外の検索失敗 (ENOTDIR、ELOOP) は、検証用のエラーコードで拒否しなければならない
 @test "VM connect: Linux socket check gates the plain connect" {
 	write_cowork_fixture
 	# 拒否メッセージが変わっても、Windows専用APIの呼び出し位置にパッチが当たる
@@ -262,9 +262,9 @@ write_warm_fixture() {
 # 必須のサブパッチが1つでも当てられない場合は、何も書き換えずに失敗する
 # 識別確認のメッセージの不在を「不要」と読み替えて、Windows専用APIを残したまま
 # 成功扱いにしてはいけない
-# smol-binの適用済みの目印にするログを作れない場合は、再実行で2重に挿入されるため書き込まない
+# smol-binの適用済みの目印にするログを作成できない場合は、再実行で2重に挿入されるため書き込まない
 @test "a missing required anchor fails closed before writing" {
-	# 3つ組 : ケース名、固定データを壊すsedの式、期待する診断
+	# 3つ組: ケース名、固定データを壊すsedの式、期待する診断
 	local -a cases=(
 		'quit handler'
 		's/cowork-vm-shutdown/cowork-vm-shutdown-removed/'
@@ -305,7 +305,7 @@ write_warm_fixture() {
 	done
 }
 
-# 暖機ダウンロード(autoDownloadInBackground)の判定 (パッチ1c-B)
+# 暖機ダウンロード (autoDownloadInBackground) の判定 (パッチ1c-B)
 @test "warm gate: only the check nearest the warm log is widened" {
 	local pad
 	pad=$(printf 'p%.0s' $(seq 1 300))

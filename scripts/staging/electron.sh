@@ -6,11 +6,11 @@
 # ネイティブ関連のスタブとcoworkのデーモンをunpacked側へ置く
 # Electron本体は権限を保ったまま複製し、ion-dist.asarをresourcesへ加える
 #
-# 読み込み元 : build.sh
-# 参照するグローバル変数 : asar_exec, app_staging_dir, source_dir,
+# 読み込み元: build.sh
+# 参照するグローバル変数: asar_exec, app_staging_dir, source_dir,
 #   node_pty_build_dir, node_pty_native_rel, chosen_electron_module_path,
 #   claude_extract_dir
-# 変更するグローバル変数 : electron_resources_dest, pe_native_modules
+# 変更するグローバル変数: electron_resources_dest, pe_native_modules
 #   (pe_native_modulesは関数内の走査結果を保持する配列)
 #
 
@@ -18,15 +18,15 @@
 # @brief 指定ディレクトリ配下の*.nodeのうちWindowsのPE形式のものを集める
 # @param $@ 走査するディレクトリ
 # @global pe_native_modules WindowsのPE形式だった*.nodeを設定する (ディレクトリごとに整列)
-# @return 0 = 走査できた、1 = 一覧の取得やヘッダの読み取りに失敗した
+# @return 0: 走査できた、1: 一覧の取得やヘッダの読み取りに失敗した
 # @note WindowsのnupkgにはLinuxがdlopenできないwin32向けのビルドが入っている
 #       (node-ptyのconpty.nodeとconpty_console_list.node、差し替える
 #       claude-nativeのバインディング、office365-mcpのmsal-node-runtime.node)
 #       msal-node-runtime.nodeはtry/catchで読み込まれ、無い場合も同じように
-#       機能を落とすだけで済む
+#       機能を落とすのみで済む
 #       ELFとバイナリでないファイルは残すため、結果は対象アーキテクチャに依存しない
 # @note パスは最後までNUL区切りで扱う (名前に改行があっても別のパスに
-#       分割されないようにするため)
+#       分割されないため)
 #       一覧の取得やヘッダの読み取りに失敗した場合は「PEが無い」と報告せず、
 #       その場で失敗を返す
 #
@@ -63,7 +63,7 @@ _list_pe_native_modules() {
 # @brief _list_pe_native_modulesが見つけたWindows向け*.nodeを削除する
 # @param $@ 走査するディレクトリ
 # @global pe_native_modules (参照のみ) 削除対象の一覧
-# @return 0 = 削除できた、1 = 一覧の取得か削除に失敗した
+# @return 0: 削除できた、1: 一覧の取得か削除に失敗した
 # @note 削除の結果ディレクトリが空になった場合はそのディレクトリも消す
 #       (prebuilds/win32-*がこれに当たる)
 #       2回目以降の実行では対象が無いため、何度呼んでも同じ結果になる
@@ -84,7 +84,7 @@ _prune_windows_native_modules() {
 # @brief ディレクトリ配下の通常ファイルを、そのディレクトリからの相対パスで集める
 # @param $1 走査するディレクトリ (存在しない場合は空の一覧)
 # @global unpacked_files 相対パスを設定する (整列済み)
-# @return 0 = 走査できた、1 = 一覧の取得に失敗した
+# @return 0: 走査できた、1: 一覧の取得に失敗した
 #
 _list_unpacked_files() {
 	local root="${1:-}" list file
@@ -123,11 +123,11 @@ finalize_app_asar() {
 		"$app_staging_dir/app.asar.unpacked" || exit 1
 
 	# 上流がunpacked側に置いたファイルは、詰め直した後もunpacked側に残す
-	# 実行ファイルやdlopenする対象はasarの中からは使えないため、
+	# 実行ファイルやdlopenする対象はasarの中からは使用できないため、
 	# *.node以外も上流の一覧から--unpackの対象に加える
 	# (*.nodeは**/*.nodeで展開され、下のPEとnode-ptyの検査が受け持つ)
-	# 複製しただけの古いunpacked側は消し、asar packに作り直させる
-	# こうすると、作り直した結果だけで取り込まれたかどうかを判定できる
+	# 複製した古いunpacked側は削除し、asar packに再作成させる
+	# これにより、再作成した結果のみで取り込まれたかどうかを判定できる
 	# 詰め直した後に毎回置き直すスタブとデーモンは、上流の一覧に含めない
 	local unpacked_dir="$app_staging_dir/app.asar.unpacked"
 	local expected_files=(
@@ -156,7 +156,7 @@ finalize_app_asar() {
 		unpack_glob+=",**/$rel"
 	done
 	# SUSEが後から置く2ファイルもunpackedとしてヘッダに記録させる
-	# packの後に実体を置き直すだけではヘッダがpackedのままになり、
+	# packの後に実体を置き直すのみではヘッダがpackedのままになり、
 	# asarの中を読む経路と実体の所在が食い違う
 	for rel in "${expected_files[@]}"; do
 		unpack_glob+=",**/$rel"
@@ -231,7 +231,7 @@ finalize_app_asar() {
 
 	# install_node_ptyは用意した配置 (build/Releaseまたはprebuilds/linux-<arch>) を
 	# node_pty_native_relに残す
-	# その値を使えばここでアーキテクチャを推測し直さずに済み、
+	# その値を使用すればここでアーキテクチャを推測し直さずに済み、
 	# 別アーキテクチャ向けのprebuildを複製する事故も防げる
 	local pty_unpacked_root="$app_staging_dir/app.asar.unpacked"
 	local pty_unpacked_dir="$pty_unpacked_root/node_modules/node-pty"
@@ -327,7 +327,7 @@ stage_electron() {
 }
 
 #
-# @brief Third-Party Inferenceの設定画面が使うion-dist.asarをresourcesへ複製する
+# @brief Third-Party Inferenceの設定画面が使用するion-dist.asarをresourcesへ複製する
 # @global claude_extract_dir (参照のみ) 複製元のnupkgの展開先
 # @global electron_resources_dest (参照のみ) 複製先のresourcesディレクトリ
 # @note アプリはprocess.resourcesPath/ion-dist.asarを通常のファイルとして読み、

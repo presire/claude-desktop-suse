@@ -8,26 +8,26 @@
 # 途中の段階はscripts/配下の関数に分かれており、このファイルは順番を決める
 #
 
-# グローバル変数 (関数が設定し、以降の段階で使う)
-architecture=''                # 対象のアーキテクチャ (amd64 または arm64)
+# グローバル変数 (関数が設定し、以降の段階で使用する)
+architecture=''                # 対象のアーキテクチャ (amd64またはarm64)
 override_arch=''               # [--arch]で指定されたアーキテクチャ
-distro_family=''               # 判定したディストリビューション (suse または unknown)
+distro_family=''               # 判定したディストリビューション (suseまたはunknown)
 claude_nupkg_url=''            # 取得するnupkgのURL
 claude_nupkg_filename=''       # 取得したnupkgのファイル名
 claude_nupkg_sha1=''           # RELEASESに載っているSHA-1 (取得内容の照合用)
-claude_version_override=''     # [--claude-version]の値 (X.Y.Z または latest)
+claude_version_override=''     # [--claude-version]の値 (X.Y.Zまたはlatest)
 claude_sha256_override=''      # [--claude-sha256]で上書きされたnupkgのSHA-256
 claude_nupkg_sha256=''         # 実際に照合するSHA-256 (固定値か上書き値)
 version=''                     # ビルドするClaude Desktopのバージョン
-release_tag=''                 # パッケージの版を分けるためのリリースタグ (例 : v1.3.2+claude1.1.799)
-build_format=''                # 出力形式 (rpm または appimage)
-cleanup_action='yes'           # [--clean]の指定内容 (yes または no)
+release_tag=''                 # パッケージのバージョンを分けるためのリリースタグ (例: v1.3.2+claude1.1.799)
+build_format=''                # 出力形式 (rpmまたはappimage)
+cleanup_action='yes'           # [--clean]の指定内容 (yesまたはno)
 perform_cleanup=false          # 中間ファイルを消すかどうかの判定結果
-test_flags_mode=false          # [--test-flags]で引数の解釈だけを確かめるモードか
+test_flags_mode=false          # [--test-flags]で引数の解釈のみを確かめるモードか
 local_exe_path=''              # [--exe]で渡されたインストーラのパス
 source_dir=''                  # scriptsとassetsを読むリポジトリのルート
-original_user=''               # build.shを起動したユーザー名 (nvmとNodeの場所を調べるのに使う)
-original_home=''               # そのユーザーのHOME (同上)
+original_user=''               # build.shを起動したユーザー名 (nvmとNodeの場所を調べるのに使用する)
+original_home=''               # 起動したユーザーのHOME
 project_root=''                # 成果物を置くリポジトリのルート
 work_dir=''                    # ビルド途中のファイルを置く作業ディレクトリ
 app_staging_dir=''             # パッケージに詰める前のアプリのツリー
@@ -36,7 +36,7 @@ asar_exec=''                   # asarコマンドの実行方法
 claude_extract_dir=''          # nupkgを展開したディレクトリ
 electron_resources_dest=''     # Electronのresourcesを置く先
 node_pty_build_dir=''          # node-ptyをビルドするディレクトリ
-final_output_path=''           # 作った成果物のパス (次の手順の案内に使う)
+final_output_path=''           # 作成した成果物のパス (次の手順の案内に使用する)
 install_prefix='/usr/lib'      # インストール先の接頭辞
 
 # パッケージのメタデータ (定数)
@@ -48,8 +48,8 @@ readonly WM_CLASS='Claude'
 export WM_CLASS
 
 # パッケージに載せる.desktopのStartupWMClass (#779)
-# patch_app_asarがステージング済みのasarのpackage.json desktopNameから求める
-# 求まるまでは空のままにし、run_packagingが壊れた.desktopを出さないようにする
+# patch_app_asarがステージング済みのasarのpackage.jsonのdesktopNameから求める
+# 求まるまでは空のままにし、run_packagingが壊れた.desktopを出力しない
 STARTUP_WM_CLASS=''
 export STARTUP_WM_CLASS
 
@@ -142,7 +142,7 @@ run_packaging() {
 			fi
 			;;
 		appimage)
-			# AppImageはappimagetoolに任せ、出来た.desktopも一緒に残す
+			# AppImageはappimagetoolに任せ、生成した.desktopも一緒に残す
 			echo "Calling AppImage packaging script for $architecture..."
 			if ! bash "$script_dir/scripts/packaging/appimage.sh" \
 				"$version" "$architecture" "$work_dir" "$app_staging_dir" \
@@ -184,15 +184,15 @@ EOF
 			;;
 	esac
 
-	# 次の手順の案内で使うため、成果物のパスを保持する
+	# 次の手順の案内に使用するため、成果物のパスを保持する
 	final_output_path="$output_path"
 }
 
 #
-# @brief 中間ファイルを消す (消す指定がある場合だけ)
+# @brief 中間ファイルを消す (消す指定がある場合のみ)
 # @global perform_cleanup、work_dir (参照のみ)
 # @note 消すかどうかは[--clean]の指定で決まる
-#       消さない場合も、作業ディレクトリの場所だけは伝える
+#       消さない場合も、作業ディレクトリの場所は伝える
 #
 cleanup_build() {
 	section_header 'Cleanup'
@@ -210,9 +210,9 @@ cleanup_build() {
 }
 
 #
-# @brief 作った成果物の導入手順を表示する
+# @brief 作成した成果物の導入手順を表示する
 # @global build_format、final_output_path (参照のみ)
-# @note 成果物が見つからない場合は、誤った手順を出さずにその旨だけ伝える
+# @note 成果物が見つからない場合は、誤った手順を出さずにその旨のみ伝える
 #
 print_next_steps() {
 	echo -e '\n\033[1;34m====== Next Steps ======\033[0m'
@@ -259,7 +259,7 @@ print_next_steps() {
 # @brief 引数を解釈してから、取得、パッチ、ステージング、パッケージ作成を順に実行する
 # @param $@ コマンドライン引数
 # @note 段階ごとにコメントで区切ってある
-#       [--test-flags]が指定された場合は、決まった設定だけを表示してビルドせずに終わる
+#       [--test-flags]が指定された場合は、決まった設定のみを表示してビルドせずに終わる
 #
 main() {
 	# 段階1: 準備

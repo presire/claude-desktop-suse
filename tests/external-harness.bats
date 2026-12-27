@@ -17,7 +17,7 @@ HARNESS="$SCRIPT_DIR/../scripts/external-harness.sh"         # 検証対象の�
 # @global RESULTS 結果を書き出すJSONLファイル (本関数で設定する)
 # @global FAKE_APPIMAGE 偽のAppImage (本関数で設定する)
 # @note AppImageは--appimage-extractでfake-appdirを展開し、
-#       通常起動では子プロセスを作ってそのPIDをchild.pidに残す
+#       通常起動では子プロセスを作成してそのPIDをchild.pidに残す
 #
 setup() {
 	TEST_TMP=$(mktemp -d)
@@ -173,7 +173,7 @@ PY
 @test "tray item registered under a unique bus name is matched by its owner PID" {
 	write_xprop_stub
 	# 別アプリの一意バス名 (:1.100) が整列後に先に並び、起動したプロセスグループの項目 (:1.42) は後になる
-	# 18.xの上流はトレイを遅れて作るため、最初の2回の問い合わせでは項目を返さない
+	# 18.xの上流はトレイを遅れて作成するため、最初の2回の問い合わせでは項目を返さない
 	cat > "$TEST_TMP/bin/dbus-send" <<EOF
 #!/usr/bin/env bash
 case "\$*" in

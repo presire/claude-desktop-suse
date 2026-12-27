@@ -4,7 +4,7 @@
 # @file asar-patches.bats
 # @brief app.asarをフォルダやファイルとして扱わないための各パッチを検証する
 #
-# 対象はscripts/patches/cowork.shとscripts/patches/config.shの以下4つ
+# 対象はscripts/patches/cowork.shとscripts/patches/config.shの次の4つ
 #   - ディレクトリ判定の非同期statヘルパーで.asarを拒否する
 #   - addTrustedFolderへ.asarガードを注入する
 #   - --add-dirとセッション復元から.asarを除外する
@@ -52,7 +52,7 @@ teardown() {
 
 #
 # @brief 指定した名前のチャンクファイルにJavaScriptの断片を書き込む
-# @param $1 チャンク名 (index.chunk-<チャンク名>.js になる)
+# @param $1 チャンク名 (index.chunk-<チャンク名>.jsになる)
 # @param $2 書き込むJavaScriptの断片
 # @global TEST_TMP チャンクファイルを置く一時ディレクトリ (参照のみ)
 #
@@ -210,7 +210,7 @@ CURRENT_RESTORE='async function r(c,t){let n=ll(c)&&h.n(c.userSelectedFolders??[
 	patch_asar_trusted_folder_guard >/dev/null
 	grep -qF 'addTrustedFolder(e){if(e.endsWith(".asar"))return;' \
 		"$TEST_TMP/index.chunk-DhN98CRk.js"
-	# メインのチャンクはIPCの登録だけを持つため、書き換えない
+	# メインのチャンクはIPCの登録のみを持つため、書き換えない
 	[[ $(sha "$main_js") == "$(printf '%s' 'const r=["addTrustedFolder",[["folder",F]]];' | sha256sum | cut -d' ' -f1)" ]]
 	node --check "$TEST_TMP/index.chunk-DhN98CRk.js"
 

@@ -47,7 +47,8 @@ function assertDeepEqual(actual, expected, msg) {
     assert(a === e, msg + " expected=" + e + " actual=" + a);
 }
 
-// 表形式のテスト用。例外で落ちてもケース名が分かるようにする
+// 表形式のテスト用
+// 例外で落ちた時もケース名が分かる
 function forCases(cases, check) {
     for (const row of cases) {
         try {
@@ -128,7 +129,7 @@ const empty = {
     disabledDefaultBinds: []
 };
 const mounts = (m) => JSON.stringify({ preferences: { coworkBwrapMounts: m } });
-// 本文がnullのケースはファイルを作らない
+// 本文がnullのケースはファイルを作成しない
 forCases([
     ['missing file', null],
     ['no preferences', JSON.stringify({ mcpServers: {} })],
@@ -320,7 +321,7 @@ function indexOfTriple(args, a, b, c) {
     const user = captured.indexOf('/opt/tools');
     assert(user >= 0 && user < ro,
         'user RO mount before session bind: ' + JSON.stringify(captured));
-    // HOMEがずれると、セッションの成果物がtmpfsに書かれて消える
+    // HOMEがずれると、セッションの成果物がtmpfsに書き込まれて消える
     assertEqual(env.HOME, '/sessions/s1', 'session home');
     await b.spawn({ ...params, id: 'p2', env: { HOME: '/sessions/s1/custom' } });
     assertEqual(env.HOME, '/sessions/s1/custom', 'app-sent HOME wins');
@@ -329,7 +330,7 @@ function indexOfTriple(args, a, b, c) {
 	[[ "$status" -eq 0 ]]
 }
 
-# 修正1 : 拒否された追加マウントが、保存済みのmode/hideを上書きしないこと
+# 修正1: 拒否された追加マウントが、保存済みのmode/hideを上書きしないこと
 
 @test "BwrapBackend spawn: rejected additional rw mount keeps stored ro+hide bind" {
 	mkdir -p "${HOME}/proj/.ssh"
@@ -365,7 +366,7 @@ function indexOfTriple(args, a, b, c) {
 	[[ "$status" -eq 0 ]]
 }
 
-# 修正2 : 起動時の再検証と、--bind-fd を使った強化
+# 修正2: 起動時の再検証と、--bind-fdを使用した強化
 
 @test "buildSessionMountArgs: symlink swap to forbidden path is dropped (fallback)" {
 	mkdir -p "${HOME}/proj"
@@ -451,7 +452,7 @@ function hasTriple(args, a, b, c) {
 	[[ "$status" -eq 0 ]]
 }
 
-# 修正8 : 他の隠蔽ディレクトリの配下にあるhideを、buildHideArgsが捨てること
+# 修正8: 他の隠蔽ディレクトリの配下にあるhideを、buildHideArgsが捨てること
 
 @test "buildHideArgs: drops a child of a hidden dir but keeps a prefix-sharing sibling" {
 	mkdir -p "${TEST_TMP}/hide/proj/.ssh" "${TEST_TMP}/hide/proj/.ssh2"

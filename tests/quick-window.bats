@@ -56,7 +56,7 @@ async function vga({prompt:e,images:t,filePaths:r,chatId:a}){let{requestQuickWin
 
 @test "quick-window: a missing hide site or a duplicated tagged anchor fails closed" {
 	local tagged='Il.QUICK_ENTRY),S7.setAlwaysOnTop(!0,"pop-up-menu");'
-	# 3つ組 : ケース名、mainのチャンクの内容、出力に含まれるはずの語句
+	# 3つ組: ケース名、mainのチャンクの内容、出力に含まれるはずの語句
 	local -a cases=(
 		'no hide site' "$tagged"
 		'[FAIL] Expected exactly one unpatched quick window hide() site'
@@ -78,8 +78,8 @@ async function vga({prompt:e,images:t,filePaths:r,chatId:a}){let{requestQuickWin
 }
 
 #
-# @brief 依存注入の固定データを書き、Part 2が指定の理由で失敗することを確かめる
-# @param $1 mainのチャンクへ書く内容
+# @brief 依存注入の固定データを書き込み、Part 2が指定の理由で失敗することを確かめる
+# @param $1 mainのチャンクへ書き込む内容
 # @param $2 出力に含まれるはずの失敗理由
 #
 assert_di_part2_fails() {

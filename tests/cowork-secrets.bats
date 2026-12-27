@@ -4,9 +4,9 @@
 # @file cowork-secrets.bats
 # @brief cowork-vm-service.jsがOAuthトークン等の秘密値を扱う経路を確認する
 #
-# クライアントはspawnの{oauthToken}とaddApprovedOauthTokenの{token}で
-# トークンを送る。bwrapとhostの両バックエンドで子の環境に入り、
-# argvには残らないこと、デーモンのログにはどの秘密値も残らないことを検証する。
+# クライアントはspawnの{oauthToken}とaddApprovedOauthTokenの{token}でトークンを送る
+# bwrapとhostの両バックエンドで子の環境に入り、argvには残らないこと
+# デーモンのログにはどの秘密値も残らないことを検証する
 #
 
 SCRIPT_DIR="$(cd "$(dirname "${BATS_TEST_FILENAME}")" && pwd)"  # このテストファイルがあるディレクトリ

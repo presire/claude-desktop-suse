@@ -1,17 +1,24 @@
 'use strict';
 
-// Patch-stage syntax gate.
-//   snapshot <build_dir> <out.json>  record a SHA-256 per *.js before patching
-//   check    <build_dir> <in.json>   parse every *.js that changed or appeared
-// A patch that splices broken JavaScript into one chunk would otherwise only
-// surface when Electron loads that chunk at run time. Every chunk of the
-// pristine Windows bundle parses as CommonJS with the pinned acorn, so the
-// same parser options apply to all of them.
+/**
+ * @file js-parse-check.cjs
+ * @brief パッチ適用段階のJavaScript構文チェック
+ *
+ * 使用方法
+ *   snapshot <build_dir> <out.json>  パッチ適用前に*.jsごとのSHA-256を記録する
+ *   check    <build_dir> <in.json>   変更または追加されたすべての*.jsを解析する
+ *
+ * 壊れたJavaScriptをチャンクへ差し込むパッチは、そうでなければ
+ * Electronが実行時にそのチャンクを読み込むまで表面化しない
+ * パッチ適用前のWindowsバンドルのすべてのチャンクは固定したacornで
+ * CommonJSとして解析できるため、すべてに同じパーサーオプションを適用する
+ */
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const acorn = require('./acorn.cjs');
 
+/** @brief ディレクトリ配下の*.jsについて相対パスからSHA-256への対応を返す */
 function digests(dir) {
 	const out = {};
 	for (const rel of fs.readdirSync(dir, { recursive: true }).sort()) {

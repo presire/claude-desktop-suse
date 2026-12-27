@@ -1,16 +1,16 @@
 #
 # @file cowork.sh
-# @brief CoworkモードをLinuxで動かすためのパッチ群と、端末機能に使う
+# @brief CoworkモードをLinuxで動作させるためのパッチ群と、端末機能に使用する
 #        node-ptyの導入・配置をまとめる
 #
 # CoworkモードはTypeScript製のVMクライアント、Unixソケット、
 # デーモンの自動起動、smol-binのコピー等で構成される
 # 実行用ではなく、build.shからsourceして使用する
 #
-# 読み込み元 : build.sh
-# 参照するグローバル変数 : main_js、project_root、architecture、
-#                          work_dir、app_staging_dir
-# 変更するグローバル変数 : node_pty_build_dir、node_pty_native_rel
+# 読み込み元: build.sh
+# 参照するグローバル変数: main_js、project_root、architecture、
+#                         work_dir、app_staging_dir
+# 変更するグローバル変数: node_pty_build_dir、node_pty_native_rel
 #
 
 #
@@ -26,8 +26,8 @@
 #       - Coworkモードが強制される (#622)
 #       - Claude Code 2.1.111以降で--add-dirが致命的なエラーになる (#632)
 # @note 対処はstatの前に.asarパスならnullを返すこと
-# @note このパッチはCoworkモードの有無を判定する処理とは独立して動く
-#       Coworkのコードが無いバンドルでも関数自体は存在するため
+# @note このパッチはCoworkモードの有無を判定する処理とは独立して動作する
+#       Coworkのコードがないバンドルでも関数自体は存在するため
 #
 patch_asar_path_filter() {
 	echo 'Patching directory check to reject .asar paths...'
@@ -38,11 +38,12 @@ const fs = require('fs');
 const indexJs = process.env.INDEX_JS;
 let code = fs.readFileSync(indexJs, 'utf8');
 
-// Claude 1.44121.4+ uses one shared async stat helper for initial argv,
-// second-instance argv, and open-file events:
+// Claude 1.44121.4以降は、初回起動のargv、second-instanceのargv、
+// open-fileイベントで、共通の非同期stat補助関数を1つ使用する
 //   async function r8(e){try{return await(0,y.stat)(e)}catch{return null}}
-// Returning null there keeps .asar paths out of both folder and file dispatch.
-// The function name, parameter, and fs variable are all minified.
+// この関数でnullを返すと、.asarパスはフォルダとファイルの
+// どちらの振り分け処理にも渡らない
+// 関数名、引数名、fsの変数名はいずれもminifyされている
 const statRe =
     /async function\s+([\w$]+)\s*\(\s*([\w$]+)\s*\)\s*\{\s*try\s*\{\s*return\s+await\s*\(\s*0\s*,\s*([\w$]+)\.stat\s*\)\s*\(\s*\2\s*\)\s*\}\s*catch\s*\{\s*return\s+null\s*\}\s*\}/;
 const patchedStatRe =
@@ -66,14 +67,14 @@ const [, funcName, paramName] = match;
 console.log('  Found directory-check function: ' + funcName +
     '(' + paramName + ')');
 
-// Insert the guard if(PARAM.endsWith(".asar"))return null; at the body head
+// 関数本体の先頭にif(PARAM.endsWith(".asar"))return null;のガードを挿入する
 code = code.replace(statRe, (whole, fn, param) => {
     const bodyStart = whole.indexOf('{') + 1;
     return whole.slice(0, bodyStart) + 'if(' + param +
         '.endsWith(".asar"))return null;' + whole.slice(bodyStart);
 });
 
-// Verify the patch landed
+// パッチが適用されたことを確認する
 if (!patchedStatRe.test(code)) {
     console.error('FATAL: .asar path filter replacement failed.');
     process.exit(1);
@@ -108,8 +109,8 @@ ASAR_FILTER_PATCH
 #       デスクトップエントリはExec=... %uを持つため
 #       攻撃面としても考える必要がある
 #       ただし.asarという大文字小文字を区別する接尾辞の一致で足りる
-#       この先の行き先は下書きへの添付(dispatchOnCoworkFromMainから
-#       selectedFiles)のみで、手動のドラッグと同じ扱いになり
+#       この先の行き先は下書きへの添付 (dispatchOnCoworkFromMainから
+#       selectedFiles) のみで、手動のドラッグと同じ扱いになり
 #       内容の読み取り、権限の境界、パスのたどり直しのいずれにも
 #       つながらないため
 #       toLowerCase()で厳しくするのは避ける
@@ -123,9 +124,10 @@ const fs = require('fs');
 const indexJs = process.env.INDEX_JS;
 let code = fs.readFileSync(indexJs, 'utf8');
 
-// Upstream 1.21459.0 replaced the old existsSync collector with an async
-// stat branch in Kxn. The stable anchor is the literal "-" and the
-// null/await control flow; minified identifiers are captured dynamically.
+// 上流の1.21459.0は、従来のexistsSyncによる収集処理を
+// Kxn内の非同期statの分岐に置き換えた
+// 安定したアンカーは"-"のリテラルとnull/awaitの制御構造であり、
+// minifyされた識別子は動的に取り出す
 const re =
     /([\w$]+)\.startsWith\s*\(\s*"-"\s*\)\s*\?\s*null\s*:\s*await\s+([\w$]+)\s*\(\s*\1\s*\)/g;
 const patchedRe =
@@ -159,8 +161,9 @@ const match = candidates[0];
 const [, param, statFunc] = match;
 console.log('  Found collector: param=' + param + ', statFunc=' + statFunc);
 
-// Set the stat result to null for .asar paths. This skips both the folder
-// dispatch and the later file-drop collection branch.
+// .asarパスの場合はstatの結果をnullにする
+// これによりフォルダの振り分けと、後段のファイルドロップ収集の分岐の
+// 両方がスキップされる
 const patched = param + '.startsWith("-")||' + param +
     '.endsWith(".asar")?null:await ' + statFunc + '(' + param + ')';
 code = code.replace(match[0], patched);
@@ -185,11 +188,11 @@ ASAR_FILE_DROP_PATCH
 }
 
 #
-# @brief CoworkモードをLinuxで動かすためのパッチ群を当てる
+# @brief CoworkモードをLinuxで動作させるためのパッチ群を適用する
 # @global main_js (参照のみ) パッチ対象のメインプロセス用index.js
 # @stdout 適用したパッチ数と警告
 # @stderr 適用できなかった必須のサブパッチ
-# @return 0 = すべて適用できた、1 = 必須のサブパッチが欠けた (何も書き込まない)
+# @return 0: すべて適用できた、1: 必須のサブパッチが欠けた (何も書き込まない)
 # @note 複雑な書き換えはnodeへ処理を渡して行う
 #       minify済みのJavaScriptをshellの引用符で扱うと
 #       エスケープが破綻しやすいため
@@ -206,9 +209,13 @@ let code = fs.readFileSync(indexJs, 'utf8');
 let patchCount = 0;
 let alreadyCount = 0;
 
-// Helper: extract a balanced block starting at a delimiter.
-// Returns the substring from open to close (inclusive), or null.
-// Works for {} [] () by specifying the open char.
+/**
+ * @brief 区切り文字から始まる、対応の取れたブロックを取り出す
+ * @param str 検索対象の文字列
+ * @param startIdx 開き文字の検索を開始する位置
+ * @param open 開き文字 ({、[、(のいずれか)
+ * @returns 開き文字から閉じ文字まで (両端を含む) の部分文字列、なければnull
+ */
 function extractBlock(str, startIdx, open = '{') {
     const close = { '{': '}', '[': ']', '(': ')' }[open];
     const blockStart = str.indexOf(open, startIdx);
@@ -224,16 +231,17 @@ function extractBlock(str, startIdx, open = '{') {
 }
 
 // ============================================================
-// Patch 1: VM-supported gate - allow Linux through startVM
-// Upstream 1.13576+ replaced the old darwin/win32 platform gate
-// with a feature-flag gate ("yukonSilver") inside startVM (VF):
+// Patch 1: VM対応判定のゲート (startVMでLinuxを通過させる)
+// 上流の1.13576以降は、従来のdarwin/win32のプラットフォーム判定を
+// startVM (VF) 内の機能フラグ判定 ("yukonSilver") に置き換えた
 //   const{yukonSilver:r}=D_();
 //   if((r==null?void 0:r.status)!=="supported"){...return}
-// On Linux the flag is never "supported", so startVM bails before
-// it ever talks to our daemon. Anchor on the unique log string
-// "[startVM] VM not supported" to locate the guard, then make Linux
-// bypass the support check (mirrors the old "allow Linux through"
-// intent). This is load-bearing — FATAL on miss.
+// Linuxではこのフラグが"supported"にならないため、startVMは
+// 本プロジェクトのデーモンと通信する前に中断する
+// 一意なログ文字列"[startVM] VM not supported"をアンカーにしてガードを
+// 特定し、Linuxでは対応判定を迂回する
+// (従来の「Linuxを通過させる」意図を引き継ぐ)
+// このパッチは不可欠であり、一致しない場合はFATALで終了する
 // ============================================================
 {
     const gateAnchor = '[startVM] VM not supported';
@@ -247,7 +255,7 @@ function extractBlock(str, startIdx, open = '{') {
         console.error('The "[startVM] VM not supported" anchor may have changed.');
         process.exit(1);
     } else {
-        // Find the nearest yukonSilver support check before the anchor.
+        // アンカーより前で、最も近いyukonSilverの対応判定を探す
         const winStart = Math.max(0, gateIdx - 200);
         const region = code.substring(winStart, gateIdx);
         const supRe = /if\(([\w$]+)\.status!=="supported"\)/g;
@@ -270,30 +278,32 @@ function extractBlock(str, startIdx, open = '{') {
 }
 
 // ============================================================
-// Patch 1b: VM-supported *evaluator* - report supported on Linux
-// Patch 1 opens the startVM *execution* gate, but the refactored
-// renderer (claude.ai web) gates the Cowork tab's *visibility* on the
-// yukonSilver support *evaluator* ($oe -> q4r), a separate consumer.
-// q4r() is the Windows capability probe (win32 VM bundle, MSIX via the
-// install-type detector, Win10 build, Hyper-V HCS). On Linux it returns
-// unsupportedCode:"msix_required" ("...installed with our modern
-// installer"), which the web app maps to the grayed-out
-// "Cowork requires a newer installation / Reinstall" tab (the daemon is
-// up and healthy, but the UI never lets you reach it).
+// Patch 1b: VM対応の「評価関数」 (Linuxで対応済みと報告する)
+// Patch 1はstartVMの「実行」のゲートを開くが、再構成されたレンダラー
+// (claude.aiのWeb) は、Coworkタブの「表示」をyukonSilverの対応
+// 「評価関数」 ($oeからq4r) で判定する (別の利用箇所)
+// q4r()はWindowsの機能検査である
+// (win32のVMバンドル、インストール種別の判定によるMSIX、
+// Win10のビルド番号、Hyper-V HCS)
+// LinuxではunsupportedCode:"msix_required"
+// ("...installed with our modern installer") を返し、Webアプリは
+// グレーアウトした"Cowork requires a newer installation / Reinstall"の
+// タブを表示する (デーモンは正常に起動しているが、UIから到達できない)
 //
-// Inject an early Linux return of {status:"supported"} at the top of
-// q4r() so the evaluator reports supported. The downstream enterprise/
-// user gates in $oe() (secureVmEnabled, coworkSurface.enabled,
-// secureVmFeaturesEnabled — default-allow) still apply. Anchor on q4r's
-// distinctive platform probe. Do NOT touch the install-type detector
-// (see Patch 2's warning).
+// q4r()の先頭にLinux向けの{status:"supported"}の早期returnを注入し、
+// 評価関数に対応済みと報告させる
+// 後段の$oe()内にある企業向け/利用者向けのゲート
+// (secureVmEnabled、coworkSurface.enabled、secureVmFeaturesEnabled、
+// 既定は許可) は引き続き適用される
+// q4r特有のプラットフォーム検査をアンカーにする
+// インストール種別の判定には触れない (Patch 2の警告を参照)
 // ============================================================
 {
     // const|let e=process.platform;
     //   if(e!=="darwin"&&e!=="win32")return{status:"unsupported",
     //     reason:...("Cowork is not currently supported on {platform}"...
-    // Anchored on the Cowork-specific message so sibling feature gates
-    // (computer use, watch-record) with the same opening are not touched.
+    // Cowork固有のメッセージをアンカーにするため、冒頭が同じ他の機能の
+    // ゲート (computer use、watch-record) には触れない
     const evalRe =
         /((?:const|let) ([\w$]+)=process\.platform;if\(\2!=="darwin"&&\2!=="win32"\)return\{status:"unsupported",reason:[\w$]+\(\)\.formatMessage\(\{defaultMessage:"Cowork is not currently supported)/;
     if (/if\(process\.platform==="linux"\)return\{status:"supported"\};(?:const|let) [\w$]+=process\.platform/.test(code)) {
@@ -314,24 +324,27 @@ function extractBlock(str, startIdx, open = '{') {
 }
 
 // ============================================================
-// Patch 1c: keep the VM-image download DISABLED on Linux
-// Patch 1b flips the yukonSilver evaluator to "supported" so the
-// renderer un-grays the Cowork tab. But the evaluator is ALSO read by
-// the VM-image download drivers, which gate on
-// yukonSilver.status==="supported". With 1b alone they re-arm and pull
-// the multi-GB rootfs.vhdx/vmlinuz/initrd VM bundle that #337/a3190c3
-// deliberately disabled — Linux runs cowork through the bwrap daemon,
-// not a downloaded VM. Re-block the two download triggers on Linux so
-// they behave as they did pre-1b (the old status="unsupported" path):
-//   - download driver (startVM's download_and_sdk_prepare): returns !1
-//   - warm prefetch (autoDownloadInBackground): early-returns
-// startVM itself stays open (Patch 1), so the bwrap session is
-// unaffected. Two sites: flag each; the required sub-patch check at the
-// end fails the build if either misses.
+// Patch 1c: LinuxではVMイメージのダウンロードを無効のままにする
+// Patch 1bはyukonSilverの評価関数を"supported"に変え、
+// レンダラーのCoworkタブのグレーアウトを解除する
+// しかし評価関数はVMイメージのダウンロード処理からも参照され、
+// その処理はyukonSilver.status==="supported"で判定する
+// 1bのみでは処理が再び有効になり、#337/a3190c3で意図的に無効化した
+// 数GBのrootfs.vhdx/vmlinuz/initrdのVMバンドルを取得してしまう
+// LinuxのCoworkは、ダウンロードしたVMではなくbwrapデーモンで動作する
+// Linuxではダウンロードの2つの起点を再び遮断し、1b適用前と同じ
+// 挙動 (従来のstatus="unsupported"の経路) にする
+//   - ダウンロード処理 (startVMのdownload_and_sdk_prepare): !1を返す
+//   - 事前取得 (autoDownloadInBackground): 早期returnする
+// startVM自体は開いたまま (Patch 1) なので、bwrapのセッションには
+// 影響しない
+// 2箇所はそれぞれ成否を記録し、どちらかが一致しない場合は、
+// 末尾の必須サブパッチ確認でビルドが失敗する
 // ============================================================
-// Is the VM-image download driver guarded (Patch 1c-A)? Shared by the
-// already-applied check and the strict check. Only a guard right before the
-// driver's own log counts: another function may carry the same one.
+// VMイメージのダウンロード処理にガードがあるか (Patch 1c-A) を判定する
+// 適用済みの確認と厳格な確認の両方で使用する
+// ダウンロード処理自身のログの直前にあるガードのみを数える
+// (他の関数が同じガードを持つ場合があるため)
 const downloadDriverDone = (src) => {
     const idx = src.indexOf('[downloadVM] The download');
     if (idx === -1) return false;
@@ -341,9 +354,9 @@ const downloadDriverDone = (src) => {
 {
     let dlDriverDone = false, warmDone = false;
 
-    // Site A: download driver — if(await X(),Y().status!=="supported")return!1;
-    // The download log lives in the same function, confirming this is the
-    // VM-image driver gate.
+    // 箇所A: ダウンロード処理のif(await X(),Y().status!=="supported")return!1;
+    // ダウンロードのログが同じ関数内にあるため、VMイメージの
+    // ダウンロード処理のゲートであると確認できる
     const earlyRe =
         /if\s*\(\s*await\s+([\w$]+)\(\)\s*,\s*([\w$]+)\(\)\.status\s*!==\s*"supported"\s*\)\s*return\s*!1\s*;(?=[^{}]{0,240}?\[downloadVM\] The download)/;
     if (downloadDriverDone(code)) {
@@ -358,9 +371,9 @@ const downloadDriverDone = (src) => {
         patchCount++;
     }
 
-    // Site B: warm prefetch — if(X.status!=="supported"){ before the warm
-    // download log. Scoped to that log so a sibling feature-support check
-    // cannot be widened accidentally.
+    // 箇所B: 事前取得のログより前にあるif(X.status!=="supported"){
+    // そのログの周辺に範囲を限定するため、他の機能の対応判定を
+    // 誤って広げることはない
     if (/if\(process\.platform==="linux"\|\|[\w$]+\.status!=="supported"\)\{/.test(code)) {
         console.log('  Warm-download Linux block already applied (Patch 1c-B)');
         alreadyCount++;
@@ -394,17 +407,17 @@ const downloadDriverDone = (src) => {
 }
 
 // ============================================================
-// Patch 2: Module loading - use TypeScript VM client on Linux
-// Anchor: unique string "vmClient (TypeScript)"
-// Upstream 1.13576+ gates the vmClient module load behind Rl()
-// (the MSIX/install-type detector) inside YBt():
+// Patch 2: モジュール読み込み (LinuxではTypeScript製のVMクライアントを使用する)
+// アンカー: 一意な文字列"vmClient (TypeScript)"
+// 上流の1.13576以降は、YBt()内でvmClientモジュールの読み込みを
+// Rl() (MSIX/インストール種別の判定) の条件下に置いている
 //   async function YBt(){return Rl()?QL||QrA||(...,"vmClient
 //     (TypeScript)"...QL={vm:hji}...):null}
-// Both the log line and the {vm:...} assignment now live in this
-// one Rl()?...:null expression, so widening the gate covers
-// both. Do NOT patch the gate fn itself — it
-// also drives the isMsix install-type detection and would mis-flag
-// Linux as an MSIX install.
+// ログ行と{vm:...}の代入はどちらも1つのRl()?...:null式の中にあるため、
+// ゲートを広げると両方に効く
+// ゲートの関数自体はパッチしない
+// isMsixのインストール種別判定にも使用されており、LinuxをMSIXの
+// インストールと誤判定させるため
 // ============================================================
 {
     const vmAnchor = '"vmClient (TypeScript)"';
@@ -418,10 +431,11 @@ const downloadDriverDone = (src) => {
         console.log('  vmClient Linux load gate already applied (Patch 2)');
         alreadyCount++;
     } else {
-        // Find the `return FN()?` gate immediately before the log
-        // string (scoped so the install-type `Rl()?"msix":...` ternary
-        // isn't touched). FN is the minified isMsix detector and
-        // changes between releases, so capture it dynamically.
+        // ログ文字列の直前にあるreturn FN()?のゲートを探す
+        // (インストール種別のRl()?"msix":...の三項演算子に触れないよう
+        // 範囲を限定する)
+        // FNはminifyされたisMsix判定関数であり、リリースごとに
+        // 変わるため動的に取り出す
         const region = code.substring(winStart, vmIdx);
         const gateRe = /return ([\w$]+)\(\)\?/g;
         let m, last = null;
@@ -445,8 +459,8 @@ const downloadDriverDone = (src) => {
 }
 
 // ============================================================
-// Patch 3: Socket path - use Unix domain socket on Linux
-// Anchor: unique string "cowork-vm-service" in pipe path
+// Patch 3: ソケットのパス (LinuxではUnixドメインソケットを使用する)
+// アンカー: パイプのパス内の一意な文字列"cowork-vm-service"
 // ============================================================
 const pipeMatch = code.match(/([\w$]+)(\s*=\s*)"([^"]*\\\\[^"]*cowork-vm-service[^"]*)"/);
 if (code.includes('process.platform==="linux"?' +
@@ -470,36 +484,42 @@ if (code.includes('process.platform==="linux"?' +
 }
 
 // ============================================================
-// Patch 3b: VM service connect - verify the Unix socket on Linux
-// 2.37337.1+ refuses to connect to the VM service in a packaged app
-// unless @ant/claude-native provides connectNamedPipeSystemOwned (a
-// Windows call that checks the pipe server's identity before
-// connecting). The Linux stub has no such call, so every connect threw
-// ERR_VM_NATIVE_VERIFY_UNAVAILABLE and the device shell stayed offline.
-// The Linux equivalent of that identity check: resolve the socket's
-// directory to its canonical path, then require a socket owned by this
-// uid, and every directory from there up to / to be owned by this uid
-// or root and not writable by others unless sticky. No other user can
-// then rename or replace anything on that path (XDG_RUNTIME_DIR is
-// 0700 and ours; the /tmp fallback is root-owned and sticky), so the
-// check still holds when the bundle's own net.createConnection
-// fallback connects to the canonical path. A missing socket still
-// rejects with ENOENT, so Patch 6's daemon auto-launch runs; any other
-// failure (failed check, ENOTDIR, ELOOP, ...) rejects with the
-// bundle's verify error code, which skips the workspace auto-reinstall.
-// Anchor: the native connectNamedPipeSystemOwned identity check and its
-// plain-connect fallback, not the refusal message (which may change).
+// Patch 3b: VMサービスへの接続 (LinuxではUnixソケットを検証する)
+// 2.37337.1以降は、パッケージ化されたアプリでは、@ant/claude-nativeが
+// connectNamedPipeSystemOwnedを提供しない限り、VMサービスへの接続を拒否する
+// (接続前にパイプサーバーの身元を確認するWindows向けの呼び出し)
+// Linuxのスタブにはこの呼び出しがないため、接続のたびに
+// ERR_VM_NATIVE_VERIFY_UNAVAILABLEが送出され、
+// デバイスシェルがオフラインのままになっていた
+// Linuxで身元確認に相当する処理は次の通りである
+// ソケットのディレクトリを正規化されたパスに解決し、ソケットが
+// このuidの所有であることを要求する
+// さらに、そこから/までの全ディレクトリが、このuidかrootの所有であり、
+// stickyでない限り他者が書き込めないことを要求する
+// これにより他の利用者は、そのパス上の何も改名や差し替えができない
+// (XDG_RUNTIME_DIRは0700で自分の所有、代替の/tmpはrootの所有でsticky)
+// そのためバンドル自身のnet.createConnectionの代替処理が正規化された
+// パスへ接続しても、検証結果は有効なままになる
+// ソケットがない場合は引き続きENOENTで拒否するため、Patch 6の
+// デーモン自動起動が実行される
+// それ以外の失敗 (検証の失敗、ENOTDIR、ELOOP等) はバンドルの
+// 検証エラーコードで拒否し、ワークスペースの自動再インストールは
+// スキップされる
+// アンカー: ネイティブのconnectNamedPipeSystemOwnedによる身元確認と、
+// 通常の接続への代替処理
+// (拒否メッセージは変わる可能性があるためアンカーにしない)
 // ============================================================
 {
-    // Detect the Windows-only pipe identity check structurally. The
-    // refusal message is not part of the shape: it can change while the
-    // native connectNamedPipeSystemOwned call remains unpatched, and a
-    // strict build must either patch that call or fail. The target is a
-    // named function whose body assigns that API to a local, awaits it,
-    // and falls back to a plain connect helper that takes its two
-    // parameters. Using brace-balanced containment keeps the support
-    // evaluator (which only reads typeof X.connectNamedPipeSystemOwned)
-    // and any already-closed sibling out of the candidate set.
+    // Windows専用のパイプ身元確認を構造で検出する
+    // 拒否メッセージは形状の判定に含めない
+    // メッセージが変わってもネイティブのconnectNamedPipeSystemOwnedの
+    // 呼び出しが未パッチで残る可能性があり、厳格なビルドは
+    // その呼び出しをパッチするか失敗するかのどちらかでなければならないため
+    // 対象は、本体でこのAPIをローカル変数に代入してawaitし、
+    // 2つの引数を受け取る通常の接続用補助関数へ代替する名前付き関数である
+    // 波括弧の対応で範囲を限定することで、対応評価関数
+    // (typeof X.connectNamedPipeSystemOwnedを読むのみ) と、
+    // すでに閉じた他の関数は候補から除外される
     const escapeRe = (s) => s.replace(/[$]/g, '\\$');
     const apiRe = /(?:let\s+|var\s+|const\s+)?([\w$]+)\s*=\s*[^;=]{0,120}\.\s*connectNamedPipeSystemOwned\s*;/;
     const heads = [...code.matchAll(
@@ -529,11 +549,12 @@ if (code.includes('process.platform==="linux"?' +
             'function\\s+' + escapeRe(fallback) + '\\s*\\('));
         if (fbDef === -1 || !/\bcreateConnection\s*\(/.test(
             code.substring(fbDef, fbDef + 600))) continue;
-        // Patch 3b is the pipe-identity refusal branch: the throw after the
-        // typeof <apiVar> check carries the verify error code. An unrelated
-        // diagnostic object literal earlier in the body (for example a
-        // debug log with {code: ...}) is not the refusal and must not
-        // supply the code that suppresses the workspace auto-reinstall.
+        // Patch 3bの対象はパイプ身元確認の拒否分岐であり、
+        // typeof <apiVar>の確認より後のthrowが検証エラーコードを持つ
+        // 本体の前方にある無関係な診断用オブジェクトリテラル
+        // (例: {code: ...}を含むデバッグログ) は拒否処理ではないため、
+        // ワークスペースの自動再インストールを抑止するコードの
+        // 取得元にしてはならない
         const typeofAt = body.search(new RegExp(
             'typeof\\s+' + escapeRe(apiVar) + '\\b'));
         let errCode = null;
@@ -618,21 +639,20 @@ if (code.includes('process.platform==="linux"?' +
 }
 
 // ============================================================
-// Patch 4b: Suppress Cowork tab auto-selection on launch (#341)
-// Anchor: getDownloadStatus() method with readable enum property
-//         names (.NotDownloaded) — stable across minifier releases.
+// Patch 4b: 起動時のCoworkタブの自動選択を抑止する (#341)
+// アンカー: 可読な列挙プロパティ名 (.NotDownloaded) を持つ
+//           getDownloadStatus()メソッド (minifierのバージョンが変わっても安定)
 //
-// Ready observed on startup makes the remote web app treat it as
-// the "download just finished" transition and auto-navigate to
-// Cowork, as on macOS/Windows. Linux users hit that transition on
-// every launch.
+// 起動時にReadyを検出すると、リモートのWebアプリはmacOS/Windowsと
+// 同様に「ダウンロードが完了した」遷移と扱い、Coworkへ自動遷移する
+// Linuxの利用者は起動のたびにこの遷移が起きる
 //
-// Fix: return NotDownloaded on Linux from getDownloadStatus().
-// download() is left alone, so clicking the Cowork tab still works.
+// 対処: LinuxではgetDownloadStatus()がNotDownloadedを返す
+// download()は変更しないため、Coworkタブのクリックは引き続き動作する
 // ============================================================
 {
     // async getDownloadStatus(){let e=await X();return
-    // e!==E.NotDownloaded||...} — the enum is read from the body.
+    // e!==E.NotDownloaded||...}の形であり、列挙型は本体から取り出す
     const asyncStatusRe = /async\s+getDownloadStatus\s*\(\s*\)\s*\{(?=[^{}]{0,200}?([\w$]+)\s*\.\s*NotDownloaded)/;
     if (code.includes(
         'getDownloadStatus(){if(process.platform==="linux")return ')) {
@@ -652,38 +672,44 @@ if (code.includes('process.platform==="linux"?' +
 }
 
 // ============================================================
-// Patch 6: Auto-launch service daemon on first connection attempt
-// Anchor: the service-error template `${MSG}. The service failed to
-// start.` with MSG="VM service not running"; the retry loop is the
-// async function after it that throws the template const.
+// Patch 6: 初回の接続試行時にサービスデーモンを自動起動する
+// アンカー: MSG="VM service not running"を持つサービスエラーの
+// テンプレート${MSG}. The service failed to start.
+// 再試行ループは、その後にあってテンプレート定数をthrowする非同期関数である
 //
-// The retry loop only retries on ENOENT (socket missing). On Linux,
-// stale sockets from a previous session give ECONNREFUSED instead,
-// which causes an immediate throw with no retry or auto-launch.
+// 再試行ループはENOENT (ソケットがない) の場合のみ再試行する
+// Linuxでは前回のセッションの古いソケットがECONNREFUSEDを返すため、
+// 再試行も自動起動もせず即座にthrowする
 //
-// Fix: patch the ENOENT check to also match ECONNREFUSED on Linux,
-// then inject auto-launch before the retry delay.
+// 対処: ENOENTの判定がLinuxではECONNREFUSEDにも一致するようパッチし、
+// 再試行の待機の直前に自動起動を注入する
 //
-// The auto-launch uses a timestamp-based cooldown (_lastSpawn) instead
-// of a one-shot boolean so the daemon can be re-spawned after it dies
-// mid-session (issue #408). 10s cooldown prevents fork storms on hard
-// failures while allowing recovery on the next retry iteration.
+// 自動起動は一度きりの真偽値ではなく、タイムスタンプによるクールダウン
+// (_lastSpawn) を使用するため、セッション中にデーモンが終了しても
+// 再起動できる (issue #408)
+// 10秒のクールダウンは、起動に失敗し続ける場合のforkの乱発を防ぎつつ、
+// 次の再試行での復旧を可能にする
 //
-// stdout/stderr of the forked daemon is piped to
-// ~/.config/Claude/logs/cowork_vm_daemon.log so crashes are no longer
-// silent. Falls back to "ignore" if the log dir can't be opened.
+// forkしたデーモンのstdout/stderrは
+// ~/.config/Claude/logs/cowork_vm_daemon.logへ出力するため、
+// クラッシュが無言にならない
+// ログのディレクトリを開けない場合は"ignore"を使用する
 // ============================================================
-// Splices the daemon-spawn expression before the retry-delay await at
-// retryAbsIdx, with the re-spawn cooldown attached to loopFuncName.
-// The service script is in app.asar.unpacked/ — child_process cannot
-// execute scripts from inside an asar — and uses fork() instead of
-// spawn() because process.execPath in Electron is the Electron binary,
-// so spawn would trigger "file open" handling instead of executing the
-// script as Node.js.
+/**
+ * @brief 再試行の待機の直前にデーモン起動の式を挿入する
+ * @param retryAbsIdx 再試行の待機 (await) の位置
+ * @param loopFuncName 再起動のクールダウンを保持する再試行ループの関数名
+ * @note サービスのスクリプトはapp.asar.unpacked/にある
+ *       (child_processはasar内のスクリプトを実行できないため)
+ * @note spawn()ではなくfork()を使用する
+ *       Electronのprocess.execPathはElectronのバイナリであり、
+ *       spawnするとスクリプトをNode.jsとして実行せず、
+ *       「ファイルを開く」処理が起動するため
+ */
 function injectServiceAutolaunch(retryAbsIdx, loopFuncName) {
     const spawnGuard = loopFuncName + '._lastSpawn';
-    // Cooldown in ms — long enough to avoid fork storms, short enough
-    // that the retry loop can re-spawn after a mid-session daemon death.
+    // クールダウン (ミリ秒) はforkの乱発を防げる長さで、かつセッション中の
+    // デーモン終了後に再試行ループが再起動できる短さにする
     const autoLaunch =
         'process.platform==="linux"&&' +
         '(!' + spawnGuard + '||Date.now()-' + spawnGuard + '>1e4)' +
@@ -693,7 +719,7 @@ function injectServiceAutolaunch(retryAbsIdx, loopFuncName) {
         'const _d=_p.join(process.resourcesPath,' +
         '"app.asar.unpacked","cowork-vm-service.js");' +
         'if(_fs.existsSync(_d)){' +
-        // Open daemon log for append; fall back to ignoring stdio.
+        // デーモンのログを追記で開き、失敗した場合はstdioを無視する
         'let _stdio="ignore";' +
         'try{' +
         'const _ld=_p.join(process.env.HOME||"/tmp",' +
@@ -714,34 +740,37 @@ function injectServiceAutolaunch(retryAbsIdx, loopFuncName) {
     patchCount++;
 }
 
-// Escape a runtime-captured identifier for use in new RegExp().
+/** @brief 実行時に取り出した識別子をnew RegExp()で使用できるようエスケープする */
 function escapeRegExp(s) {
     return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-// Returns false on a template anchor miss (the caller WARNs); sub-step
-// misses WARN inside and return true.
+/**
+ * @brief サービスデーモンの自動起動に関するパッチを適用する
+ * @returns テンプレートのアンカーが一致しない場合はfalse (呼び出し元が警告する)
+ *          それ以外はtrue (個々の手順の不一致は関数内で警告する)
+ */
 function patchServiceAutolaunch() {
     const tmplRe = /`\$\{([\w$]+)\}\. The service failed to start\.`/;
     const tmplMatch = code.match(tmplRe);
     if (!tmplMatch) return false;
     const msgVar = tmplMatch[1];
-    // Verify the interpolated var is the VM-service message const,
-    // so an unrelated "...failed to start" template cannot match.
+    // 埋め込まれた変数がVMサービスのメッセージ定数であることを確認し、
+    // 無関係な"...failed to start"のテンプレートとの一致を防ぐ
     const msgDefRe =
         new RegExp(escapeRegExp(msgVar) + '\\s*=\\s*"VM service not running"');
     if (!msgDefRe.test(code)) return false;
     const tmplIdx = tmplMatch.index;
 
-    // Whitespace-tolerant sub-patterns, shared by raw and patched
-    // forms (a later minifier may emit `twn = "..."`,
-    // `for(let a=0; a<=n;...)`, `await Hm (yTn)`).
+    // 空白の揺れを許容する部分パターンで、パッチ前後の形の両方で使用する
+    // (後のminifierがtwn = "..."、for(let a=0; a<=n;...)、
+    // await Hm (yTn)のように出力する可能性がある)
     const wrappedPat = '\\(\\s*([\\w$]+)\\s+instanceof\\s+Error\\s*&&\\s*"code"\\s*in\\s+\\1\\s*\\?\\s*\\1\\s*\\.\\s*code\\s*:\\s*void\\s+0\\s*\\)\\s*===\\s*"ENOENT"';
     const delayPat = 'await\\s+([\\w$]+)\\s*\\(\\s*([\\w$]+)\\s*\\)';
     const wrappedProbe = new RegExp(wrappedPat);
 
-    // Step 1 idempotency (read-only, whole file): our own prior
-    // expansion already present.
+    // 手順1の冪等性確認 (読み取りのみ、ファイル全体): 以前に自身が
+    // 追加した拡張がすでに存在するか
     const expandedProbeRe = new RegExp(
         'process\\.platform\\s*===\\s*"linux"\\s*&&\\s*\\(\\s*[\\w$]+\\s+instanceof\\s+Error\\s*&&\\s*"code"\\s*in\\s+[\\w$]+\\s*\\?\\s*[\\w$]+\\s*\\.\\s*code\\s*:\\s*void\\s+0\\s*\\)\\s*===\\s*"ECONNREFUSED"');
     const step1Done = expandedProbeRe.test(code);
@@ -754,9 +783,10 @@ function patchServiceAutolaunch() {
         return true;
     }
 
-    // The template is bound to a const (`Zk=`${twn}. The service
-    // failed to start.``); the retry loop is the function that throws
-    // it, so candidates must reference that const.
+    // テンプレートは定数に代入されており
+    // (Zk=`${twn}. The service failed to start.`)、
+    // 再試行ループはその定数をthrowする関数なので、
+    // 候補はその定数を参照していなければならない
     const tmplVarM = /([\w$]+)\s*=\s*$/.exec(
         code.substring(Math.max(0, tmplIdx - 200), tmplIdx));
     if (!tmplVarM) {
@@ -767,13 +797,13 @@ function patchServiceAutolaunch() {
     const tmplRefRe = new RegExp(
         '(?<![\\w$.])' + escapeRegExp(tmplVarM[1]) + '(?![\\w$])');
 
-    // Locate the retry function among the `async function`s after the
-    // template (bounded scan: 5 candidates within 8000 chars): its
-    // brace-matched body must reference the template const AND hold
-    // an ENOENT check, and exactly one candidate may qualify — so a
-    // later function with its own ENOENT/for/delay/Error shape can
-    // never be chosen when the real retry loop changes. extractBlock()
-    // confines every later search to the chosen body.
+    // テンプレートより後のasync functionから再試行関数を特定する
+    // (走査は8000文字以内の5候補まで)
+    // 波括弧の対応で取り出した本体が、テンプレート定数の参照と
+    // ENOENTの判定の両方を持ち、該当する候補が1つのみでなければならない
+    // これにより、本物の再試行ループが変わった場合でも、独自の
+    // ENOENT/for/待機/Errorの形を持つ後方の関数が選ばれることはない
+    // extractBlock()で、以降の検索は全て選んだ本体内に限定される
     const fnRe =
         /async\s+function\s+([$\w]+)\s*\(\s*[$\w]+\s*,\s*[$\w]+\s*\)\s*\{/g;
     fnRe.lastIndex = tmplIdx;
@@ -804,15 +834,15 @@ function patchServiceAutolaunch() {
             ' after service-error template');
         return true;
     }
-    // First `{` after the function start is the body open (the
-    // two-arg minified signature holds no braces); every absolute
-    // index below derives from it.
+    // 関数の開始後の最初の{が本体の開きである
+    // (minifyされた2引数のシグネチャは波括弧を含まない)
+    // 以降の絶対位置は全てこの位置を基準にする
     const bodyStart = code.indexOf('{', fnStart);
 
-    // Structural verification inside the body: exactly one ENOENT
-    // check, exactly one single-arg delay trailing it, a retry
-    // for-loop, and a throw..Error(..). Anything else WARNs and
-    // skips WITHOUT writing.
+    // 本体内の構造を検証する: ENOENTの判定が1つのみ、
+    // その後ろに引数1つの待機が1つのみ、再試行のforループ、
+    // throw..Error(..)
+    // それ以外の形の場合は警告し、書き込まずにスキップする
     const enoentHits = fnBody.match(/"ENOENT"/g) || [];
     const delayHits = fnBody.match(new RegExp(delayPat, 'g')) || [];
     const delayRel = new RegExp(delayPat).exec(fnBody);
@@ -828,7 +858,7 @@ function patchServiceAutolaunch() {
         return true;
     }
 
-    // Step 1: expand the ENOENT check (scoped to the verified body).
+    // 手順1: ENOENTの判定を拡張する (検証済みの本体内に限定する)
     if (step1Done) {
         console.log('  ENOENT/ECONNREFUSED expansion already applied');
         alreadyCount++;
@@ -849,13 +879,13 @@ function patchServiceAutolaunch() {
         patchCount++;
     }
 
-    // Step 2: inject auto-launch before the retry delay.
+    // 手順2: 再試行の待機の直前に自動起動を注入する
     if (step2Done) {
         console.log('  Service daemon auto-launch already applied');
         alreadyCount++;
     } else {
-        // Re-extract the body: step 1 shifted indices, while the
-        // function start precedes any edit.
+        // 本体を取り出し直す
+        // 手順1で位置がずれたが、関数の開始位置はどの編集よりも前にある
         const fnBody2 = extractBlock(code, fnStart, '{');
         if (!fnBody2) {
             console.log('  WARNING: Could not re-parse VM retry' +
@@ -881,44 +911,46 @@ if (!patchServiceAutolaunch()) {
 }
 
 // ============================================================
-// Patch 6b: Extend auto-reinstall delete list (issue #408)
-// Anchor: the dynamic {file,origin} list built from the version
-// manifest —
+// Patch 6b: 自動再インストールの削除対象を追加する (issue #408)
+// アンカー: バージョンのマニフェストから作成する{file,origin}の動的リスト
 //   function dXr(){let e=aJ().map((e=>({file:e.name,
 //     origin:`.${e.name}.origin`})));
 //     return(process.platform==="darwin"||
 //       process.platform==="linux")&&e.push({file:CYr}),e}
-// 18.35363.2 appends further platform-guarded pushes after the
-// efivars one (`,process.platform==="win32"&&e.push({file:dyc})`);
-// the trailing-push group of dynListRe accepts optional
-// `process.platform==="x"&&` / `(a||b)&&` guards in front of
-// `LIST.push(...)` and injects our two entries just before the final
-// `,LIST}` (the guarded win32 push stays untouched).
-// (aJ()=manifest files for the platform, CYr="efivars.fd"; fXr()
-// deletes each entry's file+origin but still preserves
-// sessiondata.img and the per-file compressed cache `${name}.zst`).
+// 18.35363.2は、efivarsのpushの後ろに、プラットフォームで条件付けた
+// pushを追加している (,process.platform==="win32"&&e.push({file:dyc}))
+// 動的リストの正規表現にある末尾のpush群は、LIST.push(...)の前の
+// process.platform==="x"&&や(a||b)&&の条件を任意で受け付け、
+// 最後の,LIST}の直前に2つの項目を注入する
+// (条件付きのwin32のpushは変更しない)
+// (aJ()はプラットフォーム向けのマニフェストのファイル、CYrは"efivars.fd"
+// fXr()は各項目のfileとoriginを削除するが、sessiondata.imgと
+// ファイルごとの圧縮キャッシュ${name}.zstは残す)
 //
-// Upstream preserves sessiondata.img and rootfs.img.zst across
-// auto-reinstall to avoid re-download. On 1.2773.0, preserving
-// them puts the daemon into an unstartable state that persists
-// across app restarts and OS reboots. The #408 failure mode is
-// still structurally present (fXr() preserves both; the bundle-present
-// probe oXr() treats a stray sessiondata.img as bundle evidence),
-// so the dynamic list gets the same two entries: sessiondata.img
-// mirrors the origin-less CYr push (it is not manifest-tracked),
-// rootfs.img.zst carries its `.zst.origin` marker (Gq). Trade-off:
-// next startup re-downloads/re-extracts these files. This only runs
-// on the auto-reinstall path (already in a failed state), so biasing
-// toward recovery over re-download avoidance is correct.
+// 上流は再ダウンロードを避けるため、自動再インストールでも
+// sessiondata.imgとrootfs.img.zstを残す
+// 1.2773.0では、これらを残すとデーモンが起動できない状態になり、
+// アプリの再起動やOSの再起動をしても解消しない
+// #408の不具合は構造上今も残っている
+// (fXr()は両方を残し、バンドル有無を調べるoXr()は残ったsessiondata.imgを
+// バンドルの存在の根拠と扱う)
+// そのため動的リストに同じ2項目を追加する
+// sessiondata.imgはoriginを持たないCYrのpushと同じ形にする
+// (マニフェストの管理対象ではないため)
+// rootfs.img.zstは自身の.zst.originの目印 (Gq) を持つ
+// 代償として、次回の起動でこれらのファイルを再ダウンロード/再展開する
+// この処理は自動再インストールの経路 (すでに失敗した状態) でのみ
+// 実行されるため、再ダウンロードの回避より復旧を優先するのが妥当である
 // ============================================================
-// The dynamic list function and its pushes are shared with the strict
-// check below. An entry counts only as an unguarded `,LIST.push(...)`:
-// a platform-guarded push (e.g. `process.platform==="win32"&&`) never
-// runs on Linux, so it must not be taken as "already deletes it".
+// 動的リストの関数とそのpushは、後段の厳格な確認と共有する
+// 条件のない,LIST.push(...)の項目のみを数える
+// プラットフォームで条件付けたpush (例: process.platform==="win32"&&) は
+// Linuxでは実行されないため、「すでに削除している」とみなしてはならない
 const reinstallDynListRe = /function\s+([\w$]+)\s*\(\s*\)\s*\{\s*let\s+([\w$]+)\s*=\s*([\w$]+)\s*\(\s*\)\s*\.\s*map\s*\(\s*\(\s*([\w$]+)\s*=>\s*\(\s*\{\s*file\s*:\s*\4\s*\.\s*name\s*,\s*origin\s*:\s*`\.\$\{\s*\4\s*\.\s*name\s*\}\.origin`\s*\}\s*\)\s*\)\s*\)\s*;\s*return\s*\(\s*process\.platform\s*===\s*"darwin"\s*\|\|\s*process\.platform\s*===\s*"linux"\s*\)\s*&&\s*\2\s*\.\s*push\s*\(\s*\{\s*file\s*:\s*([\w$]+)\s*\}\s*\)((?:\s*,\s*(?:(?:process\s*\.\s*platform\s*===\s*"[\w]+"|\(\s*process\s*\.\s*platform\s*===\s*"[\w]+"(?:\s*\|\|\s*process\s*\.\s*platform\s*===\s*"[\w]+")*\s*\))\s*&&\s*)?\2\s*\.\s*push\s*\([^)]*\))*)\s*,\s*\2\s*\}/;
 const reinstallSessionPush = 'file\\s*:\\s*"sessiondata\\.img"';
 const reinstallZstPush = 'file\\s*:\\s*"rootfs\\.img\\.zst"\\s*,\\s*' +
     'origin\\s*:\\s*"\\.rootfs\\.img\\.zst\\.origin"';
+/** @brief listVarへentryを条件なしでpushする式に一致する正規表現を作成する */
 function reinstallPushRe(listVar, entry) {
     return new RegExp('[,;{]\\s*' + escapeRegExp(listVar) +
         '\\s*\\.\\s*push\\s*\\(\\s*\\{\\s*' + entry + '\\s*\\}\\s*\\)');
@@ -928,10 +960,10 @@ function reinstallPushRe(listVar, entry) {
     if (!dynMatch) {
         console.log('  WARNING: Could not find reinstall file list');
     } else {
-        // Inspect the target list function itself (not the whole
-        // file): an unrelated sessiondata push elsewhere must not
-        // mask a missing entry here, and a partial application
-        // must add only what is missing.
+        // ファイル全体ではなく、対象のリスト関数自体を調べる
+        // 他の場所にある無関係なsessiondataのpushによって、
+        // この関数の項目の欠落が隠れてはならない
+        // 一部のみ適用済みの場合は、不足分のみを追加する
         const fnText = dynMatch[0];
         const listVar = dynMatch[2];
         const absStart = dynMatch.index;
@@ -979,27 +1011,29 @@ function reinstallPushRe(listVar, entry) {
 }
 
 // ============================================================
-// Patch 9: Copy smol-bin VHDX on Linux
-// The win32 block copies smol-bin then calls _.configure()
-// (Windows HCS setup) which causes "Request timed out" on
-// Linux (#315). Inject a separate Linux block after the win32
-// block that only does the smol-bin copy, reusing the exact
-// upstream copy statements so no call shape has to be
-// reconstructed from minified names (#344).
+// Patch 9: LinuxでsmolbinのVHDXをコピーする
+// win32のブロックはsmol-binをコピーした後に_.configure()
+// (Windows HCSの設定) を呼び出すが、Linuxでは"Request timed out"になる
+// (#315)
+// win32のブロックの後ろに、smol-binのコピーのみを行うLinux向けの
+// ブロックを注入する
+// 上流のコピー文をそのまま再利用するため、minifyされた名前から
+// 呼び出しの形を組み立て直す必要がない (#344)
 // ============================================================
 {
-    // Idempotency: key on the fork's OWN injected log ("…to bundle
-    // (Linux)"), NOT the generic "[VM:start] Copying smol-bin" string
-    // — upstream may ship its own (win32-gated) smol-bin copy that
-    // emits the latter, which would falsely report "already present".
+    // 冪等性の判定: 本プロジェクトが注入するログ ("…to bundle (Linux)")
+    // を基準にする
+    // 汎用の"[VM:start] Copying smol-bin"は基準にしない
+    // 上流がwin32限定のsmol-binコピーを持ち、後者を出力する可能性があり、
+    // 「すでに存在する」と誤って報告するため
     if (code.includes('.vhdx to bundle (Linux)')) {
         console.log('  Linux smol-bin copy block already present');
         alreadyCount++;
     } else {
         const anchorIdx = code.indexOf(
             '"[VM:start] Windows VM service configured"');
-        // Upstream logs only the result of the copy, so the startup
-        // step name set right before it is the anchor.
+        // 上流はコピーの結果のみをログ出力するため、その直前に設定される
+        // 起動手順名をアンカーにする
         const copyIdx = anchorIdx === -1
             ? -1
             : code.lastIndexOf('"copy_smol_bin"', anchorIdx);
@@ -1009,9 +1043,9 @@ function reinstallPushRe(listVar, entry) {
         const winIfStart = winCondition === -1
             ? -1
             : code.lastIndexOf('if(', winCondition);
-        // Start parsing at the platform condition. The latest enclosing
-        // if() logs a template literal before that condition, whose
-        // template braces would otherwise be mistaken for the block open.
+        // プラットフォーム条件の位置から解析を始める
+        // 直近の外側のif()は条件より前でテンプレートリテラルを
+        // ログ出力しており、その波括弧がブロックの開きと誤認されるため
         const winBlock = winIfStart === -1 || winCondition - winIfStart >= 250
             ? null
             : extractBlock(code, winCondition, '{');
@@ -1025,11 +1059,11 @@ function reinstallPushRe(listVar, entry) {
             const configureStart = configureMatch
                 ? copyOffset + configureMatch.index
                 : -1;
-            // The copy statement `let ..;if(COND){..}else Q.warn(`..`);`
-            // ends where the else call ends, NOT at the first
-            // `X.configure&&`: `D6="post_download_setup",await C,` sits
-            // between them, and copying that comma expression into the
-            // Linux block yields `await C,}` (SyntaxError).
+            // コピー文let ..;if(COND){..}else Q.warn(`..`);は、最初の
+            // X.configure&&ではなく、elseの呼び出しが終わる位置で終わる
+            // 両者の間にはD6="post_download_setup",await C,があり、
+            // このカンマ式までLinux向けのブロックへコピーすると
+            // await C,}になる (SyntaxError)
             let copyEnd = -1;
             const ifStart = winBlock.lastIndexOf('if(', copyOffset);
             if (declStart !== -1 && ifStart > declStart) {
@@ -1042,9 +1076,10 @@ function reinstallPushRe(listVar, entry) {
                     : null;
                 if (ifBody !== null) {
                     const elseStart = condEnd + ifBody.length;
-                    // The else call must start with a plain callee chain
-                    // (`Q.warn`); otherwise the search for '(' could skip
-                    // over `;` into later statements, so fail closed.
+                    // elseの呼び出しは単純な呼び出し先の連なり (Q.warn) で
+                    // 始まる必要がある
+                    // そうでない場合、'('の検索が;を越えて後続の文へ進む
+                    // 可能性があるため、安全側に倒して失敗にする
                     const elseHead =
                         /^\s*else\s+[$\w]+(?:\s*\.\s*[$\w]+)*\s*(?=\()/
                             .exec(winBlock.substring(elseStart));
@@ -1064,8 +1099,8 @@ function reinstallPushRe(listVar, entry) {
                     .replace(
                         /\[VM:start\] (smol-bin\.\$\{[$\w]+\}\.vhdx):/,
                         '[VM:start] Copying $1 to bundle (Linux):');
-                // The rewritten log is what a second run looks for, so
-                // a copy without it must not be inserted.
+                // 2回目の実行は書き換え後のログを探すため、
+                // そのログのないコピーは挿入してはならない
                 if (copyCode.includes('.vhdx to bundle (Linux):')) {
                     const insertPos = blockStart + winBlock.length;
                     code = code.substring(0, insertPos) +
@@ -1086,14 +1121,16 @@ function reinstallPushRe(listVar, entry) {
 }
 
 // ============================================================
-// Patch 10: Register quit handler for cowork daemon cleanup
-// The upstream vm-shutdown handler uses a Swift addon unavailable
-// on Linux. Register our own to SIGTERM the daemon on app quit.
+// Patch 10: Coworkデーモンを後始末する終了ハンドラーを登録する
+// 上流のvm-shutdownハンドラーは、Linuxでは利用できないSwiftアドオンを
+// 使用する
+// アプリ終了時にデーモンへSIGTERMを送る独自のハンドラーを登録する
 //
-// 15秒待っても終了しなければSIGKILLを送る。KVMの停止は、通常でも
-// ゲストの終了待ち10秒とQEMUの終了待ち3秒を要するため、それより長くする。
+// 15秒待機しても終了しなければSIGKILLを送る
+// KVMの停止は、通常でもゲストの終了待機10秒とQEMUの終了待機3秒を
+// 要するため、それより長くする
 // PIDではなくChildProcessを使用するので、デーモンの終了後にPIDが
-// 再利用されても、無関係なプロセスには送られない。
+// 再利用されても、無関係なプロセスには送られない
 // ============================================================
 {
     if (code.includes('cowork-linux-daemon-shutdown')) {
@@ -1143,10 +1180,11 @@ function reinstallPushRe(listVar, entry) {
     }
 }
 
-// Every required sub-patch must have matched (freshly applied or already
-// present) before anything is written: a warning in an auto-tagged build
-// reaches nobody, and a partially patched Cowork module can leave the
-// device shell offline while the rest of the bundle looks healthy (#965).
+// 何かを書き込む前に、必須のサブパッチは全て一致していなければならない
+// (今回適用したもの、または適用済みのもの)
+// 自動タグ付けのビルドの警告は誰にも届かず、部分的にパッチされた
+// Coworkモジュールは、バンドルの他の部分が正常に見えても
+// デバイスシェルをオフラインのままにする可能性がある (#965)
 const missing = [];
 const requirePatch = (label, present) => {
     if (!present) missing.push(label);
@@ -1165,8 +1203,8 @@ requirePatch('Patch 3 (socket path)',
     code.includes('process.platform==="linux"?(process.env.XDG_RUNTIME_DIR||"/tmp")+"/cowork-vm-service.sock":"'));
 requirePatch('Patch 3b (socket identity)',
     code.includes('_cdd_vs_fs=require("fs")'));
-// Upstream ships a complete Unix VM manifest and maps Linux to it.
-// Patch 1c blocks both download entry points, so it is never fetched.
+// 上流は完全なUnix向けVMマニフェストを同梱し、Linuxをそれに対応付ける
+// Patch 1cがダウンロードの2つの起点を遮断するため、取得されることはない
 requirePatch('Patch 4 (bundle manifest)',
     code.includes('case"linux":return"unix"'));
 requirePatch('Patch 4b (getDownloadStatus)',
@@ -1214,7 +1252,7 @@ COWORK_PATCH
 # @global node_pty_build_dir (本関数で設定する) npmで導入する作業ディレクトリ
 # @global node_pty_native_rel (本関数で設定する) 配置したネイティブバイナリの相対パス
 # @note ネイティブバイナリが見つからない場合は、端末機能のない
-#       パッケージを作らないよう1で終了する
+#       パッケージを作成しないよう1で終了する
 # @note 終了時はapp_staging_dirへ移動したままにする
 #
 install_node_pty() {
@@ -1230,10 +1268,10 @@ install_node_pty() {
 		*) pty_target_arch='' ;;
 	esac
 
-	# アプリ自身がoptionalDependenciesで宣言しているリリースを入れる
+	# アプリ自身がoptionalDependenciesで宣言しているリリースを導入する
 	# 1.2.0-beta.18は上流がビルドした
 	# prebuilds/linux-<arch>/pty.nodeを同梱している
-	# npmのlatest (1.1.0)はWindowsとmacOS向けしか持たず
+	# npmのlatest (1.1.0) はWindowsとmacOS向けしか持たず
 	# node-gypでのビルドが必要になる
 	# このバージョンはバンドルのoptionalDependenciesにある
 	# node-ptyの指定と揃えておく
@@ -1253,7 +1291,7 @@ install_node_pty() {
 	# すべてのパッケージでポリシーを迂回してしまう
 	# node-ptyのインストール時フックは
 	# node scripts/prebuild.js || node-gyp rebuildであり
-	# npmがこれを止めるとpty.nodeが作られず
+	# npmがこのフックを止めるとpty.nodeが作成されず
 	# 端末機能のないパッケージができあがる
 	# Linuxで関係するフックはこのinstallスクリプトのみで
 	# (scripts/post-install.jsはWindows以外ではSKIPPEDで終わる)
@@ -1276,7 +1314,7 @@ install_node_pty() {
 	# 対象のアーキテクチャを選び、別のlinux-*へは決して
 	# フォールバックしない (別アーキテクチャのバイナリを同梱してしまう)
 	# 後段のfinalize_app_asarで警告が出るのを待機せず、ここで止める
-	# ネイティブバイナリが無いまま進むと
+	# ネイティブバイナリがないまま進むと
 	# 端末機能のないパッケージができあがるため
 	local pty_native_rel="prebuilds/linux-$pty_target_arch"
 	if [[ -z $pty_target_arch || ! -f $pty_src_dir/$pty_native_rel/pty.node ]]; then
@@ -1289,23 +1327,22 @@ install_node_pty() {
 
 	echo 'Copying node-pty JavaScript files into app.asar.contents...'
 	# Linux向けを配置する前に、上流が展開したnode-ptyを消す
-	# Windows版インストーラのapp.asarには、Windows用のバイナリ
+	# Windows向けインストーラのapp.asarには、Windows用のバイナリ
 	# (winpty.dll、winpty-agent.exe、Windows向けbuild/Release/*.node)
 	# を含むnode-ptyが入っている
-	# 上書きするのみでは
-	# Windows用のバイナリがasarの中に残る
-	# すると利用者がasar listで中身を見たときにPE32+として現れ
+	# 上書きするのみでは、Windows用のバイナリがasarの中に残る
+	# すると利用者がasar listで中身を見た時にPE32+として現れ
 	# 不要なrequire()でElectronが遅延展開して/tmpも汚す (#401)
 	rm -rf "$app_staging_dir/app.asar.contents/node_modules/node-pty"
 	mkdir -p "$app_staging_dir/app.asar.contents/node_modules/node-pty" || exit 1
-	# --no-preserve=modeを付けて、ステージング先の既定のモードで作る
+	# --no-preserve=modeを付けて、ステージング先の既定のモードで作成する
 	cp -r --no-preserve=mode "$pty_src_dir/lib" \
 		"$app_staging_dir/app.asar.contents/node_modules/node-pty/" || exit 1
 	cp --no-preserve=mode "$pty_src_dir/package.json" \
 		"$app_staging_dir/app.asar.contents/node_modules/node-pty/" || exit 1
 	# ネイティブバイナリを配置しておくと
-	# asar pack --unpack '**/*.node' が.unpackedの項目を正しく作る
-	# 置かないとマニフェストにnode-ptyの項目が無く
+	# asar pack --unpack '**/*.node'が.unpackedの項目を正しく作成する
+	# 置かないとマニフェストにnode-ptyの項目がなく
 	# Electronがasarから.unpackedへの読み替えを行わないため
 	# app.asar.unpackedにファイルがあっても
 	# require('../<dir>/pty.node')はMODULE_NOT_FOUNDで失敗する
@@ -1316,7 +1353,7 @@ install_node_pty() {
 	# 上流がunpacked側に置くnode-ptyはWindows専用である
 	# (conpty/OpenConsole.exe、conpty.dll等)
 	# asar側を差し替えた後に残すと、finalize_app_asarの詰め直し検査が
-	# app.asar.contentsに無いファイルとして中断する
+	# app.asar.contentsにないファイルとして中断する
 	rm -rf -- "$app_staging_dir/app.asar.unpacked/node_modules/node-pty" \
 		|| exit 1
 	echo "node-pty $pty_native_rel staged (will be unpacked during asar pack)"

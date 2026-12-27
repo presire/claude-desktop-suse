@@ -8,20 +8,20 @@
 # メタ情報を入れ、appimagetoolで1つのAppImageにまとめる
 # AppImageは公開しないため、更新情報は埋め込まない
 #
-# 使い方 : appimage.sh <version> <architecture> <work_dir> <app_staging_dir>
+# 使い方: appimage.sh <version> <architecture> <work_dir> <app_staging_dir>
 #          <package_name>
-# 終了コード : 0 = AppImageを生成できた、1 = 引数不正または生成の失敗
+# 終了コード: 0: AppImageを生成できた、1: 引数不正または生成の失敗
 #
 
 # メインスクリプトから受け取る引数
 version="$1"
 architecture="$2"
-work_dir="$3"           # 作業ディレクトリの最上位 (例 : ./build)
+work_dir="$3"           # 作業ディレクトリの最上位 (例: ./build)
 app_staging_dir="$4"    # アプリ一式を用意したディレクトリ
 package_name="$5"
 
-# 版番号はAppRunの--versionの即時応答に入るため、
-# 不正な値はパッケージを作る前に弾いて上流で止める
+# バージョンはAppRunの--versionの即時応答に入るため、
+# 不正な値はパッケージを作成する前に弾いて上流で止める
 if [[ -z $version || ! $version =~ ^[0-9]+(\.[0-9]+)+(-[0-9]+(\.[0-9]+)*)?$ ]]; then
 	echo "Error: invalid build version '$version'" >&2
 	echo 'Expected a non-empty version starting with a digit' >&2
@@ -37,7 +37,7 @@ echo "Package Name: $package_name"
 
 component_id='io.github.presire.claude-desktop-suse'
 # AppDirの配置先を決める
-# AppImage内部のパスは慣習どおり/usr/libを使い、
+# AppImage内部のパスは慣習どおり/usr/libを使用し、
 # SUSEホストの/usr/lib64とは独立に扱う
 appdir_path="$work_dir/${component_id}.AppDir"
 rm -rf "$appdir_path"
@@ -47,7 +47,7 @@ mkdir -p "$appdir_path/usr/share/icons/hicolor/256x256/apps" || exit 1
 mkdir -p "$appdir_path/usr/share/applications" || exit 1
 
 echo 'Staging application files into AppDir...'
-# Electronのディレクトリ構成を先に作るため、node_modulesから複製する
+# Electronのディレクトリ構成を先に作成するため、node_modulesから複製する
 if [[ -d $app_staging_dir/node_modules ]]; then
 	echo 'Copying node_modules from staging to AppDir...'
 	cp -a "$app_staging_dir/node_modules" "$appdir_path/usr/lib/" || exit 1
@@ -89,27 +89,27 @@ echo 'Creating AppRun script...'
 cat > "$appdir_path/AppRun" << 'EOF'
 #!/usr/bin/env bash
 
-# Find the location of the AppRun script
+# AppRunスクリプトの場所を調べる
 appdir=$(dirname "$(readlink -f "$0")")
 
-# Source shared launcher library
+# 共有ランチャーライブラリを読み込む
 source "$appdir/usr/lib/claude-desktop/launcher-common.sh"
 
-# Handle --doctor flag before anything else
+# 他の処理より先に--doctorフラグを処理する
 if [[ "${1:-}" == '--doctor' ]]; then
 	electron_path="$appdir/usr/lib/node_modules/electron/dist/electron"
 	run_doctor "$electron_path" 'appimage'
 	exit $?
 fi
 
-# --version fast path: print stamped version and exit 0 before any
-# logging, display detection, D-Bus/sandbox, or Electron launch.
+# --versionの高速パス: 記録されたバージョンを表示し、終了コード0で終了する
+# ログ出力、ディスプレイ検出、D-Bus/サンドボックス、Electronの起動より前に処理する
 if [[ "${1:-}" == '--version' ]]; then
 	echo '@@PACKAGE_NAME@@ @@VERSION@@'
 	exit 0
 fi
 
-# Setup logging and environment
+# ログ出力と環境を準備する
 setup_logging || exit 1
 setup_electron_env
 cleanup_replaced_desktop_ui
@@ -122,33 +122,34 @@ heal_file_manager_entries "${APPIMAGE:-}" \
 	"$appdir/usr/share/icons/hicolor/256x256/apps/io.github.presire.claude-desktop-suse.png"
 backup_user_config
 
-# Detect display backend
+# ディスプレイバックエンドを検出する
 detect_display_backend
 ensure_portal_app_id_entry "${APPIMAGE:-}" 'io.github.presire.claude-desktop-suse' \
 	'io.github.presire.claude-desktop-suse'
 
-# Log startup info
+# 起動情報を記録する
 log_message '--- Claude Desktop AppImage Start ---'
 log_message "Timestamp: $(date)"
 log_message "Arguments: $@"
 log_message "APPDIR: $appdir"
 log_session_env
 
-# Path to the bundled Electron executable. It auto-loads
-# resources/app.asar; passing the path again reaches the app as a file
-# to open (claude-desktop-debian #696/#700).
+# 同梱するElectron実行ファイルのパス
+# Electronはresources/app.asarを自動で読み込むため、
+# このパスを再度渡すと開くファイルとしてアプリに届く (claude-desktop-debian #696/#700)
 electron_exec="$appdir/usr/lib/node_modules/electron/dist/electron"
 
-# Build electron args (appimage mode probes the user-namespace sandbox
-# and adds --no-sandbox only when it cannot start)
+# Electronの引数を組み立てる (appimageモードはユーザー名前空間のサンドボックスを調べ、
+# 起動できない場合のみ--no-sandboxを追加する)
 build_electron_args 'appimage'
 
-# Change to HOME directory before launching Electron to avoid CWD permission issues
+# CWDの権限問題を避けるため、Electronを起動する前にHOMEディレクトリへ移動する
 cd "$HOME" || exit 1
 
-# Execute Electron. AppRun stays alive as Electron's parent so it can
-# filter output into the log and reap Cowork/helper processes the app
-# leaves behind; the FUSE mount is held until that cleanup finishes.
+# Electronを実行する
+# AppRunはElectronの親として常駐し、出力をログへ絞り込み、
+# アプリが残したCoworkやヘルパープロセスを回収する
+# FUSEマウントはこの後片付けが終わるまで保持される
 log_message "Executing: $electron_exec ${electron_args[*]} $*"
 run_electron_and_cleanup "$electron_exec" "${electron_args[@]}" "$@"
 EOF
@@ -180,7 +181,7 @@ echo 'Bundled desktop entry created and copied to usr/share/applications/'
 
 # アイコンを複製する
 echo 'Copying icons...'
-# icotoolが付ける画像の番号はリリースごとに変わるためサイズだけで照合する
+# icotoolが付ける画像の番号はリリースごとに変わるためサイズのみで照合する
 icon_source_path="$work_dir/claude_*_256x256x32.png"
 for candidate in "$work_dir"/claude_*_256x256x32.png; do
 	[[ -f $candidate ]] && icon_source_path="$candidate" && break
@@ -257,7 +258,7 @@ EOF
 echo "AppStream metadata created at $appdata_file"
 
 # appimagetoolは内部でappstream-glibのappstream-utilも動かし、
-# こちらはAppStreamの参照実装が許す<icon>を受け付けない
+# appstream-utilはAppStreamの参照実装が許す<icon>を受け付けない
 # ("<icon> not allowed in desktop appdata")
 # そのためappstreamcliで先に検証し、appimagetool側の検査は下で切る
 if command -v appstreamcli &> /dev/null; then
@@ -273,7 +274,7 @@ fi
 # appimagetoolはパッケージの対象アーキテクチャではなく、
 # 実行するホストのアーキテクチャで動くネイティブバイナリなので、
 # uname -mで厳密に選ぶ
-# 対象アーキテクチャは後で埋め込むARCHと実行用ランタイムにだけ使う
+# 対象アーキテクチャは後で埋め込むARCHと実行用ランタイムにのみ使用する
 host_arch=$(uname -m)
 case "$host_arch" in
 	x86_64|aarch64) ;;
@@ -302,7 +303,7 @@ TYPE2_RUNTIME_SHA256_AARCH64='00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6
 # @param $1 取得元のURL
 # @param $2 保存先のパス
 # @param $3 期待するSHA-256
-# @return 0 = 検証済みのファイルがある、1 = 取得または検証に失敗した
+# @return 0: 検証済みのファイルがある、1: 取得または検証に失敗した
 # @note ハッシュが一致しないファイルは削除してから失敗を返すため、
 #       壊れた取得物が次のビルドで再利用されることはない
 #
@@ -332,13 +333,13 @@ appimagetool_path=''
 
 # まずシステムのPATHを探す
 # ランタイムは下で--runtime-fileにより差し替えるため、
-# ローカルのツールでもlibfuse2不要のAppImageを作れる
+# ローカルのツールでもlibfuse2不要のAppImageを作成できる
 if command -v appimagetool &> /dev/null; then
 	appimagetool_path=$(command -v appimagetool)
 	echo "Found appimagetool in PATH: $appimagetool_path"
 fi
 
-# 見つからない場合はホストのアーキテクチャ向けの固定版を使う
+# 見つからない場合はホストのアーキテクチャ向けの固定バージョンを使用する
 # 名前にバージョンを含めることで、--clean noのビルドが
 # 古いAppImageKitの取得物を再利用しない
 if [[ -z $appimagetool_path ]]; then
@@ -362,7 +363,7 @@ export APPIMAGE_EXTRACT_AND_RUN=1
 # 複製元のモードをそのまま引き継ぐため、厳しいumaskのビルドでは
 # ディレクトリが0700のまま残ることがある
 # mksquashfsはその値をそのまま記録するので、後からAppImageを起動した
-# 利用者はapp.asar.unpacked/へ入れず、
+# 利用者はapp.asar.unpacked/へアクセスできず、
 # Coworkのデーモン自動起動が黙って失敗する
 # (起動の可否はfs.existsSync()で判定している)
 # 既定はディレクトリと実行ファイルが755、それ以外が644
@@ -378,7 +379,7 @@ output_path="$work_dir/$output_filename"
 # ARCHはファイル名のamd64/arm64ではなく、
 # uname形式の対象アーキテクチャ (x86_64/aarch64) を入れる
 # appimagetoolは自分に同梱されたランタイム (ホストのアーキテクチャ) を
-# 必ず埋め込むため、対象アーキテクチャ向けの固定版type2ランタイムを
+# 必ず埋め込むため、対象アーキテクチャ向けに固定したtype2ランタイムを
 # --runtime-fileで押し込む
 case "$architecture" in
 	amd64)

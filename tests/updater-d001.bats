@@ -5,16 +5,16 @@
 # @brief Linuxで自動更新と更新メタデータの取得を止めるパッチ (D-001) の検証
 #
 # 現行のバンドルには、自動更新の有効判定、更新チェックの入口、
-# 更新メタデータの取得という3つの経路がある。Linuxには更新経路が無いため、
-# すべてを早期returnで塞ぐ。1つでも塞ぎ漏らすと、起動時や手動チェックで
-# net.fetchが走る。
+# 更新メタデータの取得という3つの経路がある
+# Linuxには更新経路が無いため、すべてを早期returnで塞ぐ
+# 1つでも塞ぎ漏らすと、起動時や手動チェックでnet.fetchが走る
 #
 # ビルドはacornを必須にするため、acornの経路を検証する
 #
 # 確認する性質は次のとおり
 #
 #   * 3か所すべてを、minifyされた識別子に依存せずに適用する
-#   * どれか1か所でもアンカーが無い、または曖昧なら、何も書き換えずに失敗する
+#   * どれか1か所でもアンカーが無い、または曖昧な場合は、何も書き換えずに失敗する
 #   * 2回目の実行でバイト列が変わらない
 #   * 適用後のコードを実行すると、Oz()はfalse、Hki()は"skipped"、
 #     gki()は{status:204,ok:false}を返し、net.fetchは一度も呼ばれない
@@ -58,10 +58,10 @@ teardown() {
 }
 
 #
-# @brief 3つの更新経路を持つ最小のバンドルを書く
+# @brief 3つの更新経路を持つ最小のバンドルを書き込む
 # @global TEST_TMP 書き込み先の一時ディレクトリ (参照のみ)
 # @global main_js 書き込むファイル (参照のみ)
-# @note 識別子は実際のminify名ではなく、パッチが構造だけで対象を決めることを示す
+# @note 識別子は実際のminify名ではなく、パッチが構造のみで対象を決めることを示す
 #
 write_updater_fixture() {
 	cat > "$main_js" << 'FIXTURE'
@@ -86,7 +86,7 @@ require_acorn_path() {
 
 @test "updater: a missing or ambiguous anchor fails closed without writing" {
 	require_acorn_path
-	# 3つ組 : ケース名、固定データを壊すsedの式、期待する診断
+	# 3つ組: ケース名、固定データを壊すsedの式、期待する診断
 	local -a cases=(
 		'missing Oz anchor'
 		's/process\.platform!=="win32")return u\.app\.isPackaged/process.platform!=="linux")return u.app.isPackaged/'

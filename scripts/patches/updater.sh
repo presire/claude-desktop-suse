@@ -3,7 +3,8 @@
 # @brief Linuxで自動更新と更新メタデータの取得を完全に止めるパッチ (D-001)
 #
 # Windowsの.nupkg由来のバンドルは、Linuxでも自動更新の判定と更新情報の
-# 取得を行う。Linux向けの更新経路は存在しないため、次の3か所を塞ぐ。
+# 取得を行う
+# Linux向けの更新経路は存在しないため、次の3か所を塞ぐ
 #
 #   1. 自動更新が有効かどうかの判定 (Oz)
 #      Linuxでは常に無効を返し、起動時の更新タイマー、モダンインストーラー
@@ -13,13 +14,14 @@
 #      autoUpdaterの呼び出しを止める
 #   3. 更新メタデータの取得 (gki)
 #      Linuxでは{status:204,ok:false}を返し、net.fetchによる更新情報の
-#      取得を一切行わない。204は呼び出し側で{kind:"none"}として扱われる
+#      取得を一切行わない
+#      204は呼び出し側で{kind:"none"}として扱われる
 #
-# 読み込み元 : build.sh
-# 参照するグローバル変数 : main_js、project_root、work_dir
-# 変更するグローバル変数 : なし
+# 読み込み元: build.sh
+# 参照するグローバル変数: main_js、project_root、work_dir
+# 変更するグローバル変数: なし
 #
-# @note minifyされた識別子は使わず、上流の文字列と構造だけをアンカーにする
+# @note minifyされた識別子は使用せず、上流の文字列と構造のみをアンカーにする
 # @note 3か所のどれかが一意に定まらない場合は、何も書き換えずに失敗する
 #
 
@@ -48,25 +50,26 @@ try {
 
 const linuxGuard = 'if(process.platform==="linux")';
 
-// 1. Oz(): 自動更新の有効判定。Linuxでは常に無効にする。
-//    上流はforceInstalledの判定の後で"win32以外ならapp.isPackaged"を返す。
-//    Linuxの早期returnは、そのwin32判定の直前ではなく、Oz()本体の先頭に
-//    置く。forceInstalledが真でもLinuxでは更新を有効にしないため。
-//    起動時の更新タイマーやメニュー項目はOz()を見る。
+// 1. Oz(): 自動更新の有効判定
+//    Linuxでは常に無効にする
+//    上流はforceInstalledの判定の後で"win32以外ならapp.isPackaged"を返す
+//    Linuxの早期returnはwin32判定の直前ではなく、Oz()本体の先頭に置く
+//    forceInstalledが真でもLinuxでは更新を有効にしないため
+//    起動時の更新タイマーやメニュー項目はOz()を見る
 const notInstalledMsg = '[updater] App is not installed, not enabling auto-updates';
 
-// 2. Hki(): 更新チェックの入口。エンタープライズポリシーのメッセージを
-//    含む非同期関数を探し、その先頭でLinuxを"skipped"にする。
-//    上流のメッセージ文字列はminifyされないため、識別子に依存しない。
-//    対象はメッセージを本体に含む関数そのものであり、引数の数は問わない。
+// 2. Hki(): 更新チェックの入口
+//    エンタープライズポリシーのメッセージを含む非同期関数を探し、その先頭でLinuxを"skipped"にする
+//    上流のメッセージ文字列はminifyされないため、識別子に依存しない
+//    対象はメッセージを本体に含む関数そのものであり、引数の数は問わない
 //    後方へ遡って直近の零引数async functionを選ぶと、既に閉じた別の
-//    関数(Vkiなど)を書き換えてしまうため、ASTで内包関係を確かめる。
+//    関数 (Vki等) を書き換えてしまうため、ASTで内包関係を確かめる
 const enterpriseMsg = '[updater] Skipping update check: auto-updates disabled by enterprise policy';
 
-// 3. gki(e): 更新メタデータの取得。1引数のasync関数が、本体で
-//    net.fetch(<builder>(e,"msix"),{cache:"no-store"})だけを返す形を構造で
-//    探す。引数名と"msix"、{cache:"no-store"}は完全一致で比べる。
-//    別のキーや値、キーの追加、変数、第3引数があれば一致させない。
+// 3. gki(e): 更新メタデータの取得
+//    1引数のasync関数が、本体でnet.fetch(<builder>(e,"msix"),{cache:"no-store"})のみを返す形を構造で探す
+//    引数名と"msix"、{cache:"no-store"}は完全一致で比べる
+//    別のキーや値、キーの追加、変数、第3引数があれば一致させない
 const gkiGuard = linuxGuard + 'return{status:204,ok:!1};';
 
 const isFunctionNode = (node) => node &&
@@ -194,8 +197,8 @@ const locate = (tree) => {
         const builder = args[0];
         if (!builder || builder.type !== 'CallExpression') return;
         if (builder.callee.type !== 'Identifier') return;
-        // 関数は引数をちょうど1つ(Identifier)だけ取り、本体は
-        // 「return net.fetch(...)」だけ、または適用済みのLinuxガード+return。
+        // 関数は引数をちょうど1つ (Identifier) のみ取り、本体は
+        // 「return net.fetch(...)」のみ、または適用済みのLinuxガード+return
         if (!fn.params || fn.params.length !== 1) return;
         const param = fn.params[0];
         if (param.type !== 'Identifier') return;

@@ -1,23 +1,23 @@
 #
 # @file patches/tray.sh
-# @brief トレイのアイコンとコンテキストメニューをLinuxで正しく動くようにする
+# @brief トレイのアイコンとコンテキストメニューをLinuxで正しく動かす
 #
 # トレイアイコンのPNG化、CLAUDE_TRAY_USE_DARK_ICONによる明暗の上書き、
 # Linuxでのコンテキストメニューの維持を扱う
 #
-# 読み込み元 : build.sh (patches/app-asar.shのパッチ段階から呼ばれる)
-# 参照するグローバル変数 : project_root、main_js
-# 変更するグローバル変数 : なし
+# 読み込み元: build.sh (patches/app-asar.shのパッチ段階から呼ばれる)
+# 参照するグローバル変数: project_root、main_js
+# 変更するグローバル変数: なし
 #
 
 #
 # @brief トレイアイコンの種類の指定を、LinuxではPNGにする
 # @global main_js (参照のみ)
-# @global project_root (参照のみ: 失敗したときに戻るディレクトリ)
+# @global project_root (参照のみ: 失敗した時に戻るディレクトリ)
 # @note 上流はトレイの種類を{flavor:"ico",safeIcon:...}の形でヘルパーに渡すため、
 #       Linuxでは既にあるPNGの分岐を選ぶ
 #       明暗はその分岐がTrayIconLinux-Dark.pngとTrayIconLinux.pngで選び分ける
-#       SUSE版の--darkは成果物の段階でファイルを差し替えるため
+#       SUSE向けの--darkは成果物の段階でファイルを差し替えるため
 #       (scripts/staging/icons.sh)、コードの変更は要らない
 #       適用済みなら何も変更せず、対象が1箇所に定まらない場合はビルドを止める
 #
@@ -29,9 +29,9 @@ const fs = require('fs');
 const p = process.env.INDEX_JS;
 let code = fs.readFileSync(p, 'utf8');
 
-// Only the flavor argument is rewritten; safeIcon stays as the caller
-// passed it, so the env override and the force-dark argument keep their
-// precedence.
+// flavor引数のみを書き換える
+// safeIconは呼び出し側が渡したまま残るため、環境変数による上書きと
+// force-dark引数は引き続き優先される
 const rawRe = /\{flavor:\s*[`'"]ico[`'"]\s*,\s*safeIcon\s*:/g;
 const patchedRe = /\{flavor:\s*process\.platform\s*===\s*"win32"\s*\?\s*"ico"\s*:\s*"png"\s*,\s*safeIcon\s*:/;
 
@@ -70,23 +70,23 @@ TRAY_FLAVOR_PATCH
 # @brief 上流のLinux向けトレイアイコンの三項演算子に
 #        CLAUDE_TRAY_USE_DARK_ICONを組み込む
 # @global main_js (参照のみ)
-# @global project_root (参照のみ: 失敗したときに戻るディレクトリ)
+# @global project_root (参照のみ: 失敗した時に戻るディレクトリ)
 # @stderr 対象が1箇所に定まらない場合のメッセージ
-# @return 0 = 適用した、または適用済み、1 = 失敗 (ビルドを止める)
+# @return 0: 適用した、または適用済み、1: 失敗 (ビルドを止める)
 # @note claude-desktop-debianの#604、#820、#987から移植した
 #       上流のデスクトップ環境の判定はkde、gnome、otherしか知らないため、
 #       Cinnamonの暗いパネルと明るいGTKテーマの組み合わせでは
 #       黒いTrayIconLinux.pngが選ばれてしまう
 #       ランチャーのsetup_tray_icon_envがこの環境変数をexportする
 #       値は3通りで、"1"はTrayIconLinux-Dark.png、"0"はTrayIconLinux.png、
-#       それ以外は上流の選択をそのまま使う
+#       いずれでもない場合は上流の選択をそのまま使用する
 #       読み取りはテーマの変更で再実行される選択関数の中にあるため、
 #       テーマの再構築をまたいでも効き続ける
 #       7.37095.0はnativeThemeを引数で受け取るため、テーマの式は
 #       n.shouldUseDarkColorsであり、electron変数のnativeThemeを
 #       前提にしない (#987)
 #       三項演算子の前にsafeIconの強制がある場合はその外側に残す
-#       (safeIconが真なら環境変数より優先される。Debianと同じ挙動)
+#       (safeIconが真なら環境変数より優先される、Debianと同じ挙動)
 #       三項演算子が見つからない場合や形が変わった場合は、
 #       ドキュメントで案内しているのに効かない状態を出荷しないよう、
 #       ビルドを失敗させる
@@ -102,17 +102,18 @@ let code = fs.readFileSync(indexJs, 'utf8');
 const flag = 'process.env.CLAUDE_TRAY_USE_DARK_ICON';
 const applied = flag + '==="1"||' + flag + '!=="0"&&(';
 
-// The retained prefix must END an expression, so its last token has to
-// be an allowlisted punctuator or `return`. A denylist would let
-// `await lt()` / `this.#lt()` through and splice into the middle of an
-// expression (the Debian #820 mispatch: p.process.env.CLAUDE_...).
-// `&` is absent on purpose: an `a&&` prefix would be absorbed by the
-// injected ||-chain. `||` is admitted because upstream ships
-// `e||<callee>()`; there "0" cannot override a truthy `e` (upstream's
-// own force-dark argument), which this patch cannot reach. A lone `|`
-// is a bitwise operator, and a `=` only counts as an assignment when no
-// `=!<>` precedes it: `===`, `!=`, `<=`, `>=` end a comparison operand,
-// so splicing after them changes the comparison's meaning.
+// 残す側の前置きは式の末尾でなければならないため、最後のトークンは
+// 許可リストの区切り記号かreturnである必要がある
+// 拒否リスト方式だとawait lt()やthis.#lt()を許してしまい、式の途中へ
+// 挿入してしまう (Debian #820の誤適用: p.process.env.CLAUDE_...)
+// &を除いているのは意図的で、a&&という前置きは注入した||の連鎖に
+// 吸収されてしまうため
+// ||を許可しているのは、上流がe||<callee>()を出力しているため
+// この形では"0"で真のe (上流自身のforce-dark引数) を上書きできないが、
+// このパッチではそこまで届かない
+// |単体はビット演算子であり、=は=!<>が前に無い場合のみ代入として扱う
+// ===、!=、<=、>=は比較のオペランドを終わらせるため、直後への挿入は
+// 比較の意味を変えてしまう
 const spliceSafe = i => {
     const tail = code.slice(0, i).replace(/\s+$/, '');
     return tail === '' ||
@@ -120,9 +121,10 @@ const spliceSafe = i => {
         /(?:^|[^\w$.])return$/.test(tail);
 };
 
-// Idempotency keys on the identifier-free injected prefix, and every
-// occurrence must start an expression: a copy glued to an identifier
-// means a prior run spliced mid-expression, i.e. a corrupt bundle.
+// 冪等性の判定は識別子を含まない注入済みの前置きで行い、出現箇所は
+// すべて式の先頭でなければならない
+// 識別子に直接つながったコピーがある場合は、以前の実行が式の途中へ
+// 挿入したことを意味し、バンドルが壊れている
 const seen = [];
 for (let i = code.indexOf(applied); i !== -1;
         i = code.indexOf(applied, i + 1)) {
@@ -141,12 +143,13 @@ if (seen.length) {
 
 // [safeIcon||]<callee>()==="gnome"||<theme>.shouldUseDarkColors
 //   ?"TrayIconLinux-Dark.png":"TrayIconLinux.png"
-// The callee accepts the bundler indirect-call shape ((0,i.oPe)()) and
-// a plain property chain (p.lt()); q() accepts any string delimiter
-// because minifiers re-emit literals as backtick templates.
-// The theme capture takes the whole dotted chain before
-// `.shouldUseDarkColors`, so 7.37095.0's `n` (nativeTheme passed as an
-// argument) and the older `a.nativeTheme` both keep their prefix.
+// calleeはバンドラーの間接呼び出しの形 ((0,i.oPe)()) と、単純な
+// プロパティの連鎖 (p.lt()) を受け付ける
+// q()があらゆる文字列の区切り文字を受け付けるのは、minifierが
+// リテラルをバッククォートのテンプレートとして再出力するため
+// テーマの捕捉は.shouldUseDarkColorsより前のドット区切りの連鎖全体を
+// 取るため、7.37095.0のn (引数で渡されるnativeTheme) と古い形の
+// a.nativeThemeはどちらも接頭辞を保つ
 const q = s => '[`"\']' + s + '[`"\']';
 const ternRe = new RegExp(
     String.raw`((?:\(0,\s*[\w$]+(?:\.[\w$]+)*\)|[\w$]+(?:\.[\w$]+)*))` +
@@ -170,8 +173,8 @@ if (!spliceSafe(m.index)) {
     process.exit(1);
 }
 
-// Built by concatenation so no `$` lands in a replace() pattern.
-// m[2] already carries the theme chain (n or a.nativeTheme).
+// $がreplace()のパターンに入らないよう連結で組み立てる
+// m[2]は既にテーマの連鎖 (nまたはa.nativeTheme) を持つ
 const cond = applied +
     m[1] + '()==="gnome"||' +
     m[2] + '.shouldUseDarkColors)';
@@ -232,27 +235,28 @@ _count_helper_clicks() {
 # @global main_js (参照のみ)
 # @global project_root (参照のみ)
 # @stderr アンカーの数が想定と違う場合のメッセージ
-# @return 0 = 完了 (適用済みの場合を含む)、1 = 適用できなかった (main_jsは変更しない)
+# @return 0: 完了 (適用済みの場合を含む)、1: 適用できなかった (main_jsは変更しない)
 # @note 上流は、トレイの使用量の行 (プランと使用率) を
 #       サーバー側のフラグで切り替える
-#       フラグが有効なときはコンテキストメニューを付けず、
+#       フラグが有効な時はコンテキストメニューを付けず、
 #       更新のたびにif(GATE()){…setContextMenu(null)…}を実行し、
 #       作成時もGATE()||(setContextMenu(MENU),…)で飛ばす
 #       メニューは"right-click"の処理からpopUpContextMenu()で表示し、
-#       そのときにバックグラウンドの使用量の取得が要求する
+#       その時にバックグラウンドの使用量の取得が要求する
 #       「トレイを開いた時刻」も記録する
 #       どちらもElectronではmacOSとWindows専用で、
 #       LinuxのStatusNotifierItemは空のdbusmenuしか公開しない
 #       そのため右クリックでは何も表示されず、取得も止まったままになる
 #       LinuxではsetContextMenuの2箇所でフラグの判定を飛ばし、
-#       上流の使用量の更新がメニューを付け続けるようにする
+#       上流の使用量の更新がメニューを付け続ける
 #       トレイを開いた記録は"click" (SNIのActivate、左クリック) の処理で行う
 #       上流は"click"の登録をヘルパー
 #       function HELPER(a,b){a.on("click",(()=>{…r():b()}))…}
 #       に置き、呼び出し側はHELPER(TRAY,(()=>{…})),TRAY.on("right-click",…)
-#       になる。コールバックbは判定の結果で呼ばれないことがあるため、
+#       になる
+#       コールバックbは判定の結果で呼ばれないことがあるため、
 #       記録はコールバックではなくヘルパー内の"click"の処理の先頭に入れ、
-#       どちらの分岐でも実行されるようにする
+#       どちらの分岐でも実行される
 #       ヘルパー名は"right-click"の直前の呼び出しから解決する
 #       全てのアンカー (ゲート2箇所、クリック、right-click) を確認してから
 #       作業用のコピーへ書き込み、検証後に1回で置き換える
@@ -276,7 +280,7 @@ patch_tray_linux_context_menu() {
 
 	# 使用量の行のフラグはサーバー側で決まるため、
 	# 書き換える対象は、メニューを外す処理と付け直す処理の2箇所
-	# トレイの変数名は、ゲートが有効なときにsetContextMenu(null)で
+	# トレイの変数名は、ゲートが有効な時にsetContextMenu(null)で
 	# 消す対象から解決する (適用済みの形にも一致させる)
 	mapfile -t gate_funcs < <(grep -zoP \
 		'if\s*\(\s*(?:'"$linux_off"')?\K[$\w]+(?=\s*\(\s*\)\s*\)\s*\{[^{}]{0,120}\.setContextMenu\s*\(\s*null\s*\))' \
@@ -313,7 +317,7 @@ patch_tray_linux_context_menu() {
 	clear_done=$(_count_tray_matches "$clear_done_re" "$index_js")
 	attach_done=$(_count_tray_matches "$attach_done_re" "$index_js")
 
-	# NUL区切りで読む : 整形された呼び出しは行をまたぐことがある
+	# NUL区切りで読む: 整形された呼び出しは行をまたぐことがある
 	mapfile -t -d '' mark_calls < <(grep -zoP \
 		'(?<![$\w.])'"$tray_re"'\s*\.\s*on\s*\(\s*"right-click"\s*,\s*\(?\s*\([^()]*\)\s*=>\s*\{\s*'"$gate_re"'\s*\(\s*\)\s*&&\s*\K[$\w]+\s*\(\s*\{[^{}]*\binteraction\s*:\s*!0[^{}]*\}\s*\)' \
 		"$index_js" | sort -zu)
@@ -330,7 +334,7 @@ patch_tray_linux_context_menu() {
 		helper_def_total=$(_count_tray_matches \
 			'(?<![$\w.])function\s+'"$helper_re"'\s*\(' "$index_js")
 		# ヘルパー本体の外へ探索が出ないよう、入れ子の{…}は
-		# 再帰パターンで丸ごと読み飛ばし、本体直下の登録だけを探す
+		# 再帰パターンで丸ごと読み飛ばし、本体直下の登録のみを探す
 		click_head_re='(?<![$\w.])function\s+'"$helper_re"'\s*\(\s*([$\w]+)\s*,\s*[$\w]+\s*\)\s*\{(?:[^{}]|(\{(?:[^{}]++|(?2))*\}))*?(?<![$\w.])\1\s*\.\s*on\s*\(\s*"click"\s*,\s*\(?\s*\([^()]*\)\s*=>\s*'
 		if [[ $helper_def_total -eq 1 ]]; then
 			click_total=$(_count_helper_clicks "$helper_re" "$index_js")
@@ -358,7 +362,7 @@ patch_tray_linux_context_menu() {
 		return 0
 	fi
 
-	# 記録済みのときは"right-click"の呼び出しを必要としない
+	# 記録済みの時は"right-click"の呼び出しを必要としない
 	mark_call=''
 	if [[ $click_done -ne 1 ]]; then
 		mark_call=${mark_calls[0]:-}

@@ -2,11 +2,11 @@
 # shellcheck disable=SC2016,SC2030,SC2031,SC2034,SC2154 # 文字列リテラルのスタブ、Batsはテストごとにサブシェルで動く、ASAR_BINとasar_binは解決処理とやり取りする
 #
 # @file verify-patches.bats
-# @brief ビルド後の静的検査スクリプト scripts/verify-patches.sh のテスト
+# @brief ビルド後の静的検査スクリプトscripts/verify-patches.shのテスト
 #
-# このスクリプトは、出荷するindex.jsにパッチのマーカーが入っているかをgrepで確認する
-# 既定の対象はcoworkで、issue #559 D6 / PR #555 に由来する
-# テストも検証スクリプトも scripts/cowork-patch-markers.tsv からマーカー一覧を読むため
+# verify-patches.shは、出荷するindex.jsにパッチのマーカーが入っているかをgrepで確認する
+# 既定の対象はcoworkで、issue #559 D6 / PR #555に由来する
+# テストも検証スクリプトもscripts/cowork-patch-markers.tsvからマーカー一覧を読むため
 # マーカーを1つ足すのみで、下のテスト対象が自動的に広がる
 #
 # .asarの展開に使用するresolve_asar_binも対象にする
@@ -32,7 +32,7 @@ setup() {
 	export XDG_DATA_HOME="$HOME/.local/share" XDG_STATE_HOME="$HOME/.local/state"
 
 	# 検証スクリプトをライブラリとして読み込み、パーサーをそのまま使用する
-	# TSVの形式を変えたときに、テストとスクリプトの解釈がずれないようにするため
+	# TSVの形式を変えた場合に、テストとスクリプトの解釈がずれるのを防ぐため
 	# shellcheck source-path=SCRIPTDIR/.. source=scripts/verify-patches.sh
 	source "$VERIFY_SH"
 	load_markers
@@ -45,11 +45,11 @@ setup() {
 }
 
 #
-# @brief すべてのサンプルを含む固定データのindex.jsを作る
+# @brief すべてのサンプルを含む固定データのindex.jsを作成する
 # @param $1 省略するマーカーの名前
-# @stdout 作ったindex.jsのパス
+# @stdout 作成したindex.jsのパス
 #
-# マーカーが欠けた場合の異常系を作るために使用する
+# マーカーが欠けた場合の異常系を作成するために使用する
 write_fixture() {
 	local omit="${1:-}"
 	local fixture="$BATS_TEST_TMPDIR/index.js"
@@ -64,7 +64,7 @@ write_fixture() {
 }
 
 #
-# @brief 本体チャンクと兄弟チャンクにマーカーを振り分けたコード分割の配置を作る
+# @brief 本体チャンクと兄弟チャンクにマーカーを振り分けたコード分割の配置を作成する
 # @param $1 配置先のbuildディレクトリ
 # @param $2 兄弟チャンクに置くマーカー名 (asar-adddir-filter等)
 # @note index.jsはindex.chunk-main.jsをrequireするのみのスタブ
@@ -214,7 +214,7 @@ _run_resolve() {
 @test "resolve: a dead or non-executable asar is rejected instead of being ignored" {
 	local override="$BATS_TEST_TMPDIR/override/asar"
 	local zero_refusal='echo "CANNOT RUN WITH NODE 20.19.2"'
-	# 4つ組 : ケース名、置き場所 (override = ASAR_BIN指定、path = PATH上)、
+	# 4つ組: ケース名、置き場所 (override: ASAR_BIN指定、path: PATH上)、
 	#         実行権限、期待する診断
 	local -a cases=(
 		'dead ASAR_BIN' override exec "ASAR_BIN='$override'"

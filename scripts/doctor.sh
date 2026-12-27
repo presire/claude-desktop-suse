@@ -8,23 +8,23 @@
 # launcher-common.shから読み込まれて動くため
 # ランチャーの関数と、ランチャーが読んだ設定と同じ環境を前提にする
 #
-# 診断を追加するときは _check_<名前> という内部関数を作り
+# 診断を追加する時は_doctor_check_<名前>という内部関数を作成し
 # run_doctorの適切な節から呼び出す
-# 結果は _pass / _fail / _warn / _info で表示する
-# _failはrun_doctorの _doctor_failures を増やし、その数が終了コードになる
+# 結果は_pass、_fail、_warn、_infoで表示する
+# _failはrun_doctorの_doctor_failuresを増やし、その数が終了コードになる
 #
-# 読み込み元 : scripts/launcher-common.sh
-#              (rpmとAppImageのランチャーが読み込む)
-# 参照するグローバル変数 : WM_CLASS
-#              (launcher-common.shの先頭で定義され、ビルド時に置換される)、
-#              use_x11_on_wayland (detect_display_backendが設定する)
-# 変更するグローバル変数 : なし
+# 読み込み元: scripts/launcher-common.sh
+#             (rpmとAppImageのランチャーが読み込む)
+# 参照するグローバル変数: WM_CLASS
+#             (launcher-common.shの先頭で定義され、ビルド時に置換される)、
+#             use_x11_on_wayland (detect_display_backendが設定する)
+# 変更するグローバル変数: なし
 #===============================================================================
 
 #
-# @brief 診断結果の表示に使う色のエスケープシーケンスを設定する
+# @brief 診断結果の表示に使用する色のエスケープシーケンスを設定する
 # @note 標準出力が端末でない場合は色を付けない
-#        ログやパイプに制御文字が混ざらないようにするため
+#        ログやパイプに制御文字が混ざることを防ぐため
 #
 _doctor_colors() {
 	if [[ -t 1 ]]; then
@@ -39,7 +39,7 @@ _doctor_colors() {
 }
 
 #
-# @brief Coworkで使うツールの導入コマンドを組み立てる
+# @brief Coworkで使用するツールの導入コマンドを組み立てる
 # @param $1 導入するツール名
 # @stdout zypperのコマンドとパッケージ名
 #
@@ -105,12 +105,12 @@ _electron_version() {
 }
 
 #
-# @brief 診断結果を緑色の [PASS] 付きで表示する
+# @brief 診断結果を緑色の[PASS]付きで表示する
 # @param $* 表示するメッセージ
 #
 _pass() { echo -e "${_green}[PASS]${_reset} $*"; }
 #
-# @brief 診断結果を赤色の [FAIL] 付きで表示し、失敗数を1つ増やす
+# @brief 診断結果を赤色の[FAIL]付きで表示し、失敗数を1つ増やす
 # @param $* 表示するメッセージ
 # @note 増えた失敗数はrun_doctorの終了コードになる
 #
@@ -119,7 +119,7 @@ _fail() {
 	_doctor_failures=$((_doctor_failures + 1))
 }
 #
-# @brief 診断結果を黄色の [WARN] 付きで表示する
+# @brief 診断結果を黄色の[WARN]付きで表示する
 # @param $* 表示するメッセージ
 #
 _warn() { echo -e "${_yellow}[WARN]${_reset} $*"; }
@@ -132,13 +132,13 @@ _info() { echo -e "       $*"; }
 #
 # @brief virtiofsdの実行ファイルを探す
 # @stdout 見つかったパス (見つからない場合は何も出力しない)
-# @return 0 = 見つかった、1 = 見つからない
+# @return 0: 見つかった、1: 見つからない
 # @note ディストリビューションによってはPATHの外に置かれる
-#        そのためデーモン(cowork-vm-service.js)と同じ順で
+#        そのためデーモン (cowork-vm-service.js) と同じ順で
 #        COWORK_VM_VIRTIOFSD_BIN、PATH、既知の場所を探す
-#        COWORK_VM_VIRTIOFSD_BINが指定された場合は、それが
+#        COWORK_VM_VIRTIOFSD_BINが指定された場合は、指定先が
 #        実行可能なファイルでなければデーモンも代替を探さない
-#        doctorの診断とデーモンの実際の判断が食い違わないようにする
+#        doctorの診断とデーモンの実際の判断が食い違うことを防ぐ
 #
 _find_virtiofsd() {
 	local override="${COWORK_VM_VIRTIOFSD_BIN:-}"
@@ -169,7 +169,7 @@ _find_virtiofsd() {
 }
 
 #
-# @brief virtiofsdの有無と見つかったパスを表示する (KVMバックエンドを使う場合)
+# @brief virtiofsdの有無と見つかったパスを表示する (KVMバックエンドを使用する場合)
 # @note デーモンは絶対パスで起動するため、PATHの外でも見つかればよい
 #
 _doctor_check_virtiofsd() {
@@ -191,7 +191,7 @@ _doctor_check_virtiofsd() {
 }
 
 #
-# @brief 設定に書かれたbwrapの追加マウントを読み、内容と危険な点を表示する
+# @brief 設定に記載されたbwrapの追加マウントを読み、内容と危険な点を表示する
 # @note 設定がない場合やJSONを読む手段がない場合は何も表示しない
 #        追加マウントが既定のマウントを覆い隠す場合に警告する
 #
@@ -274,7 +274,7 @@ PYEOF
 	# 追加マウントのコピー先が既定の読み取り専用マウントと重なると
 	# bwrapは後から指定したマウントを優先するため
 	# サンドボックス内のシステムパスが黙って置き換わる
-	# {src, dst}形式だけがこの状態になりうる
+	# {src, dst}形式のみがシステムパスを置き換えうる
 	# 文字列形式はsrc=dstとなり、additionalBindsはsrcがHOME配下に限られるため
 	# 既定の読み取り専用マウントとは重ならない
 	local shadow_input=''
@@ -309,7 +309,7 @@ PYEOF
 						'(may break system tools!)'
 					critical_warned=true
 					;;
-				# それ以外は記録だけして知らせる
+				# /usrと/etc以外は情報として表示するのみ
 				*)
 					_info "  Disabled default mount: $bind_path"
 					;;
@@ -332,9 +332,9 @@ PYEOF
 # @param $1 Electronバイナリのパス (省略可)
 # @note Linuxで最も多い原因はGPUプロセスのFATALで、#583で追跡している
 #        影響を受ける環境ではアプリの設定でハードウェアアクセラレーションを切るか
-#        画面なしで使い続ける場合はCLAUDE_DISABLE_GPU=1を設定する
-#        引数のパスが一致する項目があればその件数だけを数え
-#        一致しない場合 (AppImageのマウント先は一時的) はElectron全体の件数を使う
+#        画面なしで使用し続ける場合はCLAUDE_DISABLE_GPU=1を設定する
+#        引数のパスが一致する項目があればその件数のみを数え
+#        一致しない場合 (AppImageのマウント先は一時的) はElectron全体の件数を使用する
 #
 _doctor_check_recent_crashes() {
 	local electron_path="${1:-}"
@@ -342,7 +342,7 @@ _doctor_check_recent_crashes() {
 
 	# coredumpctl list electronはCOMM=electronで絞り込む
 	# 引数のパスがEXE列に一致する項目があれば、その件数を優先する
-	# 一致しなければElectron全体の件数を使う
+	# 一致しなければElectron全体の件数を使用する
 	local listing total_count path_count
 	listing=$(coredumpctl list electron \
 		--since='7 days ago' --no-pager 2>/dev/null) || return 0
@@ -362,8 +362,8 @@ _doctor_check_recent_crashes() {
 		path_count=0
 	fi
 
-	# パスが一致した件数があればそれを使い、なければ全体の件数に注記を添える
-	# 注記は、他のElectronアプリ (SlackやVSCodeなど) の分が混ざりうることを伝えるため
+	# パスが一致した件数があればその件数を使用し、なければ全体の件数に注記を添える
+	# 注記は、他のElectronアプリ (SlackやVSCode等) の分が混ざりうることを伝えるため
 	local count footnote=''
 	if ((path_count > 0)); then
 		count=$path_count
@@ -391,9 +391,9 @@ _doctor_check_recent_crashes() {
 }
 
 #
-# @brief Chromiumが使うパスワードストアと、ログイン情報が暗号化されるかを表示する
+# @brief Chromiumが使用するパスワードストアと、ログイン情報が暗号化されるかを表示する
 # @note launcher-common.shの_detect_password_storeを呼び
-#        safeStorageとCookieの暗号化にどのキーリングを使うかを示す
+#        safeStorageとCookieの暗号化にどのキーリングを使用するかを示す
 #        basicは有効な設定でログインもできるが
 #        トークンがファイルの権限のみで守られるため警告する
 #
@@ -418,11 +418,11 @@ _doctor_check_password_store() {
 }
 
 #
-# @brief 起動時に使われるトレイアイコンを表示する
+# @brief 起動時に使用されるトレイアイコンを表示する
 #        (claude-desktop-debianの#604から移植)
 # @note 表示のみで、判定はしない
 #        自動判定はランチャーのsetup_tray_icon_envをそのまま呼び
-#        doctorと実際の起動で結果が食い違わないようにする
+#        doctorと実際の起動で結果が食い違うことを防ぐ
 #
 _doctor_check_tray_icon() {
 	if [[ -n ${CLAUDE_TRAY_USE_DARK_ICON:-} ]]; then
@@ -447,7 +447,7 @@ _doctor_check_tray_icon() {
 
 #
 # @brief 生成されたファイルマネージャー項目の状態を表示する (FM-1)
-# @note 目印X-Claude-Generated=trueを持つ項目だけを対象にする
+# @note 目印X-Claude-Generated=trueを持つ項目のみを対象にする
 #       起動先が消えた項目 (削除済みRPM、終了済みAppImageの
 #       /tmp/.mount_*、削除済みの.AppImage) は警告する
 #       SendToメニューは参照するNautilusスクリプトの有無を確認する
@@ -530,8 +530,8 @@ _doctor_check_file_manager_entries() {
 #
 # @brief bwrapのエラーが、ユーザー名前空間の遮断によるものかを判定する
 # @param $1 bwrapの標準エラー出力
-# @return 0 = 遮断によるもの、1 = それ以外
-# @note 遮断されると "setting up uid map: Permission denied" 等が返る
+# @return 0: 遮断によるもの、1: それ以外
+# @note 遮断されると"setting up uid map: Permission denied"等が返る
 #
 _doctor_is_userns_denial() {
 	local re='(user[[:space:]_-]?namespace|setting up [ug]id map'
@@ -603,7 +603,7 @@ _doctor_check_vm_images() {
 #
 # @brief Claudeの設定ディレクトリがあるパーティションの空き容量を確認する
 # @param $1 確認する設定ディレクトリ
-# @note dfが使えない、または数値が取れない場合は確認を省略してその旨を表示する
+# @note dfが使用できない、または数値が取れない場合は確認を省略してその旨を表示する
 #        実行していない確認をPASSとして扱わないため
 #
 _doctor_check_disk_space() {
@@ -615,7 +615,7 @@ _doctor_check_disk_space() {
 		_info 'Disk space: unable to read (df)'
 		return 0
 	fi
-	# 先頭が0の値 ("0099"など) を8進数と解釈させないよう、10進数として計算する
+	# 先頭が0の値 ("0099"等) を8進数と解釈させないよう、10進数として計算する
 	# 8進数として解釈されると計算に失敗し、PASSの分岐に落ちてしまう
 	avail=$((10#$avail))
 	if ((avail < 100)); then
@@ -636,7 +636,7 @@ _doctor_check_disk_space() {
 # @note rpm -qfにElectronバイナリのパスを渡すため
 #        名前で探すのではなく、そのファイルを導入したパッケージから答えを得られる
 #        AppImageはマウント先をどのパッケージも持たないためrpmには問い合わせず
-#        同梱のdesktopエントリに書かれたバージョンを表示する
+#        同梱のdesktopエントリに記載されたバージョンを表示する
 #        rpmがない環境では何も表示しない
 #
 _doctor_check_pkg_version() {
@@ -690,15 +690,15 @@ _doctor_check_appimage_version() {
 
 #
 # @brief 使用中のディスプレイサーバー (Wayland/X11) と動作モードを表示する
-# @note 事前にdetect_display_backendを呼び、ランチャーと同じ判定を使う
-#        Waylandのときはデスクトップと
+# @note 事前にdetect_display_backendを呼び、ランチャーと同じ判定を使用する
+#        Waylandの場合はデスクトップと
 #        ネイティブWayland (CLAUDE_USE_WAYLAND=1かNiri) か
 #        XWayland経由かも示す
 #        XWayland経由ではIBusの経路がXIMになり、一部のIMEで入力が欠けることも伝える
 #        ネイティブWaylandではクイックウィンドウのグローバルホットキーを
 #        XDG GlobalShortcutsポータル経由で登録する (build_electron_args参照)
-#        そのためGNOMEとKDEでは初回の許可ダイアログのあと使える
-#        GlobalShortcutsを実装しないwlroots系のコンポジタでは使えない
+#        そのためGNOMEとKDEでは初回の許可ダイアログのあと使用できる
+#        GlobalShortcutsを実装しないwlroots系のコンポジタでは使用できない
 #        DISPLAYもWAYLAND_DISPLAYも未設定の場合 (TTYや壊れたセッション) は失敗にする
 #
 _doctor_check_display_server() {
@@ -737,7 +737,7 @@ _doctor_check_display_server() {
 #        FUSEのマウントではsetuidビットが落ち、所有者も実行ユーザーになるため
 #        権限の確認は必ず失敗し、一時的な読み取り専用パスに対して
 #        実行できないchownの案内を出すことになる
-#        AppImageは代わりにユーザー名前空間のサンドボックスを使う
+#        AppImageは代わりにユーザー名前空間のサンドボックスを使用する
 #        実際に有効かどうかは後続の実行時サンドボックス確認で表示する
 #
 _doctor_check_chrome_sandbox() {
@@ -773,8 +773,8 @@ _doctor_check_chrome_sandbox() {
 # @note setuidヘルパーの権限ではなく、実際に渡される引数で判断する
 #        WaylandではCLAUDE_FORCE_SANDBOX=1でない限り
 #        rpmのランチャーが--no-sandboxを渡すため
-#        上の権限確認がPASSでも起動と同時にサンドボックスは無効になる
-#        AppImageはユーザー名前空間が使えない場合を除いて名前空間サンドボックスを保つ
+#        _doctor_check_chrome_sandboxの権限確認がPASSでも起動と同時にサンドボックスは無効になる
+#        AppImageはユーザー名前空間が使用できない場合を除いて名前空間サンドボックスを保つ
 #        そのため引数から求めた同じ答えで両方を扱える
 #        引数はbuild_electron_argsで組み立て、判定規則を二重に持たない
 #        is_waylandとuse_x11_on_waylandは事前のdetect_display_backend呼び出しで設定される
@@ -827,8 +827,8 @@ _doctor_check_effective_sandbox() {
 #
 # @brief SingletonLockの状態から、前回の終了が正常だったかを判断する
 # @param $1 設定ディレクトリ (省略時はClaudeの設定ディレクトリ)
-# @note ElectronはSingletonLockをホスト名とPIDからなるシンボリックリンクとして作る
-#        プロセスが終了しただけの古いリンクはChromiumが自分で片付ける
+# @note ElectronはSingletonLockをホスト名とPIDからなるシンボリックリンクとして作成する
+#        プロセスの終了で残った古いリンクはChromiumが自分で片付ける
 #        起動を妨げるのはシンボリックリンクではなく通常のファイルになった場合で
 #        正常でない更新のあとに起こりうる
 #        ロックの解析に失敗し、symlinkの再試行がEEXISTで失敗して
@@ -842,11 +842,11 @@ _doctor_check_singleton_lock() {
 		lock_target="$(readlink "$lock_file" 2>/dev/null)" || true
 		lock_pid="${lock_target##*-}"
 		if [[ $lock_pid =~ ^[0-9]+$ ]] && kill -0 "$lock_pid" 2>/dev/null; then
-			# シグナルを送れるだけではPASSにしない
-			# 同じユーザーの別プロセスがPIDを使い回していると
+			# シグナルを送れることのみではPASSにしない
+			# 同じユーザーの別プロセスがPIDを再利用していると
 			# 生きている持ち主のように見えてしまうため
 			# 持ち主を特定できなくても古いロックとは断定しない
-			# Claude Desktopの可能性があり、PIDが使い回されたロックは
+			# Claude Desktopの可能性があり、PIDが再利用されたロックは
 			# 次の起動時にChromiumが自分で削除する
 			if _pid_is_claude_desktop "$lock_pid"; then
 				_pass "SingletonLock: held by running process" \
@@ -872,13 +872,13 @@ _doctor_check_singleton_lock() {
 #
 # @brief ant-device-registry.jsonの行を解釈し、登録状態を1語で返す
 # @param $1 デバイス登録ファイルのパス
-# @return 標準出力にpk1 / keyless / pku1 / none / unknownのいずれか (該当なしは空)
+# @return 標準出力にpk1、keyless、pku1、none、unknownのいずれか (該当なしは空)
 # @note 上流7.37095.0のbYa()と同じ形で読む
 #        JSONはトップレベルがオブジェクトでなければならず、壊れていれば空を返す
-#        "pk1:" "pku1:" "none:"は行の値の接頭辞で判定し
-#        keylessはトップレベルの"keyless:<UUID>":"kl1:<UUID>"の対だけを有効とする
-#        (どちらか片方だけの行、別のキーの下のkl1、入れ子の中の行は数えない)
-#        UUIDは上流bYa()と同じく小文字の16進だけを有効とする
+#        "pk1:"、"pku1:"、"none:"は行の値の接頭辞で判定し
+#        keylessはトップレベルの"keyless:<UUID>":"kl1:<UUID>"の対のみを有効とする
+#        (どちらか片方のみの行、別のキーの下のkl1、入れ子の中の行は数えない)
+#        UUIDは上流bYa()と同じく小文字の16進のみを有効とする
 #        python3がなければJSONの構造を検証できないため
 #        "unknown"を返し、登録済みとは断定しない
 #        (入れ子の中の"pk1:"を行の値として拾ってしまうため)
@@ -939,21 +939,21 @@ elif none:
 }
 
 #
-# @brief デバイス登録ファイルを見て、Coworkのクラウドタスクが使える状態かを表示する
+# @brief デバイス登録ファイルを見て、Coworkのクラウドタスクが使用できる状態かを表示する
 # @param $1 設定ディレクトリ
-# @note Coworkのクラウドタスクは、remote-toolsのブリッジがこのマシンを証明できるよう
+# @note Coworkのクラウドタスクは、remote-toolsのブリッジがこのマシンを証明するために
 #        デバイスキーを必要とする
-#        ant-device-registry.jsonの行は次の形を取る (Debian #780 / #976)
+#        ant-device-registry.jsonの行は次の形を取る (Debian #780、#976)
 #          "pk1:<fp>:<rowpk>"       確認済みのデバイスキー
-#          "pku1:<ts>:<fp>:<rowpk>" サーバー側の確認待ち
+#          "pku1:<ts>:<fp>:<rowpk>" サーバー側の確認を待機中
 #          "none:<ts>"              一致するキーなし (古い行は残る)
 #          "keyless:<UUID>":"kl1:<UUID>" キーレスのローカル登録記録
-#        confirmed (pk1または有効なkeylessの対) > pku1 > none の順で表示する
+#        確認済み (pk1または有効なkeylessの対)、pku1、noneの順に優先して表示する
 #        python3がない環境ではJSONを解析できないため判定不能と表示する
-#        keylessはローカルに登録記録があることだけを示す
+#        keylessはローカルに登録記録があることのみを示す
 #        ファイルの中身は表示しない (アカウントIDやUUIDを含むため)
 #        書き換えもせず、警告や失敗にもしない
-#        ファイルがなければCoworkをまだ使っていないだけなので何も表示しない
+#        ファイルがなければCoworkが未使用のため何も表示しない
 #
 _doctor_check_device_registry() {
 	local config_dir="$1"
@@ -1004,7 +1004,7 @@ _doctor_check_org_plugins_migration() {
 
 #
 # @brief すべての診断を順に実行して結果を表示する
-# @param $1 Electronバイナリのパス (パッケージ固有の確認に使う)
+# @param $1 Electronバイナリのパス (パッケージ固有の確認に使用する)
 # @param $2 パッケージの種類 (rpmまたはappimage、省略時はrpm)
 # @return 失敗した診断の数
 #
@@ -1014,7 +1014,7 @@ run_doctor() {
 	local _doctor_failures=0
 
 	# 起動時と同じ環境を見るため、利用者ごとの環境設定ファイルを読み込む
-	# 下で調べる変数がそこに書かれていることがある
+	# 以降で調べる変数が環境設定ファイルに記載されていることがある
 	load_launcher_config
 	_doctor_colors
 
@@ -1027,11 +1027,11 @@ run_doctor() {
 
 	# -- ディスプレイサーバー --
 	# detect_display_backendはis_waylandとuse_x11_on_waylandを設定する
-	# 下の表示と、実行時サンドボックス確認のbuild_electron_argsがその値を使う
+	# 以降の表示と、実行時サンドボックス確認のbuild_electron_argsがその値を使用する
 	detect_display_backend
 	_doctor_check_display_server
 
-	# -- 入力メソッド (IBus / GTK) --
+	# -- 入力メソッド (IBus、GTK) --
 	_doctor_check_im_modules
 
 	# -- メニューバーの表示モード --
@@ -1039,7 +1039,7 @@ run_doctor() {
 	if [[ -n $menu_bar_mode ]]; then
 		local resolved_mode
 		resolved_mode=$(_ascii_lower "$menu_bar_mode")
-		# 1/true/yes/onなどの別名を実際の値に読み替える
+		# 1/true/yes/on等の別名を実際の値に読み替える
 		case "$resolved_mode" in
 			# 表示する
 			1|true|yes|on) resolved_mode='visible' ;;
@@ -1070,7 +1070,7 @@ run_doctor() {
 		local resolved_style
 		resolved_style=$(_ascii_lower "$titlebar_style")
 		case "$resolved_style" in
-			# 枠とアプリ内のトップバーを組み合わせる
+			# どちらもシステムの枠を使用する (アプリ内のトップバーはhybridのみ)
 			hybrid|native)
 				_pass "Titlebar style: $resolved_style" \
 					"(CLAUDE_TITLEBAR_STYLE=$titlebar_style)"
@@ -1184,7 +1184,7 @@ except (AttributeError, TypeError):
 	# -- ディスクの空き容量 --
 	_doctor_check_disk_space "$config_dir"
 
-	# -- Cowork Mode --
+	# -- Coworkモード --
 	echo
 	echo -e "${_bold}Cowork Mode${_reset}"
 	echo '----------------'
@@ -1206,7 +1206,7 @@ except (AttributeError, TypeError):
 	[[ $backend == kvm || $backend == host ]] && bwrap_active=false
 
 	# Bubblewrap (既定のバックエンド)
-	# bwrapがサンドボックスを作るにはユーザー名前空間が必要
+	# bwrapがサンドボックスを作成するにはユーザー名前空間が必要
 	local bwrap_found=false bwrap_rc=0 bwrap_err=''
 	if command -v bwrap &>/dev/null; then
 		bwrap_found=true
@@ -1233,7 +1233,7 @@ except (AttributeError, TypeError):
 		_info "Fix: $(_cowork_pkg_hint bubblewrap)"
 	fi
 
-	# KVMバックエンドを使うかを、デーモンのdetectBackend()と同じ順で判定する
+	# KVMバックエンドを使用するかを、デーモンのdetectBackend()と同じ順で判定する
 	# 自動判定では、bwrapが未導入でKVMの条件が揃う場合のみ選ばれる
 	local dev_root="${_DOCTOR_DEV_ROOT:-/dev}"
 	local kvm_active=false
@@ -1263,7 +1263,7 @@ except (AttributeError, TypeError):
 
 		_doctor_check_vsock
 
-		# KVMで使うツール (QEMUとsocat)
+		# KVMで使用するツール (QEMUとsocat)
 		if command -v qemu-system-x86_64 &>/dev/null; then
 			_pass 'QEMU: found'
 		else
@@ -1282,7 +1282,7 @@ except (AttributeError, TypeError):
 		_doctor_check_vm_images "$config_dir"
 	fi
 
-	# 実際に使われるバックエンド
+	# 実際に使用されるバックエンド
 	local cowork_backend='none (host-direct, no isolation)'
 	case "$backend" in
 		kvm) cowork_backend='KVM (full VM isolation, via override)' ;;
@@ -1293,8 +1293,8 @@ except (AttributeError, TypeError):
 			cowork_backend="auto-detect (invalid override '${COWORK_VM_BACKEND}' — see warning above)"
 			;;
 		*)
-			# bwrapが試して通ればbwrapを使い、通らなければhostへ落とす
-			# bwrapが遮断されているときにKVMが選ばれると誤解させないため (#351)
+			# bwrapの試行が通ればbwrapを使用し、通らなければhostへ落とす
+			# bwrapが遮断されている場合にKVMが選ばれると誤解させないため (#351)
 			if [[ $bwrap_found == true ]]; then
 				if ((bwrap_rc == 0)); then
 					cowork_backend='bubblewrap (namespace sandbox)'

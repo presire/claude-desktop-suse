@@ -7,15 +7,15 @@
 # patch_file_manager_entries_linux (claude-desktop-debianの#820、#821、#919の
 # 修正を移植) と、パッチ段階で使用する検査を対象にする
 #
-#   * 一致件数 : アンカーがちょうど1件のときのみパッチを当て、
+#   * 一致件数: アンカーがちょうど1件の場合のみパッチを当て、
 #     それ以外は書き換えずに失敗する (恣意的な位置は書き換えない)
-#   * 再実行 : 2回目の実行でファイルのバイト列が変わらないこと
-#   * パッチ効果の確認 : 効果あり、許可リスト済みの何も変更しない処理、
+#   * 再実行: 2回目の実行でファイルのバイト列が変わらないこと
+#   * パッチ効果の確認: 効果あり、許可リスト済みの何も変更しない処理、
 #     失敗の3つを区別する
-#   * 構文検査 : パッチ段階で変更または追加されたJavaScriptのみを解析し、
+#   * 構文検査: パッチ段階で変更または追加されたJavaScriptのみを解析し、
 #     壊れたファイルを名前付きで報告する
 #
-# テスト用の固定データ (fixture) は人工的に作っているが、
+# テスト用の固定データ (fixture) は人工的に作成しているが、
 # 実際のバンドルで見つかったminify済みの形を模している
 
 SCRIPT_DIR="$(cd "$(dirname "${BATS_TEST_FILENAME}")" && pwd)"
@@ -24,9 +24,9 @@ APP_ASAR_SH="$SCRIPT_DIR/../scripts/patches/app-asar.sh"
 FM_SH="$SCRIPT_DIR/../scripts/patches/file-manager-entries.sh"
 
 #
-# @brief テストごとの一時ディレクトリを作り、検証対象のパッチ関数を読み込む
+# @brief テストごとの一時ディレクトリを作成し、検証対象のパッチ関数を読み込む
 # @global TEST_TMP (本関数で設定する) テスト専用ディレクトリ
-# @return 0 = 成功、mktempやsourceが失敗したときはその終了コード
+# @return 0: 成功、mktempやsourceが失敗した場合はその終了コード
 #
 setup() {
 	TEST_TMP=$(mktemp -d)
@@ -66,20 +66,20 @@ write_fixture() {
 # @brief ファイルの内容のSHA-256を求める (パッチ前後のバイト比較に使用する)
 # @param $1 対象ファイル
 # @stdout SHA-256の16進文字列
-# @return 0 = 成功、1 = ファイルを読めない
+# @return 0: 成功、1: ファイルを読めない
 #
 sha_of() {
 	sha256sum "$1" | cut -d' ' -f1
 }
 
 # =============================================================================
-# file-manager-entries : Linuxのみゲートを開き、Windowsと無関係なreturn!1は変えない
+# file-manager-entries: Linuxのみゲートを開き、Windowsと無関係なreturn!1は変えない
 # =============================================================================
 
-# アプリが起動時に書く.desktopの生成関数を模す。
+# アプリが起動時に書き込む.desktopの生成関数を模す
 # Execの引用関数はreplaceAll("%","%%")、テンプレートは
-# X-KDE-ServiceTypes=KonqPopupMenu/Pluginを安定した目印にする。
-# minifyされた関数名は実際のバンドルごとに変わる。
+# X-KDE-ServiceTypes=KonqPopupMenu/Pluginを安定した目印にする
+# minifyされた関数名は実際のバンドルごとに変わる
 FM_GATE='function kho(e){return[a.join("kservices5/ServiceMenus",e)]}function Aho(){return!1}'
 FM_GENERATOR='var Sho="X-Claude-Generated=true";function Mho(e){return`"${e.replace(/[\\"`$]/g,(e=>`\\${e}`)).replaceAll("%","%%")}"`}function Fho(e,t){return["[Desktop Entry]","Type=Service",`TryExec=${t.tryExec}`,`MimeType=${t.mimeType}`,"X-KDE-Protocols=file",`Actions=${t.action}`,"X-KDE-ServiceTypes=KonqPopupMenu/Plugin",Sho,"",`[Desktop Action ${t.action}]`,`Name=${t.name}`,`Icon=${n.default.basename(e)}`,`Exec=${t.exec}`,""].join(`\n`)}'
 
@@ -105,7 +105,7 @@ write_fm_fixture() {
 }
 
 @test "file-manager-entries: a duplicate or missing anchor or gate fails closed without writing" {
-	# 3つ組 : ケース名、fixture、エラーに含まれる語句
+	# 3つ組: ケース名、fixture、エラーに含まれる語句
 	local anchor='expected exactly one kservices5/ServiceMenus anchor'
 	local -a cases=(
 		'duplicate anchor'
@@ -177,7 +177,7 @@ PY
 @test "file-manager-entries: unknown Exec quote transform fails closed with the class intact" {
 	local head tail quote before after
 	head='var Sho="X-Claude-Generated=true";'
-	# 波括弧を含む正規表現をExec引用関数へ足した、未知の変換形。
+	# 波括弧を含む正規表現をExec引用関数へ足した、未知の変換形
 	quote='function Mho(e){return`"${e.replace(/[\\"`$]/g,(e=>`\\${e}`)).replace(/{/g,"").replaceAll("%","%%")}"`}'
 	tail="${FM_GENERATOR#*function Fho}"
 	write_fixture "$FM_GATE$head$quote"'class KeepMe{static brace="}"}'"function Fho${tail}"
@@ -192,15 +192,15 @@ PY
 }
 
 # =============================================================================
-# パッチ段階の検査 : パッチの効果と構文
+# パッチ段階の検査: パッチの効果と構文
 # =============================================================================
 
 #
-# @brief ダイジェスト計算が前提とするステージング構成を最小限のみ作る
+# @brief ダイジェスト計算が前提とするステージング構成を最小限のみ作成する
 # @global TEST_TMP テスト専用ディレクトリ (既存の値を使用する)
-# @return 0 = 成功、1 = 移動できない
+# @return 0: 成功、1: 移動できない
 # @note ダイジェストはステージングディレクトリを基準に計算するため、
-#       作成後にここへ移動する
+#       作成後にステージングディレクトリへ移動する
 #
 _make_build_tree() {
 	mkdir -p "$TEST_TMP/staging/app.asar.contents/.vite/build"
@@ -210,7 +210,7 @@ _make_build_tree() {
 }
 
 @test "patch effect: only a changed bundle or a declared allowlisted no-op passes" {
-	# 6つ組 : ケース名、関数名、実行後のダイジェスト、宣言フラグ、
+	# 6つ組: ケース名、関数名、実行後のダイジェスト、宣言フラグ、
 	#         期待する終了コード、診断に含まれる語句
 	local -a cases=(
 		'changed digest' patch_demo bbb '' 0

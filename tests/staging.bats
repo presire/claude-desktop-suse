@@ -13,13 +13,13 @@
 # ・finalize_app_asar()はcompile-cacheを除去し、PE形式の.nodeをunpacked側へ残さないこと
 # ・Linux向けのnode-ptyを配置した場合は上流のWindows専用node-ptyを取り除くこと
 #
-# ネットワークは使わず、npmとasarの呼び出しはPATH上のスタブに置き換える
+# ネットワークは使用せず、npmとasarの呼び出しはPATH上のスタブに置き換える
 #
 
 SCRIPT_DIR="$(cd "$(dirname "${BATS_TEST_FILENAME}")" && pwd)"  # このテストファイルがあるディレクトリ
 
 #
-# @brief テスト用の一時ディレクトリと配置処理が使うパス一式を用意し、対象の関数を読み込む
+# @brief テスト用の一時ディレクトリと配置処理が使用するパス一式を用意し、対象の関数を読み込む
 # @global TEST_TMP テスト専用の一時ディレクトリ (本関数で設定する)
 # @global claude_extract_dir 展開済みパッケージを模したディレクトリ (本関数で設定する)
 # @global electron_resources_dest リソースの配置先を模したディレクトリ (本関数で設定する)
@@ -112,13 +112,13 @@ host_arch() {
 }
 
 #
-# @brief npmの呼び出しを記録し、node-ptyが同梱するパッケージ構成を作るスタブを置く
+# @brief npmの呼び出しを記録し、node-ptyが同梱するパッケージ構成を作成するスタブを置く
 # @param $1 ネイティブバイナリを含めるアーキテクチャ (x64、arm64、all、none、既定はall)
 # @global TEST_TMP スタブを置く一時ディレクトリ (参照のみ)
 # @global NPM_ARGS_FILE 受け取った引数を書き出すファイル (本関数で設定する)
 #
 # 実物のnode-ptyはアーキテクチャごとにprebuilds/を持つ
-# STUB_NATIVEがnoneのときは、ネイティブバイナリを一切作らない
+# STUB_NATIVEがnoneの場合は、ネイティブバイナリを一切作成しない
 write_npm_stub() {
 	local native="${1:-all}"
 	cat > "$TEST_TMP/bin/npm" << 'NPM_STUB'
@@ -143,7 +143,7 @@ NPM_STUB
 }
 
 #
-# @brief pack <src> <dest> --unpack <glob> の形を模したasarのスタブを置く
+# @brief pack <src> <dest> --unpack <glob>の形を模したasarのスタブを置く
 # @global TEST_TMP スタブを置く一時ディレクトリ (参照のみ)
 #
 # src配下の*.nodeと、globに**/<相対パス>で並んだファイルを
@@ -276,7 +276,7 @@ make_upstream_unpacked() {
 	[[ ! -e $unpacked/node_modules/node-pty/prebuilds/win32-x64 ]]
 	[[ ! -e $unpacked/resources/office365-mcp/msal-node-runtime.node ]]
 	[[ ! -e $contents/resources/office365-mcp/msal-node-runtime.node ]]
-	# 対象は.nodeファイルだけである
+	# 対象は.nodeファイルのみである
 	# それ以外の中身は元のまま残る
 	[[ -f $contents/resources/office365-mcp/msalruntime.dll ]]
 
@@ -313,7 +313,7 @@ ASAR_STUB
 	[[ $status -eq 0 ]] || { printf '%s\n' "$output"; false; }
 	[[ $output == *'Upstream unpacked files kept unpacked: 2'* ]]
 	[[ $(<app.asar.glob) == '{**/*.node,**/resources/github-mcp/github-mcp-server.exe,**/resources/office365-mcp/msalruntime.dll,**/node_modules/@ant/claude-native/index.js,**/cowork-vm-service.js}' ]]
-	# 古い複製ではなく、asar packが作り直したファイルが残る
+	# 古い複製ではなく、asar packが再作成したファイルが残る
 	cmp -s app.asar.unpacked/resources/github-mcp/github-mcp-server.exe \
 		app.asar.contents/resources/github-mcp/github-mcp-server.exe
 

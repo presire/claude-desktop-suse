@@ -5,7 +5,7 @@
 # @brief トレイ関連のパッチ (scripts/patches/tray.sh) が何を書き換え、何を書き換えないかのテスト
 #
 # アイコン種別は{flavor:"ico",...}の形で渡されるため、LinuxではPNGを選ばせ
-# 明暗はCLAUDE_TRAY_USE_DARK_ICONで上書きできるようにする
+# 明暗はCLAUDE_TRAY_USE_DARK_ICONで上書き可能にする
 #
 # サーバー側の利用メニュー制御が有効な場合はコンテキストメニューが消されるが
 # Linuxはright-clickを配送しない
@@ -13,7 +13,7 @@
 # 左クリックではトレイを開いたことを記録しなければならない
 #
 # 環境変数の上書きはclaude-desktop-debianのtests/tray-icon-selection.batsからの
-# 移植で、#604 / #820 / #876 に関係する
+# 移植で、#604、#820、#876に関係する
 
 SCRIPT_DIR="$(cd "$(dirname "${BATS_TEST_FILENAME}")" && pwd)"  # このテストファイルがあるディレクトリ
 TRAY_SH="$SCRIPT_DIR/../scripts/patches/tray.sh"                # 検証対象のトレイ向けパッチ
@@ -48,13 +48,13 @@ teardown() {
 }
 
 #
-# @brief Claude 7.37095.0の実際のバンドルから切り出したトレイのコードを書く
+# @brief Claude 7.37095.0の実際のバンドルから切り出したトレイのコードを書き込む
 # @global main_js 書き出し先のindex.js (参照のみ)
 #
 # /tmp/opencode/probe-7.37095.0のindex.chunk-CJYydDZ_.jsから、
 # トレイに関係する関数をそのまま切り出して連結したもの
 # Windows専用の固定GUIDの再試行 (Dkc、Okc)、種類とテーマの選択 (wkc、cMc)、
-# ライフサイクル (aMc、lMc、nMc)、利用状況の旗 (q7、HUa) を含む
+# ライフサイクル (aMc、lMc、nMc)、利用状況のフラグ (q7、HUa) を含む
 #
 write_7_37095_0_tray_fixture() {
 	printf '%s' \
@@ -63,12 +63,13 @@ write_7_37095_0_tray_fixture() {
 }
 
 #
-# @brief clickをヘルパーで登録し、利用メニュー制御を持つ固定データを書く
+# @brief clickをヘルパーで登録し、利用メニュー制御を持つ固定データを書き込む
 # @global main_js 書き出し先のindex.js (参照のみ)
-# @note 制御が有効なときはコンテキストメニューを外す実装と、クリック・右クリックの
+# @note 制御が有効な場合はコンテキストメニューを外す実装と、クリック・右クリックの
 #       処理、setContextMenuの2か所を含む
 #       上流のヘルパーをそのまま写した形で、判定が真ならr()、偽ならコールバックt()が
-#       呼ばれる。判定はTRAY_CLICK_BRANCH=rで真にする
+#       呼ばれる
+#       判定はTRAY_CLICK_BRANCH=rで真にする
 #
 write_helper_click_fixture() {
 	printf '%s' \
@@ -77,10 +78,10 @@ write_helper_click_fixture() {
 }
 
 #
-# @brief トレイを作り、利用状況の変化のあとで更新し、左クリックする
+# @brief トレイを作成し、利用状況の変化の後で更新し、左クリックする
 # @param $1 判定させるプラットフォーム
 # @param $2 利用メニューの制御 (onなら有効、offなら無効、既定はon)
-# @stdout setContextMenuに渡された値、トレイを開いたか、活性化の回数をJSONで出す
+# @stdout setContextMenuに渡された値、トレイを開いたか、活性化の回数をJSONで出力する
 #
 run_usage_gate_fixture() {
 	node -e '
@@ -93,7 +94,7 @@ console.log(JSON.stringify(require(process.argv[1]).run()));
 
 @test "linux tray menu: a missing anchor warns and leaves bytes unchanged" {
 	local label found outcome fixture before
-	# 3つ組 : ケース名、報告される件数、結果の説明
+	# 3つ組: ケース名、報告される件数、結果の説明
 	local -a cases=(
 		'missing gated clear' 'found 0 and 0' 'patch not applied'
 		'missing gated attach' 'found 1 and 0' 'patch not applied'
@@ -202,7 +203,7 @@ console.log(JSON.stringify(require(process.argv[1]).run()));
 
 @test "tray env override: a ternary anchor count other than one or a mid-expression match fails" {
 	local upstream='case"png":t=oPe()==="gnome"||G.nativeTheme.shouldUseDarkColors?"TrayIconLinux-Dark.png":"TrayIconLinux.png";break'
-	# 3つ組 : ケース名、期待する診断、固定データ
+	# 3つ組: ケース名、期待する診断、固定データ
 	local -a cases=(
 		'no TrayIconLinux literals' 'found 0'
 		'case"png":t="TrayIconTemplate.png";break'
@@ -258,25 +259,25 @@ console.log(JSON.stringify(require(process.argv[1]).run()));
 		}));
 	EOF
 
-	# env=1 overrides the theme
+	# env=1はテーマより優先される
 	run env CLAUDE_TRAY_USE_DARK_ICON=1 node \
 		"$TEST_TMP/run-real.js" "$main_js" false false kde
 	[[ $status -eq 0 ]]
 	[[ $output == 'TrayIconLinux-Dark.png' ]]
 
-	# env=0 overrides a dark theme
+	# env=0はダークテーマより優先される
 	run env CLAUDE_TRAY_USE_DARK_ICON=0 node \
 		"$TEST_TMP/run-real.js" "$main_js" false true kde
 	[[ $status -eq 0 ]]
 	[[ $output == 'TrayIconLinux.png' ]]
 
-	# safeIcon is forced by the caller and stays outside the env override
+	# safeIconは呼び出し側が強制する指定で、環境変数による上書きの対象外となる
 	run env CLAUDE_TRAY_USE_DARK_ICON=0 node \
 		"$TEST_TMP/run-real.js" "$main_js" true false kde
 	[[ $status -eq 0 ]]
 	[[ $output == 'TrayIconLinux-Dark.png' ]]
 
-	# unset keeps upstream gnome || theme behavior
+	# 未設定の場合は上流のgnome || themeの挙動を維持する
 	run env -u CLAUDE_TRAY_USE_DARK_ICON node \
 		"$TEST_TMP/run-real.js" "$main_js" false true kde
 	[[ $status -eq 0 ]]

@@ -6,17 +6,17 @@
 # システムのNode.jsが古い場合は作業ディレクトリ配下に固定バージョンを展開する
 # Electronとasarは成果物に同梱するため、作業ディレクトリに取得してパスを確定する
 #
-# 読み込み元 : build.sh
-# 参照するグローバル変数 : build_format, distro_family, work_dir,
+# 読み込み元: build.sh
+# 参照するグローバル変数: build_format, distro_family, work_dir,
 #   app_staging_dir, project_root, architecture, source_dir
-# 変更するグローバル変数 : chosen_electron_module_path, asar_exec,
+# 変更するグローバル変数: chosen_electron_module_path, asar_exec,
 #   PATH (setup_nodejsでexportする)
 #
 
 #
 # @brief ビルドに必要なコマンドの不足を調べ、SUSE環境ではzypperで導入する
-# @global build_format (参照のみ) rpmのときだけrpmbuildを要求する
-# @global distro_family (参照のみ) 導入に使えるパッケージマネージャを決める
+# @global build_format (参照のみ) rpmの時のみrpmbuildを要求する
+# @global distro_family (参照のみ) 導入に使用できるパッケージマネージャを決める
 # @note 導入の失敗、またはsudoの資格情報を確認できない場合はexit 1で中断する
 #
 check_dependencies() {
@@ -25,7 +25,7 @@ check_dependencies() {
 	local common_deps='p7zip wget wrestool icotool convert unzip'
 	local all_deps="$common_deps"
 
-	# パッケージ形式ごとにだけ必要になるコマンドを加える
+	# パッケージ形式によってのみ必要になるコマンドを加える
 	case "$build_format" in
 		rpm) all_deps="$all_deps rpmbuild" ;;
 	esac
@@ -64,7 +64,7 @@ check_dependencies() {
 		else
 			echo 'Attempting to install using sudo...'
 			# パスワード無しでsudoできるかを先に確かめ、
-			# できない場合だけここで資格情報の入力を求める
+			# できない場合のみここで資格情報の入力を求める
 			if sudo -n true 2>/dev/null; then
 				echo 'Passwordless sudo detected.'
 			elif ! sudo -v; then
@@ -80,7 +80,7 @@ check_dependencies() {
 				echo "Failed to run 'zypper refresh'." >&2
 				exit 1
 			fi
-			# --no-recommendsで推奨パッケージを入れず、ビルドに要るものだけに絞る
+			# --no-recommendsで推奨パッケージを入れず、ビルドに必要なもののみに絞る
 			# shellcheck disable=SC2086
 			if ! $sudo_cmd zypper install -y --no-recommends $deps_to_install; then
 				echo "Failed to install dependencies using 'zypper install'." >&2
@@ -96,8 +96,8 @@ check_dependencies() {
 }
 
 #
-# @brief 前回の成果物が混ざらないよう、作業ディレクトリを作り直す
-# @global work_dir (参照のみ) 削除して作り直すディレクトリ
+# @brief 前回の成果物が混ざらないよう、作業ディレクトリを再作成する
+# @global work_dir (参照のみ) 削除して再作成するディレクトリ
 # @global app_staging_dir (参照のみ) 配置先として用意するディレクトリ
 #
 setup_work_directory() {
@@ -109,8 +109,8 @@ setup_work_directory() {
 # 下限は@electron/asarが決める
 # 4.xの全てのリリースがengines.node >= 22.12.0を宣言し、
 # それ未満では起動を拒否する
-# npmはこの不一致をEBADENGINEの警告として流すだけなので、古いNode.jsのホストでは
-# バイナリの導入だけが成功し、以降のasar呼び出しが全て失敗してパッチ適用の失敗として
+# npmはengines.nodeの不一致をEBADENGINEの警告として流すのみなので、古いNode.jsのホストでは
+# バイナリの導入のみが成功し、以降のasar呼び出しが全て失敗してパッチ適用の失敗として
 # 現れていた (#839)
 # 2つの値は、ビルドが解決するasar系列のengine制約と揃えて更新する
 readonly NODE_MIN_VERSION='22.12.0'
@@ -126,10 +126,10 @@ readonly ASAR_PINNED_VERSION='4.3.1'
 # @brief Node.jsのバージョンが下限以上かを判定する
 # @param $1 判定するバージョン (先頭のvを含まないx.y形式)
 # @param $2 下限のバージョン (先頭のvを含まないx.y形式)
-# @return 0 = 下限以上、1 = 下限未満または解釈できない値
+# @return 0: 下限以上、1: 下限未満または解釈できない値
 # @note パッチ番号は意図的に比較しない
 #       追跡しているengine制約はmajor.minorでしか動いておらず、
-#       3要素の比較は解析を増やすだけで誤りを招きやすい
+#       3要素の比較は解析を増やすのみで誤りを招きやすい
 #
 node_version_at_least() {
 	local have="$1" want="$2"
@@ -142,8 +142,8 @@ node_version_at_least() {
 	IFS='.' read -ra have_parts <<< "$have"
 	IFS='.' read -ra want_parts <<< "$want"
 
-	# メジャーだけの指定 ("22") はマイナーを持たないため0として読む
-	# これにより"22"は22.12の下限を満たさず、
+	# メジャーのみの指定 ("22") はマイナーを持たないため0として読む
+	# マイナーを0とみなすため"22"は22.12の下限を満たさず、
 	# 「ほぼ同じ」とは判定しない
 	local have_major="${have_parts[0]}" have_minor="${have_parts[1]:-0}"
 	local want_major="${want_parts[0]}" want_minor="${want_parts[1]:-0}"
@@ -155,11 +155,11 @@ node_version_at_least() {
 
 #
 # @brief Node.jsのバージョンを確認し、不足ならビルド用の固定バージョンを展開する
-# @global work_dir (参照のみ) ダウンロード先と展開先に使う
+# @global work_dir (参照のみ) ダウンロード先と展開先に使用する
 # @global project_root (参照のみ) 処理の終了時に戻る先
 # @global architecture (参照のみ) ログに出す対象アーキテクチャ
 # @global PATH 展開したNode.jsのbinを先頭に足してexportする
-# @return 0 = 利用可能なNode.jsを用意できた
+# @return 0: 利用可能なNode.jsを用意できた
 # @note ダウンロード、チェックサム照合、展開のいずれかに失敗した場合は
 #       exit 1で中断する
 #
@@ -277,7 +277,7 @@ _electron_arch_for() {
 
 #
 # @brief 作業ディレクトリにElectronと固定バージョンのasarを用意する
-# @global work_dir (参照のみ) 導入先とキャッシュの展開先に使う
+# @global work_dir (参照のみ) 導入先とキャッシュの展開先に使用する
 # @global project_root (参照のみ) 処理の終了時に戻る先
 # @global architecture (参照のみ) 同梱するElectronの対象アーキテクチャを決める
 # @global source_dir (参照のみ) Electron本体を取得するスクリプトの場所
@@ -301,7 +301,7 @@ setup_electron_asar() {
 	# 20.3155.1はElectron 45.8.2を同梱している
 	# Electron 44 (Chromium 152) はxdg-desktop-portalのホストRegistryに
 	# アプリIDを登録する最初の系列で、ランチャーが登録するポータルの
-	# アプリIDはこれに依存する (docs/DECISIONS.md D-004)
+	# アプリIDはElectron 44の登録に依存する (docs/DECISIONS.md D-004)
 	local electron_major='45'
 	# 同梱するElectronはビルドしたホストではなく--archで指定した対象に合わせる
 	local electron_arch
@@ -315,13 +315,13 @@ setup_electron_asar() {
 	# 上流のextract-zip (2.0.1以下) には未修正のシンボリックリンク
 	# 経由の攻撃に関する勧告が2件あるため
 	# (GHSA-jmr9-qjv8-65gv, GHSA-7pqw-9j4j-h8q3)、展開にはElectron側が
-	# 保守する堅牢化版フォークを使う
-	# そのフォークはAPIをElectron内部向けと位置づけているため、
+	# 保守する堅牢化されたフォークを使用する
+	# 堅牢化されたフォークはAPIをElectron内部向けと位置づけているため、
 	# ^を付けずに厳密固定する
 	#
 	# フォークはrequire(esm)のためにnode >= 22.12.0を宣言しているが、
 	# 取得スクリプトは動的import()で読み込む
-	# この方法はnode 20.18.1と22.23.1で動作を確認済みで、
+	# 動的import()はnode 20.18.1と22.23.1で動作を確認済みで、
 	# engine不一致はnpmの警告に留まる (docs/DECISIONS.md D-003)
 	if ! npm install --no-save "electron@^${electron_major}" \
 		"@electron/asar@$ASAR_PINNED_VERSION" \
@@ -356,7 +356,7 @@ setup_electron_asar() {
 		local electron_cache_dir="$HOME/.cache/electron"
 		electron_arch=${electron_arch:-x64}
 		# キャッシュには過去に取得したElectronが全て残るため、
-		# 導入済みのパッケージと一致するzipだけを展開する
+		# 導入済みのパッケージと一致するzipのみを展開する
 		local electron_pkg_version cached_zip
 		electron_pkg_version=$(node -p 'require(process.argv[1]).version' \
 			"$work_dir/node_modules/electron/package.json" 2>/dev/null)
@@ -404,9 +404,9 @@ setup_electron_asar() {
 		exit 1
 	fi
 
-	# 存在するだけでは不十分で、実際に起動できるかを確かめる
+	# 存在するのみでは不十分で、実際に起動できるかを確かめる
 	# @electron/asarはenginesの下限より古いNode.jsでは起動を拒否し、
-	# その拒否は放置するとずっと後の抽出処理で原因不明の失敗として現れる
+	# asarの起動拒否は放置するとずっと後の抽出処理で原因不明の失敗として現れる
 	# そのため終了コードと出力の形 (先頭がバージョン文字列か) を判定し、
 	# 失敗理由が入る結合出力をそのままエラーとして見せる
 	local asar_report asar_probe_status asar_version

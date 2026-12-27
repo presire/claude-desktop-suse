@@ -1,14 +1,14 @@
 #
 # @file patches/_common.sh
-# @brief パッチ処理で共通に使う関数と、パッチが効いたかの検証をまとめる
+# @brief パッチ処理で共通に使用する関数と、パッチが効いたかの検証をまとめる
 #
 # メインプロセスのチャンク解決、検知用の仕掛け (tripwire)、
 # パッチの効果判定を提供する
-# 実行するスクリプトではなく、パッチのスクリプトからsourceして使う
+# 実行するスクリプトではなく、パッチのスクリプトからsourceして使用する
 #
-# 読み込み元 : build.sh (patches/app-asar.sh経由)、scripts/verify-patches.sh
-# 参照するグローバル変数 : project_root (ビルド時のみ)
-# 変更するグローバル変数 : patch_noop_declared、_ANCHOR_Q、_PATCH_EFFECT_ALLOWLIST
+# 読み込み元: build.sh (patches/app-asar.sh経由)、scripts/verify-patches.sh
+# 参照するグローバル変数: project_root (ビルド時のみ)
+# 変更するグローバル変数: patch_noop_declared、_ANCHOR_Q、_PATCH_EFFECT_ALLOWLIST
 #
 
 #
@@ -16,18 +16,19 @@
 # @param $1 index.jsのパス
 # @stdout 解決したパス (index.js自身か、index.jsがrequireするチャンク)
 # @stderr 失敗した理由
-# @return 0 = 解決できた、1 = 解決できなかった
+# @return 0: 解決できた、1: 解決できなかった
 # @note 上流1.19367.0以降、バンドルは分割され、index.jsは本体のチャンクを
-#       requireするだけの小さなスタブになった
+#       requireするのみの小さなスタブになった
 #       本体チャンクはindex.chunk-<ハッシュ>.jsで、名前はリリースごとに変わる
 #       新しいバンドルは、本体より先に小さなランタイムのチャンクを読むこともある
-#       そのためスタブのrequireをたどり、複数ある場合はLinux向けパッチが使う
-#       menuBarEnabled設定を持つチャンクを1つだけ選ぶ
+#       そのためスタブのrequireをたどり、複数ある場合はLinux向けパッチが使用する
+#       menuBarEnabled設定を持つチャンクを1つのみ選ぶ
 #       分割前の構成ではindex.jsをそのまま返す
 #
 # 安全のため、次の条件を守る
-#   - 直接の相対CommonJS参照 (require("./...")) だけをたどる
-#     素のモジュール名や、コメント・文字列の中のrequireは無視する
+#   - 直接の相対CommonJS参照 (require("./...")) のみをたどる
+#     素のモジュール名は無視する
+#     grepによる文字列の一致で取り出すため、コメントや文字列の中のrequireは区別しない
 #   - 取り出したファイル名はindex.chunk-[A-Za-z0-9_-]+.jsに完全一致させる
 #     パス区切り、".."、任意のパスは許可しない
 #   - チャンクらしい参照が壊れた形で存在する場合は、旧形式とみなさず失敗する
@@ -69,10 +70,10 @@ _resolve_main_js() {
 	)
 
 	# チャンクらしい参照を、安全なものと危険なものに分ける
-	# チャンクらしい : ファイル名がindex.chunk-で始まる
-	# 安全 : ^index\.chunk-[A-Za-z0-9_-]+\.js$ に完全一致する
-	# 危険 : チャンクらしいが安全な形に一致しない
-	#        (パス遡り、"/"を含む、ハッシュが空など)
+	# チャンクらしい: ファイル名がindex.chunk-で始まる
+	# 安全: ^index\.chunk-[A-Za-z0-9_-]+\.js$に完全一致する
+	# 危険: チャンクらしいが安全な形に一致しない
+	#       (パス遡り、"/"を含む、ハッシュが空等)
 	local -a safe_chunks=()
 	local -a unsafe_refs=()
 	local rp
@@ -145,7 +146,7 @@ _resolve_main_js() {
 #        メインプロセスのJavaScriptに残っているかを確認する
 # @param $1 メインプロセスのJavaScriptのパス
 # @stderr 見つからない場合の診断メッセージ
-# @return 0 = 見つかった、1 = 見つからない
+# @return 0: 見つかった、1: 見つからない
 # @note この設定は、メニューバーを表示したままにする既定値で、
 #       トレイのパッチが前提にしている
 #       上流が既定値を反転させると、Linuxではメニューバーが既定で
@@ -176,7 +177,7 @@ _check_mb1_tripwire() {
 #        書き出す上流の処理の形が残っているかを確認する
 # @param $1 メインプロセスのJavaScriptのパス
 # @stderr 欠けている要素の診断メッセージ
-# @return 0 = すべて見つかった、1 = いずれかが見つからない
+# @return 0: すべて見つかった、1: いずれかが見つからない
 # @note launcher-common.shのheal_file_manager_entriesは、
 #       目印 (X-Claude-Generated=true)、出力先 (nautilus/scripts、
 #       kio/servicemenus、kservices5/ServiceMenus)、スクリプトの
@@ -184,7 +185,7 @@ _check_mb1_tripwire() {
 #       頼りに項目を見つけて直す
 #       上流がこの形を変えると、修復は何も見つけられないまま黙って止まるため、
 #       ビルドを止めて見直させる
-#       テンプレートの文字列なので、${...}の補間の中だけ空白を許す
+#       テンプレートの文字列なので、${...}の補間の中のみ空白を許す
 #
 _check_file_manager_tripwire() {
 	local main_js_path="${1:-}" i
@@ -230,7 +231,7 @@ _check_file_manager_tripwire() {
 #        /etc/claude-desktop/org-pluginsを返す形で残っているかを確認する
 # @param $1 メインプロセスのJavaScriptのパス
 # @stderr 見つからない場合の診断メッセージ
-# @return 0 = 見つかった、1 = 見つからない
+# @return 0: 見つかった、1: 見つからない
 # @note 上流18.35363.2はorg-pluginsのパス解決switchに
 #       case"linux":return"/etc/claude-desktop/org-plugins"を自前で持つ
 #       そのためSUSEはorg-pluginsのパッチを持たず、このパスを前提にしている
@@ -241,7 +242,7 @@ _check_file_manager_tripwire() {
 #       引用符はバッククォートやシングルクォートの再出力にも一致させ、
 #       トークン間の空白と改行を許す (grep -zでファイル全体を1件として扱う)
 #       文字列の有無ではなく分岐として確かめるため、
-#       switch(process.platform){...}の本体の中にあるcaseだけを数える
+#       switch(process.platform){...}の本体の中にあるcaseのみを数える
 #       (入れ子の波括弧は再帰パターンで読み飛ばす)
 #       コメントや設定画面の説明文に同じ文字列があっても通さない
 #
@@ -276,7 +277,7 @@ _check_org_plugins_tripwire() {
 #        Linuxでlinux-arm64/linux-x64を返す分岐が残っているかを確認する
 # @param $1 メインプロセスのJavaScriptのパス
 # @stderr 見つからない場合の診断メッセージ
-# @return 0 = 見つかった、1 = 見つからない
+# @return 0: 見つかった、1: 見つからない
 # @note 上流がこの分岐を外すと、Linux向けに同梱されたClaude Codeの
 #       バイナリを選べなくなるため、ビルドを止めて見直させる
 #
@@ -307,12 +308,12 @@ _check_claude_code_tripwire() {
 #
 # @brief パッチ段階の前後で.vite/build配下のJavaScriptを比べ、
 #        変更または追加されたファイルがすべて構文として正しいかを確かめる
-# @param $1 snapshot = パッチ前のダイジェストを記録する、check = 検査する
+# @param $1 snapshot: パッチ前のダイジェストを記録する、check: 検査する
 # @param $2 ダイジェストを保存するJSONファイルのパス
-# @global work_dir (参照のみ) 固定版のacornを解決するビルドの作業ディレクトリ
+# @global work_dir (参照のみ) 固定バージョンのacornを解決するビルドの作業ディレクトリ
 # @stdout 検査したファイル数
 # @stderr 解析できなかったファイルとエラーの内容
-# @return 0 = 成功、1 = 解析できないファイルがある、2 = 引数や環境の誤り
+# @return 0: 成功、1: 解析できないファイルがある、2: 引数や環境の誤り
 # @note 1つのチャンクに壊れたJavaScriptを差し込むと、Electronがそのチャンクを
 #       読み込むまで誰も気付かないため、ビルドの時点で止める
 #       判定にはacorn.cjsで読み込むacorn@8.19.0を使用する
@@ -330,25 +331,25 @@ _check_patched_js() {
 		'app.asar.contents/.vite/build' "$state"
 }
 
-# minify済みのJavaScriptのアンカーに使うクォートの集合
+# minify済みのJavaScriptのアンカーに使用するクォートの集合
 # 上流がminifierを入れ替え (Debian #820)、ほぼ全ての文字列リテラルを
 # バッククォートのテンプレートとして出力し直した
-# そのため半角二重引用符だけで書いたアンカーは、新しいバンドルに一致しない
+# そのため半角二重引用符のみで記述したアンカーは、新しいバンドルに一致しない
 # アンカーの区切りは必ず_ANCHOR_Qで表す
 _ANCHOR_Q='[`"'"'"']'
 
 #
-# @brief アンカーがファイル内の1箇所だけに一致することを確認する
+# @brief アンカーがファイル内の1箇所のみに一致することを確認する
 # @param $1 対象のファイル
 # @param $2 検索するPCRE
 # @param $3 診断メッセージに出すアンカーの名前
 # @stderr 一致件数が1でない場合の警告
-# @return 0 = 1箇所だけ一致した、1 = それ以外
+# @return 0: 1箇所のみ一致した、1: それ以外
 # @note 2箇所以上に一致したまま最初の箇所を書き換えると、
 #       意図しない場所を壊すため、呼び出し側は警告を出してパッチを飛ばす
 #       一致0件もアンカーの見落としとして警告するが、
 #       Windowsのインストーラ由来のバンドルに無いことが不具合とは限らないため、
-#       失敗にはせず飛ばすだけにする
+#       失敗にはせず飛ばすのみにする
 #
 _assert_single_anchor_match() {
 	local file="${1:-}"
@@ -377,10 +378,10 @@ _assert_single_anchor_match() {
 #
 # @brief app.asar.contents/.vite/build配下の全ファイルのダイジェストを取る
 # @stdout 16進数のダイジェスト
-# @return 0 = 取得できた、1 = ディレクトリが無い、または空
+# @return 0: 取得できた、1: ディレクトリが無い、または空
 # @note パッチはこのディレクトリに書き込む前提なので、
 #       別の場所に書き込むパッチはこの検査では検出できない
-#       対象が無いときに定数へ丸めると、再実行時に両辺が一致して
+#       対象が無い場合に定数へ丸めると、再実行時に両辺が一致して
 #       誤って合格するため、その場合は失敗させる
 #       相対パスはパッチ適用時のカレントディレクトリ (ステージング先) を基準にする
 #
@@ -404,10 +405,10 @@ _patch_bundle_digest() {
 # @param $1 再実行前のダイジェスト
 # @param $2 再実行後のダイジェスト
 # @stderr ダイジェストが異なる場合の診断メッセージ
-# @return 0 = 変化なし、1 = 変化あり
+# @return 0: 変化なし、1: 変化あり
 # @note 1バイトでも変わった場合は、パッチの冪等性ガードが自分の出力を
 #       見落として二重に適用している
-#       再実行はPATCH_STAGE_RERUN=1を指定したときだけ行う
+#       再実行はPATCH_STAGE_RERUN=1を指定した場合のみ行う
 #
 _check_patch_stage_idempotent() {
 	local before="${1:-}"
@@ -433,9 +434,9 @@ _check_patch_stage_idempotent() {
 # そのままでは上流の挙動のまま静かに出荷されてしまう
 # 各項目には根拠を1行で添え、固定バージョンを更新するたびに見直す
 #
-# ここに書いてよいのは、そのパッチ自身が想定した分岐として何も変更しない場合だけ
+# 許可リストに記載してよいのは、そのパッチ自身が想定した分岐として何も変更しない場合のみ
 # 上流の形が変わって修正が不要になった場合か、ファイルに書き込まない関数に限る
-# 適用されるはずのパッチが適用されなかった場合は、許可リストに足すのではなく
+# 適用されるはずのパッチが適用されなかった場合は、許可リストに追加するのではなく
 # 調査すべき問題として扱う
 # -gを付けるのは、Batsがsetup()からこのファイルをsourceするため
 # 単なるdeclareでは関数内のローカル配列になってしまう
@@ -451,7 +452,7 @@ patch_noop_declared=''
 #
 # @brief レビュー済みの「何も変更しない」分岐に入ったことを記録する
 # @global patch_noop_declared フラグ (本関数で設定する)
-# @note _check_patch_effectが、アンカーのずれと意図した無変更を区別するために使う
+# @note _check_patch_effectが、アンカーのずれと意図した無変更を区別するために使用する
 #
 _declare_patch_noop() {
 	patch_noop_declared='1'
@@ -462,11 +463,11 @@ _declare_patch_noop() {
 # @param $1 パッチ関数の名前
 # @param $2 実行前のダイジェスト
 # @param $3 実行後のダイジェスト
-# @param $4 何も変更しない分岐に入ったことを示すフラグ (1のとき宣言済み)
+# @param $4 何も変更しない分岐に入ったことを示すフラグ (1の場合は宣言済み)
 # @stderr 判定に失敗した場合、関数名を含む診断メッセージ
-# @return 0 = 変更した、または宣言済みの許可リスト内の無変更、1 = それ以外
+# @return 0: 変更した、または宣言済みの許可リスト内の無変更、1: それ以外
 # @note ダイジェストが変われば有効とみなす
-#       変わらない場合は_PATCH_EFFECT_ALLOWLISTに載っている関数だけを許可し、
+#       変わらない場合は_PATCH_EFFECT_ALLOWLISTに載っている関数のみを許可し、
 #       それ以外はアンカーがずれた可能性があるため、パッチ段階を失敗させる
 #       許可リスト内の関数でも_declare_patch_noopを呼んでいなければ、
 #       アンカーを見落として素通りしたことになるため失敗させる

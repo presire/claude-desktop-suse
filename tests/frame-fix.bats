@@ -68,7 +68,7 @@ class FakeBrowserWindow extends EventEmitter {
     this.setMenuBarVisibility = () => {};
     this.setIcon = () => {};
     this.isDestroyed = () => false;
-    // Simulate Electron emitting browser-window-created inside _init (during super())
+    // Electronがsuper()内の_initでbrowser-window-createdを発行するのを模す
     fakeApp.emit("browser-window-created", {}, this);
   }
   static getAllWindows() { return []; }
@@ -137,7 +137,7 @@ fakeApp.setLoginItemSettings = () => {};
 fakeApp.whenReady = () => Promise.resolve();
 fakeApp.dock = null;
 
-// Owner reassignment in 7.37095.0 hooks the message during construction.
+// 7.37095.0のOwnerの再割り当ては、構築中にメッセージをフックする
 class FakeBaseWindow extends EventEmitter {
   constructor(opts) {
     super();

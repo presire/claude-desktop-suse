@@ -5,7 +5,7 @@
 # @brief コード分割されたメインプロセスのチャンク解決と、上流の前提を検知するtripwireを検証する
 #
 # 対象はscripts/patches/_common.shの_resolve_main_js、MB-1・FM-1・ORG-1・CC-1の
-# 検知用の仕掛け(tripwire)、およびscripts/patches/exit-accelerator.shのパッチである
+# 検知用の仕掛け (tripwire)、およびscripts/patches/exit-accelerator.shのパッチである
 #
 
 SCRIPT_DIR="$(cd "$(dirname "${BATS_TEST_FILENAME}")" && pwd)"
@@ -13,7 +13,7 @@ COMMON_SH="$SCRIPT_DIR/../scripts/patches/_common.sh"
 PATCH_DIR="$SCRIPT_DIR/../scripts/patches"
 
 #
-# @brief テストごとの一時ディレクトリとビルドディレクトリを作り、解決処理を読み込む
+# @brief テストごとの一時ディレクトリとビルドディレクトリを作成し、解決処理を読み込む
 # @global TEST_TMP (本関数で設定する) テスト専用ディレクトリ
 # @global BUILD_DIR (本関数で設定する) app.asar.contents/.vite/buildのパス
 #
@@ -69,7 +69,7 @@ write_chunk() {
 }
 
 # =============================================================================
-# _resolve_main_js : コード分割されたスタブからチャンクを解決する
+# _resolve_main_js: コード分割されたスタブからチャンクを解決する
 # =============================================================================
 
 @test "split: multiple startup chunks resolve the unique application chunk" {
@@ -86,7 +86,7 @@ write_chunk() {
 }
 
 # =============================================================================
-# _resolve_main_js : エラーと、判断に迷ったら処理を止める例
+# _resolve_main_js: エラーと、判断に迷ったら処理を止める例
 # =============================================================================
 
 @test "error: multiple application chunk candidates returns 1" {
@@ -133,7 +133,7 @@ write_chunk() {
 }
 
 # =============================================================================
-# _check_mb1_tripwire : MB-1の検知
+# _check_mb1_tripwire: MB-1の検知
 # =============================================================================
 
 @test "mb1: accepts menuBarEnabled:!0 and rejects a missing anchor" {
@@ -157,7 +157,7 @@ write_chunk() {
 }
 
 # =============================================================================
-# _check_file_manager_tripwire : FM-1の検知
+# _check_file_manager_tripwire: FM-1の検知
 # =============================================================================
 
 #
@@ -224,7 +224,7 @@ write_fm1_chunk() {
 }
 
 # =============================================================================
-# _check_org_plugins_tripwire : ORG-1の検知
+# _check_org_plugins_tripwire: ORG-1の検知
 # =============================================================================
 
 @test "org-plugins tripwire: accepts valid upstream linux cases" {
@@ -285,7 +285,7 @@ write_fm1_chunk() {
 }
 
 # =============================================================================
-# _check_claude_code_tripwire : CC-1の検知
+# _check_claude_code_tripwire: CC-1の検知
 # =============================================================================
 
 @test "claude-code tripwire: requires the linux branch of getHostPlatform" {
@@ -307,13 +307,13 @@ write_fm1_chunk() {
 }
 
 # =============================================================================
-# patch_exit_accelerator : Exitメニューのショートカット
+# patch_exit_accelerator: Exitメニューのショートカット
 # =============================================================================
 
 #
 # @brief 2.37337.1の形のFileメニューとトレイメニューを出力する
 # @stdout FileメニューとトレイメニューのJavaScript断片 (連結したもの)
-# @note FileメニューのExitだけがパッチ対象で、トレイ側のExitは対象外
+# @note FileメニューのExitのみがパッチ対象で、トレイ側のExitは対象外
 #
 _exit_menu_fixture() {
 	local app='submenu:[{label:X().formatMessage({defaultMessage:`Settings`,id:`qHPWFPPXPZ`}),accelerator:"CmdOrCtrl+,",click:s},{type:"separator"},...jbi(),{type:"separator"},{label:X().formatMessage({defaultMessage:`Exit`,id:`7fdcqxofEs`}) , click:j4r}]});'

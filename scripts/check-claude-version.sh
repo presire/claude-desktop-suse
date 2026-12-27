@@ -3,22 +3,22 @@
 # @file check-claude-version.sh
 # @brief 固定バージョンと上流の最新リリースを比べて差分を報告する
 #
-# 固定バージョン(以下pin)は、SUSE向けビルドが入力に使うnupkgの版で、
+# 固定バージョン (以下pin) は、SUSE向けビルドが入力に使用するnupkgのバージョンで、
 # scripts/setup/detect-host.shの[CLAUDE_PINNED_VERSION]に手動で記録する
-# 本スクリプトはpinが古くなっていないかを調べるだけで、pinは書き換えない
+# 本スクリプトはpinが古くなっていないかを調べるのみで、pinは書き換えない
 # SHA-256の値も手動更新のままとする (docs/DECISIONS.md D-005)
 #
-# 比較に使うのはアーキテクチャ別のRELEASESフィード
+# 比較に使用するのはアーキテクチャ別のRELEASESフィード
 #   https://downloads.claude.ai/releases/win32/{x64,arm64}/RELEASES
-# で、scripts/setup/detect-host.shのresolve_latest_url()と同じ配布元を使う
+# で、scripts/setup/detect-host.shのresolve_latest_url()と同じ配布元を使用する
 # フィードはUTF-8のBOMを付けて配信されるため、BOMとCRを取り除いてから
 # 最新のnupkgバージョンを取り出し、pinと比べる
 #
-# 使い方 : check-claude-version.sh
-# 終了コード :
-#   0  = pinが最新 (またはpinがフィードより新しい)
-#   10 = フィードにpinより新しいリリースがある
-#   1  = 取得、読み込み、解析のいずれかでエラー
+# 使い方: check-claude-version.sh
+# 終了コード:
+#   0: pinが最新 (またはpinがフィードより新しい)
+#   10: フィードにpinより新しいリリースがある
+#   1: 取得、読み込み、解析のいずれかでエラー
 #
 # 標準出力は機械的に読み取れるkey=value形式で、次の項目を1行ずつ出す
 #   pinned=2.42304.2
@@ -27,7 +27,7 @@
 #   latest=3.6556.1
 #   arch_match=true
 #   status=up-to-date|newer-available|pin-ahead
-# [status]の値は、最新ならup-to-date、新しい版があればnewer-available、
+# [status]の値は、最新ならup-to-date、新しいバージョンがあればnewer-available、
 # pinが先行していればpin-aheadを返す
 #
 # テスト用に次の環境変数で入力を差し替えられる (すべて任意)
@@ -50,7 +50,7 @@ fail() {
 
 #
 # @brief 指定したアーキテクチャのRELEASESフィードのURLを組み立てる
-# @param $1 フィードのパス要素 (x64 または arm64)
+# @param $1 フィードのパス要素 (x64またはarm64)
 # @stdout フィードのURL
 # @note 取得元は環境変数[CCV_RELEASES_BASE_URL]で差し替えられる
 #
@@ -62,9 +62,9 @@ releases_url() {
 #
 # @brief RELEASESファイルからUTF-8のBOMとCRを取り除いて別ファイルに保存する
 # @param $1 読み込み元のRELEASESファイル
-# @param $2 取り除いた結果を書き出すファイル
+# @param $2 取り除いた結果を書き込むファイル
 # @note 上流のフィードは先頭にBOM (EF BB BF) が付き、改行はCR付きのことがある
-#       行頭に固定した正規表現で版を取り出すとき、これらが残ると一致しない
+#       行頭に固定した正規表現でバージョンを取り出す時、BOMやCRが残ると一致しない
 #
 strip_bom() {
 	local source_file="$1"
@@ -83,8 +83,8 @@ strip_bom() {
 # @brief RELEASESの内容から最新のnupkgバージョンを取り出す
 # @param $1 対象アーキテクチャのRELEASESファイル
 # @stdout 最新のバージョン番号
-# @return 0 = 取得成功、1 = AnthropicClaude-*-full.nupkgの記載がない
-# @note 版の比較はsort -Vで行い、数値の並びとして新しい方を選ぶ
+# @return 0: 取得成功、1: AnthropicClaude-*-full.nupkgの記載がない
+# @note バージョンの比較はsort -Vで行い、数値の並びとして新しい方を選ぶ
 #
 parse_latest_version() {
 	local releases_file="$1"
@@ -101,13 +101,13 @@ parse_latest_version() {
 
 #
 # @brief RELEASESの内容をローカルファイルから複製するか、フィードから取得して配置する
-# @param $1 フィードのパス要素 (x64 または arm64)
+# @param $1 フィードのパス要素 (x64またはarm64)
 # @param $2 ローカルのRELEASESファイル (空ならフィードから取得する)
-# @param $3 内容を書き出す先のファイル
+# @param $3 内容を書き込む先のファイル
 # @global CCV_RELEASES_BASE_URL (参照のみ)
 # @stderr エラー時のメッセージ
-# @return 0 = 配置成功 (失敗時はfailで終了する)
-# @note 取得にはcurlを優先して使い、なければwgetを使う
+# @return 0: 配置成功 (失敗時はfailで終了する)
+# @note 取得にはcurlを優先して使用し、なければwgetを使用する
 #       どちらも入っていない場合はエラーにして、黙って続行しない
 #
 acquire_releases() {
@@ -140,8 +140,8 @@ acquire_releases() {
 # @global CCV_DETECT_HOST_FILE、CCV_RELEASES_X64_FILE、CCV_RELEASES_ARM64_FILE (参照のみ)
 # @stdout pinned=、latest_x64=、latest_arm64=、latest=、arch_match=、status=
 # @stderr 警告とエラーのメッセージ
-# @note x64とarm64で最新版が食い違う場合は新しい方を採用し、警告を出す
-#       pinがフィードより新しい場合も警告だけ出して成功扱いにする
+# @note x64とarm64で最新バージョンが食い違う場合は新しい方を採用し、警告を出す
+#       pinがフィードより新しい場合も警告のみ出して成功扱いにする
 #       終了コードは比較結果に応じて0または10になる
 #
 main() {

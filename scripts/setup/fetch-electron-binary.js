@@ -1,27 +1,31 @@
 #!/usr/bin/env node
-// Fetches the Electron prebuilt binary into node_modules/electron/dist/.
-//
-// electron@42.0.0 (2026-05-06) removed the postinstall script that
-// historically populated dist/ during `npm install`. This helper restores
-// that behavior using @electron/get plus the Electron-maintained hardened
-// extractor, so the rest of the build pipeline (which depends on the dist/
-// layout) keeps working.
-//
-// The extractor is @electron-internal/extract-zip rather than the
-// unmaintained extract-zip package: upstream extract-zip (<=2.0.1) carries
-// two unfixed symlink-traversal advisories (GHSA-jmr9-qjv8-65gv and
-// GHSA-7pqw-9j4j-h8q3), while the fork reimplements extraction on a Rust
-// core with path-containment checks. The fork is ESM-only, so it is
-// resolved from the work dir and loaded with a dynamic import().
-//
-// @electron/get 5.x is ESM-only too. require() of it throws ERR_REQUIRE_ESM
-// before Node 22.12, so it is loaded the same way.
-//
-// Run from the directory containing node_modules/electron. Reads the
-// installed electron version from its package.json and downloads the
-// matching binary for linux and ELECTRON_TARGET_ARCH (default: host arch).
-//
-// See: https://github.com/aaddrick/claude-desktop-debian/issues/584
+/**
+ * @file fetch-electron-binary.js
+ * @brief Electronのプリビルドバイナリをnode_modules/electron/dist/へ取得する
+ *
+ * electron@42.0.0 (2026-05-06) は、npm install時にdist/を配置していた
+ * postinstallスクリプトを削除した
+ * このヘルパーは@electron/getとElectronが保守する堅牢化されたエクストラクターで
+ * その動作を復元し、dist/のレイアウトに依存するビルドパイプラインの残りを維持する
+ *
+ * エクストラクターには保守されていないextract-zipではなく
+ * @electron-internal/extract-zipを使用する
+ * 上流のextract-zip (<=2.0.1) には未修正のシンボリックリンク経由の
+ * パストラバーサル脆弱性が2件ある (GHSA-jmr9-qjv8-65gvとGHSA-7pqw-9j4j-h8q3)
+ * 一方、フォークはRustコアにパス封じ込めチェックを備えた抽出処理を再実装している
+ * フォークはESM専用のため、作業ディレクトリから解決し、動的import()で読み込む
+ *
+ * また、@electron/get 5.xもESM専用
+ * Node 22.12より前ではrequire()がERR_REQUIRE_ESMを送出するため、
+ * 同じ方法で読み込む
+ *
+ * node_modules/electronを含むディレクトリで実行する
+ * インストール済みのElectronバージョンをpackage.jsonから読み取り、
+ * linuxとELECTRON_TARGET_ARCH (既定: ホストのアーキテクチャ) に一致する
+ * バイナリをダウンロードする
+ *
+ * 参照: https://github.com/aaddrick/claude-desktop-debian/issues/584
+ */
 
 'use strict';
 
@@ -33,9 +37,13 @@ const { pathToFileURL } = require('node:url');
 const EXTRACTOR_PACKAGE = '@electron-internal/extract-zip';
 const ELECTRON_GET_PACKAGE = '@electron/get';
 
-// Resolve the ESM-only extractor from the work dir and return its extract
-// function. Fails loudly so a missing or reshaped package is never mistaken
-// for a successful fetch.
+/**
+ * @brief 作業ディレクトリからESM専用のエクストラクターを解決し、extract関数を返す
+ * @param {NodeRequire} workDirRequire 作業ディレクトリ基準のrequire
+ * @returns {Promise<{extract: Function, extractorPath: string}>} extract関数と解決したパス
+ * @note パッケージが欠落している場合や形式が変わった場合に
+ *       取得成功と誤認しないよう、明確に失敗させる
+ */
 async function loadExtractor(workDirRequire) {
 	let extractorPath;
 	try {
@@ -60,8 +68,12 @@ async function loadExtractor(workDirRequire) {
 	return { extract, extractorPath };
 }
 
-// Resolve @electron/get from the work dir and return its downloadArtifact.
-// A dynamic import() loads both the ESM 5.x releases and older CommonJS ones.
+/**
+ * @brief 作業ディレクトリから@electron/getを解決し、downloadArtifactを返す
+ * @param {NodeRequire} workDirRequire 作業ディレクトリ基準のrequire
+ * @returns {Promise<Function>} downloadArtifact関数
+ * @note 動的import()により、ESMの5.x系と古いCommonJSの両方を読み込める
+ */
 async function loadDownloadArtifact(workDirRequire) {
 	let getPath;
 	try {
@@ -89,11 +101,18 @@ async function loadDownloadArtifact(workDirRequire) {
 
 const SUPPORTED_ARCHS = ['x64', 'arm64', 'armv7l', 'ia32'];
 
-// The package's target architecture, not the build host's: an arm64
-// package built on an x64 host needs the arm64 Electron. dependencies.sh
-// sets ELECTRON_TARGET_ARCH from --arch; without it the host arch is used.
-// node's process.arch values map cleanly to electron release archs,
-// except 'arm' which electron publishes as 'armv7l'.
+/**
+ * @brief パッケージの対象アーキテクチャを解決する
+ * @param {object} env 環境変数
+ * @param {string} hostArch ホストのprocess.arch
+ * @returns {string} Electronのリリースで使用するアーキテクチャ名
+ * @note ビルドホストではなくパッケージの対象アーキテクチャを使用する
+ *       x64ホストでビルドしたarm64パッケージにはarm64向けのElectronが必要
+ *       dependencies.shは--archからELECTRON_TARGET_ARCHを設定し、
+ *       未設定の場合はホストのアーキテクチャを使用する
+ * @note Nodeのprocess.archの値はElectronのリリース用アーキテクチャに対応する
+ *       ただし'arm'はElectronが'armv7l'として公開する
+ */
 function resolveTargetArch(env, hostArch) {
 	const requested = env.ELECTRON_TARGET_ARCH || hostArch;
 	const arch = requested === 'arm' ? 'armv7l' : requested;
@@ -106,6 +125,7 @@ function resolveTargetArch(env, hostArch) {
 	return arch;
 }
 
+/** @brief Electronバイナリを取得してdist/へ展開する */
 async function main() {
 	const cwd = process.cwd();
 	const electronModuleDir = path.join(cwd, 'node_modules', 'electron');
@@ -127,9 +147,11 @@ async function main() {
 	const platform = 'linux';
 	const arch = resolveTargetArch(process.env, process.arch);
 
-	// Resolve @electron/get and the extractor from the work-dir's
-	// node_modules. The script lives at scripts/setup/ so a plain
-	// require() walks up from there and never sees work_dir/.
+	/**
+	 * @note @electron/getとエクストラクターは作業ディレクトリのnode_modulesから解決する
+	 *       このスクリプトはscripts/setup/にあり、通常のrequire()では
+	 *       そこから上位へたどるのみではwork_dir/が見つからないため
+	 */
 	const workDirRequire = createRequire(path.join(cwd, 'package.json'));
 	const downloadArtifact = await loadDownloadArtifact(workDirRequire);
 	const { extract, extractorPath } = await loadExtractor(workDirRequire);
