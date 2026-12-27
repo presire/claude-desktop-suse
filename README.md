@@ -20,7 +20,7 @@ This is a fork of [aaddrick/claude-desktop-debian](https://github.com/aaddrick/c
 |:---|:---|:---|
 | Core | Native Linux support | Runs Claude Desktop natively, without virtualization or Wine. |
 | Core | In-app topbar | Adds a hamburger menu, sidebar toggle, search, and navigation through a Window Controls Overlay (WCO) shim in hybrid mode. |
-| Core | Titlebar styles | Offers three modes:<br>hybrid (default, OS frame plus in-app topbar), native, and hidden. |
+| Core | Titlebar styles | Offers two modes:<br>hybrid (default, OS frame plus in-app topbar) and native (OS frame only).<br>A third mode, hidden, does not work properly on Linux and is kept for diagnostics only. |
 | Core | Window icon | Sets the Claude logo as the window icon, so X11 window managers such as KWin draw the app icon in the titlebar, `[Alt]-[Tab]` switcher, and taskbar instead of Electron's default atom glyph. |
 | Core | Close-to-tray | Closing the window hides it to the tray and keeps MCP servers and schedulers running.<br>Set `CLAUDE_QUIT_ON_CLOSE=1` to quit the app outright instead. |
 | Core | Run on startup | Provides XDG Autostart integration for the "Run on startup" settings toggle. |
@@ -28,13 +28,14 @@ This is a fork of [aaddrick/claude-desktop-debian](https://github.com/aaddrick/c
 | Core | KDE Plasma Wayland launcher grouping | Sets `pkg.desktopName` inside the packaged `app.asar`, so KDE Plasma groups Claude Desktop windows under the installed `.desktop` file.<br>This fixes ungrouped taskbar entries on Wayland. |
 | Core | Tray icon | Picks the tray glyph that matches dark or light panels (`CLAUDE_TRAY_USE_DARK_ICON` overrides it) and keeps the tray menu working on Linux. |
 | Core | MCP support | Full Model Context Protocol integration.<br>Servers deleted in Settings stay deleted, and `mcpServers` survive a failed config load.<br>Edit `~/.config/Claude/claude_desktop_config.json` by hand only while the app is closed. |
-| Core | Cowork mode | Pluggable isolation backends (bubblewrap, KVM, or host) with auto-detection, daemon auto-respawn with cooldown, and a `{src, dst}` mount form for distinct host and sandbox paths.<br>Re-derived against the upstream "yukonSilver" VM refactor (Claude Desktop 1.13576+). |
+| Core | Cowork mode | Pluggable isolation backends (bubblewrap, KVM, or host) with auto-detection, daemon auto-respawn with cooldown, and a `{src, dst}` mount form for distinct host and sandbox paths.<br>Re-derived against the upstream "yukonSilver" VM refactor (Claude Desktop 1.13576+).<br>Install `bubblewrap` to isolate Cowork; see [Cowork isolation](#cowork-isolation). |
 | Core | Diagnostics | Built-in health check via `claude-desktop --doctor`, covering the display server, sandbox permissions, MCP config, stale locks, IBus/GTK input-method routing, Cowork backend readiness, password-store detection, file-manager entries, disk space, and recent Electron crash history. |
 | System integration | Global hotkey | `[Ctrl] + [Alt] + [Space]` works on X11 and on Wayland through XWayland.<br>The native Wayland route uses the XDG GlobalShortcuts portal. (`CLAUDE_USE_WAYLAND=1`) |
 | System integration | Quick Window patches | Applies Quick Window blur and visibility patches on KDE only, which avoids GNOME regressions. |
 | System integration | Keyring detection | Auto-detects the keyring (`--password-store`) for kwallet6 and gnome-libsecret. This fixes session persistence on KDE Plasma and other desktops where Electron's `safeStorage` was unavailable. |
 | System integration | GPU crash auto-recovery | If a previous launch died with a Chromium GPU FATAL, the next launch automatically uses safe GPU flags. Override with `CLAUDE_DISABLE_GPU=0`. |
 | System integration | AppStream metadata | Ships AppStream metainfo, so the package appears in GNOME Software and KDE Discover with its name, summary, icon, and branding. |
+| System integration | File manager integration | Adds "Open in Claude Code" and "Send to Claude" to Dolphin's context menu, and "Send to Claude" to Nautilus.<br>See [File Manager Integration](docs/CONFIGURATION.md#file-manager-integration). |
 | System integration | Helper-process cleanup | Cleans up helper processes on an explicit quit, so Desktop-owned Cowork, Claude config, and extension helpers are not left running. |
 | System integration | Launch-time reapers | Matches helpers by their argv shape, so an editor or `tail -f` that merely names `cowork-vm-service.js` is never killed.<br>They only reap extension servers started by an earlier launch, never send SIGKILL to a reused PID, and remove a `SingletonLock` only when its PID is dead. |
 | System integration | Log management | De-duplicates Electron output in `launcher.log` and caps it per session with `ELECTRON_LOG_CAP_BYTES` (default 20[MiB]). |
@@ -100,7 +101,16 @@ See [Node.js and asar](docs/BUILDING.md#nodejs-and-asar) for the Node.js require
 
 ### Using Pre-built Releases
 
-Download the latest `.rpm` from the [Releases page](https://github.com/presire/claude-desktop-suse/releases).  
+Download the latest `.rpm` for your distribution from the [Releases page](https://github.com/presire/claude-desktop-suse/releases).  
+
+| Distribution | File name ends with |
+|:---|:---|
+| openSUSE Leap 16.0 | `.x86_64.opensuse-leap-16.0.rpm` |
+| openSUSE Leap 16.1 | `.x86_64.opensuse-leap-16.1.rpm` |
+| openSUSE Tumbleweed | `.x86_64.opensuse-tumbleweed.rpm` |
+
+Only x86_64 packages are published. For arm64, build the package yourself.  
+(see [Building arm64 packages on an x64 host](docs/BUILDING.md#building-arm64-packages-on-an-x64-host) for cross-building)  
 AppImages are not published there; build one with `./build.sh --build appimage`.  
 
 #### Importing the RPM signing key
@@ -140,6 +150,18 @@ sha256sum -c --ignore-missing SHA256SUMS.txt
 ```
 
 To remove the key later: `sudo rpm -e gpg-pubkey-07faec11`  
+
+### Cowork isolation
+
+The package does not install `bubblewrap`, the default Cowork sandbox.  
+Without it, and when KVM is not available either, Cowork runs directly on the host with **no isolation**.  
+
+```bash
+sudo zypper install bubblewrap
+```
+
+Run `claude-desktop --doctor` to check which backend is used.  
+See [Cowork Backend](docs/CONFIGURATION.md#cowork-backend) for details.  
 
 <br>
 

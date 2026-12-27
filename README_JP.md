@@ -20,7 +20,7 @@
 |:---|:---|
 | ネイティブLinuxサポート | 仮想化やWineを使用せずにClaude Desktopを実行できる。 |
 | アプリケーション内トップバー | WCOシムにより、ハンバーガーメニュー、サイドバートグル、検索、ナビゲーションを提供する。(hybridモード) |
-| タイトルバースタイル | hybrid(デフォルト：OSフレーム + アプリケーション内トップバー)、ネイティブ、hiddenの3モードを選択できる。 |
+| タイトルバースタイル | hybrid (デフォルト: OSフレーム + アプリケーション内トップバー) とnative (OSフレームのみ) の2モードを選択できる。<br>hiddenモードもあるが、Linuxでは正常に動作しないため診断用に残している。 |
 | ウィンドウアイコン | Claudeロゴをウィンドウアイコンに設定する。<br>X11のウィンドウマネージャ (KWin等) が、Electron既定のアトム型アイコンではなくアプリケーションアイコンをタイトルバー、`[Alt] + [Tab]`、タスクバーに描画する。 |
 | 閉じてトレイに格納 | ウィンドウを閉じるとトレイに隠れ、MCPサーバやスケジューラを維持する。<br>逆の動作を望む場合は、`CLAUDE_QUIT_ON_CLOSE=1`でアプリケーションを明示的に終了できる。 |
 | スタートアップ起動 | [起動時に実行]設定トグルをXDG自動起動に連携する。 |
@@ -28,19 +28,20 @@
 | KDE Plasma Waylandランチャーグルーピング | パッケージされた`app.asar`内にpkg.desktopNameを設定し、KDE PlasmaがClaude Desktopのウィンドウをインストール済みの.desktopファイルと同じグループにまとめる。(Waylandのタスクバーで分離表示される問題を修正) |
 | トレイアイコン | パネルの明暗に合うトレイアイコンを選び (`CLAUDE_TRAY_USE_DARK_ICON`で上書き可能)、Linuxでトレイメニューが使用できる状態を保つ。 |
 | MCP (Model Context Protocol) サポート | MCPを完全に統合する。<br>設定画面で削除したサーバは削除されたまま保持され、設定の読み込みに失敗してもmcpServersは失われない。<br>`claude_desktop_config.json`を手動で編集する場合は、アプリケーションを終了してから行う。<br><br>設定ファイルの場所: `~/.config/Claude/claude_desktop_config.json` |
-| Coworkモード | プラガブルな分離バックエンド (bubblewrap / KVM / host) と自動検出、クールダウン付きのデーモン自動再起動、ホストとサンドボックスで異なるパスをマウントする{src, dst}形式に対応する。<br><br>Claude Desktop 1.13576以降のCowork VM関連コードの変更に合わせて、Linux向けパッチを作成し直している。 |
+| Coworkモード | プラガブルな分離バックエンド (bubblewrap / KVM / host) と自動検出、クールダウン付きのデーモン自動再起動、ホストとサンドボックスで異なるパスをマウントする{src, dst}形式に対応する。<br><br>Claude Desktop 1.13576以降のCowork VM関連コードの変更に合わせて、Linux向けパッチを作成し直している。<br><br>Coworkを分離して動作させるには、`bubblewrap`をインストールする。([Coworkの分離](#coworkの分離)を参照) |
 | 診断機能 | `claude-desktop --doctor`によるヘルスチェックを実行する。<br>ディスプレイサーバ、サンドボックス権限、MCP設定、残留ロック、IBus/GTK入力メソッド経路、Coworkバックエンドの状態、パスワードストア検出、ファイルマネージャー項目、ディスク空き容量、直近のElectronクラッシュ履歴を確認する。 |
 | グローバルホットキー | `[Ctrl] + [Alt] + [Space]`で呼び出せる。<br>X11およびWayland (XWayland経由) で動作し、ネイティブWaylandではXDG GlobalShortcutsポータルを使用する。(`CLAUDE_USE_WAYLAND=1`) |
 | Quick Windowのフォーカス喪失 / 表示状態パッチ | KDE限定で適用し、GNOMEでの回帰を回避する。 |
 | キーリング自動検出 | --password-storeによりkwallet6 / gnome-libsecretを検出する。<br>ElectronのsafeStorageが利用できなかったKDE Plasma等のデスクトップで、セッション永続化を修正する。 |
 | GPUクラッシュ自動復旧 | 前回起動がChromium GPU FATALで終了していた場合、次回起動時に安全なGPUフラグを自動適用する。(`CLAUDE_DISABLE_GPU=0`で上書き可能) |
 | AppStreamメタ情報 | GNOME Software / KDE Discoverにパッケージ名、概要、アイコン、ブランド情報を表示する。 |
-| 終了時のヘルパープロセス整理 | 明示的に終了した時にヘルパープロセスをクリーンアップして、Desktop所有のCowork、Claude設定、拡張ヘルパーが取り残されないようにする。 |
-| 起動時のヘルパー回収 | コマンドライン引数の形で判定する。(`cowork-vm-service.js`を名前に含むだけのエディタや`tail -f`は終了させない)<br>拡張機能サーバは過去の起動で生成されたものだけを回収して、途中で再利用されたPIDにはSIGKILLを送らない。<br>`SingletonLock`はPIDが終了している場合のみ除去する。 |
+| ファイルマネージャー連携 | Dolphinのコンテキストメニューに「Open in Claude Code」と「Send to Claude」、Nautilusに「Send to Claude」を追加する。<br>詳細は[File Manager Integration](docs/CONFIGURATION.md#file-manager-integration)を参照。 |
+| 終了時のヘルパープロセス整理 | 明示的に終了した時にヘルパープロセスをクリーンアップして、Desktop所有のCowork、Claude設定、拡張ヘルパーの取り残しを防ぐ。 |
+| 起動時のヘルパー回収 | コマンドライン引数の形で判定する。(`cowork-vm-service.js`を引数に含むのみのエディタや`tail -f`は終了させない)<br>拡張機能サーバは過去の起動で生成されたもののみを回収して、途中で再利用されたPIDにはSIGKILLを送らない。<br>`SingletonLock`はPIDが終了している場合のみ除去する。 |
 | ログの重複排除と上限 | `launcher.log`へのElectron出力を重複圧縮して、1セッションあたりの上限を設定する。(ELECTRON_LOG_CAP_BYTES、デフォルト20[MiB]) |
 | AppImageのランタイム | 静的リンクのtype2ランタイムと、SHA-256で固定したビルドツールで生成する。<br>libfuse2パッケージは不要。 |
-| Electron 45ベース | Windowsパッケージに同梱されるものと同じElectron 45でビルドする。<br>ネイティブWaylandでは、AppImageが非表示のデスクトップエントリを書き、xdg-desktop-portal 1.20以降でもGlobalShortcutsポータルのアプリID登録が通るようにする。 |
-| ウィンドウ周りの互換性 | メニューバーは`[Alt]`キーを離した時のみ反応するため、`[Alt] + [Shift]`や`[Alt] + [F4]`で誤って切り替わらない。<br>上流のtitleBarStyle移行後もGNOME/X11でAboutウィンドウを描画できる。<br>X11のスロッピーフォーカス環境では、マウスを重ねただけでウィンドウが前面に出る動作を抑制する。 |
+| Electron 45ベース | Windowsパッケージに同梱されるものと同じElectron 45でビルドする。<br>ネイティブWaylandでは、AppImageが非表示のデスクトップエントリを作成し、xdg-desktop-portal 1.20以降でもGlobalShortcutsポータルにアプリIDを登録できる。 |
+| ウィンドウ周りの互換性 | メニューバーは`[Alt]`キーを離した時のみ反応するため、`[Alt] + [Shift]`や`[Alt] + [F4]`で誤って切り替わらない。<br>上流のtitleBarStyle移行後もGNOME/X11でAboutウィンドウを描画できる。<br>X11のスロッピーフォーカス環境では、マウスを重ねたのみでウィンドウが前面に出る動作を抑制する。 |
 
 ### スクリーンショット
 
@@ -98,7 +99,16 @@ Node.jsの要件とビルド時の用意方法については、[Node.jsとasar]
 
 ### ビルド済みリリースの利用
 
-[リリースページ](https://github.com/presire/claude-desktop-suse/releases)から最新の.rpmをダウンロードできます。  
+[リリースページ](https://github.com/presire/claude-desktop-suse/releases)から、使用中のディストリビューションに合う最新の.rpmをダウンロードできます。  
+
+| ディストリビューション | ファイル名の末尾 |
+|:---|:---|
+| openSUSE Leap 16.0 | `.x86_64.opensuse-leap-16.0.rpm` |
+| openSUSE Leap 16.1 | `.x86_64.opensuse-leap-16.1.rpm` |
+| openSUSE Tumbleweed | `.x86_64.opensuse-tumbleweed.rpm` |
+
+公開しているのはx86_64向けのみです。arm64向けは、ご自身でビルドしてください。  
+(クロスビルドの手順は[x64ホスト上でのarm64パッケージのビルド](docs/BUILDING_JP.md#x64ホスト上でのarm64パッケージのビルド)を参照)  
 AppImageは公開していないため、`./build.sh --build appimage`でビルドしてください。  
 
 #### RPM署名鍵のインポート
@@ -139,6 +149,18 @@ sha256sum -c --ignore-missing SHA256SUMS.txt
 ```
 
 公開鍵を削除する場合: `sudo rpm -e gpg-pubkey-07faec11`  
+
+### Coworkの分離
+
+Coworkの既定のサンドボックスである`bubblewrap`は、パッケージと一緒にはインストールされません。  
+`bubblewrap`がなく、KVMも使用できない場合、Coworkは**分離なし**でホスト上で直接動作します。  
+
+```bash
+sudo zypper install bubblewrap
+```
+
+使用されるバックエンドは、`claude-desktop --doctor`で確認できます。  
+詳細は[Cowork Backend](docs/CONFIGURATION.md#cowork-backend)を参照してください。  
 
 <br>
 
@@ -240,10 +262,10 @@ Coworkモードの準備状況 - 使用されるバックエンドと、不足�
 - **[dubreal](https://github.com/dubreal)** - 起動時にD-Busでkwallet6 / gnome-libsecretを検出する--password-storeキーリング検出により、ElectronのsafeStorageが利用できなかったKDE Plasma等のデスクトップでセッション永続化を修正
 - **[JustinJLeopard](https://github.com/JustinJLeopard)** - Node 24のextract-zipが何もせずに終了した後のElectronバイナリ欠落を検出し、@electron/getキャッシュから復旧する`unzip`フォールバックを追加。  
   さらにGNOME Software、KDE Discover、App Centerにパッケージを表示するAppStreamメタ情報を提供
-- **[tkrag](https://github.com/tkrag)** - スロッピーフォーカス / フォーカス追従型のWM下で、X11ウィンドウがマウスを重ねただけで前面に出るバグの診断と修正
+- **[tkrag](https://github.com/tkrag)** - スロッピーフォーカス / フォーカス追従型のWM下で、X11ウィンドウがマウスを重ねたのみで前面に出るバグの診断と修正
 - **[maplefater](https://github.com/maplefater)** - 上流がログ呼び出しをカンマ式に畳み込んだ後、信頼済みフォルダ追加処理の.asarガードをメソッド宣言へ再アンカー
 - **[MitchSchwartz](https://github.com/MitchSchwartz)** - 2つ目の`app.asar`ファイルドロップ経路 (2つ目のインスタンスの引数収集処理のファイル存在確認の分岐) を発見し、そこで.asarパスを拒否することで、タスクバーから再表示するたびにアプリ自身のバンドル添付を求められないよう修正
-- **[LiukScot](https://github.com/LiukScot)** - トレイ再構築用ミューテックスをトレーリングエッジ方式にして起動時のダークテーマアイコンが黒で固着しないようにし、上流がコンテキストメニューの接続方法を構築済みメニューオブジェクトに変更した後のトレイアイコンをインプレースで更新する高速パスを復元
+- **[LiukScot](https://github.com/LiukScot)** - トレイ再構築用ミューテックスをトレーリングエッジ方式にして起動時のダークテーマアイコンが黒で固着する問題を防ぎ、上流がコンテキストメニューの接続方法を構築済みメニューオブジェクトに変更した後のトレイアイコンをインプレースで更新する高速パスを復元
 - **[jerem](https://github.com/jerem)** - ネイティブWaylandでQuick EntryのグローバルショートカットをXDG GlobalShortcutsポータル経由にし、すべてのChromiumの機能指定を単一の--enable-features=スイッチに統合
 - **[caidejager](https://github.com/caidejager)** - 制限の厳しいumask下でビルドされたパッケージでCowork VMデーモンが自動起動しなかった原因を診断し、debとAppImageのインストール権限を正規化
 - **[DhanushSantosh](https://github.com/DhanushSantosh)** - ランチャーログ内の前回GPUプロセスのFATALを検出し、次回起動時に安全なGPUフラグで自動再起動するGPUクラッシュ自動復旧
