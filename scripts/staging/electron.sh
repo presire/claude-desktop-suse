@@ -4,12 +4,12 @@
 #
 # ネイティブモジュールを展開したまま同梱するためasarは--unpack付きで詰め直し、
 # ネイティブ関連のスタブとcoworkのデーモンをunpacked側へ置く
-# Electron本体は権限を保ったまま複製する
+# Electron本体は権限を保ったまま複製し、ion-dist.asarをresourcesへ加える
 #
 # 読み込み元 : build.sh
 # 参照するグローバル変数 : asar_exec, app_staging_dir, source_dir,
-#   node_pty_dir, node_pty_build_dir, node_pty_native_rel,
-#   chosen_electron_module_path
+#   node_pty_build_dir, node_pty_native_rel, chosen_electron_module_path,
+#   claude_extract_dir
 # 変更するグローバル変数 : electron_resources_dest, pe_native_modules
 #   (pe_native_modulesは関数内の走査結果を保持する配列)
 #
@@ -109,7 +109,7 @@ _list_unpacked_files() {
 # @global asar_exec (参照のみ) asarの実行ファイル
 # @global app_staging_dir (参照のみ) app.asarとunpacked側の置き場所
 # @global source_dir (参照のみ) スタブとデーモンのコピー元
-# @global node_pty_dir, node_pty_build_dir, node_pty_native_rel (参照のみ)
+# @global node_pty_build_dir, node_pty_native_rel (参照のみ)
 #       node-ptyのネイティブバイナリの配置を決める
 # @global unpacked_files (_list_unpacked_filesが設定する) 走査結果
 # @note ネイティブモジュールの欠落、PE形式の混入、asarの失敗、
@@ -165,8 +165,8 @@ finalize_app_asar() {
 
 	# V8のcompile-cacheはビルド環境の絶対パスやコードキャッシュを含み、
 	# 別の環境へ配布すると壊れたキャッシュとして読み込まれる
-	# 上流のnupkgには混ざっているため、詰め直す前に必ず落とす
-	# 古いバンドルには無いので、無いこと自体は失敗にしない
+	# x64のnupkgには混ざっているため、詰め直す前に必ず落とす
+	# arm64のnupkgには無いので、無いこと自体は失敗にしない
 	local compile_cache='app.asar.contents/compile-cache'
 	if [[ -e $compile_cache || -L $compile_cache ]]; then
 		local cache_files=0
@@ -235,16 +235,8 @@ finalize_app_asar() {
 	# 別アーキテクチャ向けのprebuildを複製する事故も防げる
 	local pty_unpacked_root="$app_staging_dir/app.asar.unpacked"
 	local pty_unpacked_dir="$pty_unpacked_root/node_modules/node-pty"
-	local pty_src_root=''
-	if [[ -n $node_pty_dir ]]; then
-		pty_src_root="$node_pty_dir"
-	elif [[ -n $node_pty_build_dir ]]; then
-		pty_src_root="$node_pty_build_dir/node_modules/node-pty"
-	fi
+	local pty_src_root="$node_pty_build_dir/node_modules/node-pty"
 	local pty_native_rel="${node_pty_native_rel:-}"
-	if [[ -z $pty_native_rel && -f $pty_src_root/build/Release/pty.node ]]; then
-		pty_native_rel='build/Release'
-	fi
 
 	if [[ -n $pty_native_rel && -f $pty_src_root/$pty_native_rel/pty.node ]]; then
 		echo 'Copying node-pty native binaries to unpacked directory...'
@@ -332,4 +324,18 @@ stage_electron() {
 	else
 		echo "Warning: Electron resources directory not found at $electron_resources_src"
 	fi
+}
+
+#
+# @brief Third-Party Inferenceの設定画面が使うion-dist.asarをresourcesへ複製する
+# @global claude_extract_dir (参照のみ) 複製元のnupkgの展開先
+# @global electron_resources_dest (参照のみ) 複製先のresourcesディレクトリ
+# @note アプリはprocess.resourcesPath/ion-dist.asarを通常のファイルとして読み、
+#       無いと設定画面がERR_UNEXPECTEDで読み込みに失敗する (issue #488)
+#       そのため複製に失敗した場合はexit 1で中断する
+#
+copy_ion_dist() {
+	cp "$claude_extract_dir/lib/net45/resources/ion-dist.asar" \
+		"$electron_resources_dest/ion-dist.asar" || exit 1
+	echo 'Copied ion-dist.asar'
 }

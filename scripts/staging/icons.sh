@@ -22,6 +22,7 @@
 # @global dark_tray_icons (参照のみ) trueなら暗色版のトレイアイコンを既定にする
 # @note claude.exeやアイコンの抽出に失敗した場合はexit 1で中断する
 #       トレイアイコン群やImageMagickが無い場合は警告だけで続行する
+#       (--dark指定時に暗色版が無い場合はexit 1で中断する)
 #
 process_icons() {
 	section_header 'Icon Processing'
@@ -72,12 +73,6 @@ process_icons() {
 	# トレイアイコンはアプリがresourcesから読むため、先に一式を複製する
 	local claude_locale_src="$claude_extract_dir/lib/net45/resources"
 	echo 'Copying and processing tray icon files for Linux...'
-	if [[ ! -d $claude_locale_src ]]; then
-		echo "Warning: Claude resources directory not found at $claude_locale_src"
-		section_footer 'Icon Processing'
-		return
-	fi
-
 	cp "$claude_locale_src/Tray"* "$electron_resources_dest/" 2>/dev/null || \
 		echo 'Warning: No tray icon files found'
 
@@ -85,25 +80,12 @@ process_icons() {
 	# アプリが参照するのはDarkの付かない名前なので、複製して名前を揃える
 	if [[ $dark_tray_icons == true ]]; then
 		echo 'Replacing default tray icons with dark-mode variants...'
-		local base dark
-		for dark in "$electron_resources_dest"/TrayIconTemplate-Dark*.png; do
-			[[ ! -f $dark ]] && continue
-			base="${dark/-Dark/}"
-			cp "$dark" "$base"
-			echo "  $(basename "$dark") -> $(basename "$base")"
-		done
-		local dark_ico="$electron_resources_dest/Tray-Win32-Dark.ico"
-		local base_ico="$electron_resources_dest/Tray-Win32.ico"
-		if [[ -f $dark_ico ]]; then
-			cp "$dark_ico" "$base_ico" || exit 1
-			echo "  $(basename "$dark_ico") -> $(basename "$base_ico")"
-		fi
-		local dark_linux="$electron_resources_dest/TrayIconLinux-Dark.png"
-		local base_linux="$electron_resources_dest/TrayIconLinux.png"
-		if [[ -f $dark_linux ]]; then
-			cp "$dark_linux" "$base_linux" || exit 1
-			echo "  $(basename "$dark_linux") -> $(basename "$base_linux")"
-		fi
+		cp "$electron_resources_dest/Tray-Win32-Dark.ico" \
+			"$electron_resources_dest/Tray-Win32.ico" || exit 1
+		echo '  Tray-Win32-Dark.ico -> Tray-Win32.ico'
+		cp "$electron_resources_dest/TrayIconLinux-Dark.png" \
+			"$electron_resources_dest/TrayIconLinux.png" || exit 1
+		echo '  TrayIconLinux-Dark.png -> TrayIconLinux.png'
 		echo 'Dark-mode tray icons installed as default'
 	fi
 

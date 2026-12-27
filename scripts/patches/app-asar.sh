@@ -3,16 +3,15 @@
 # @brief app.asarへのパッチ適用を全体として順に進める
 #
 # app.asarを取り出し、起動用の入口を差し替え、ネイティブモジュールをスタブに置き換え、
-# 翻訳ファイルとトレイアイコンを配置したうえで、機能ごとのパッチを呼び出す
+# 翻訳ファイルの同梱を確認してトレイアイコンを配置したうえで、
+# 機能ごとのパッチを呼び出す
 # 個々の書き換えは各パッチのスクリプトが完結させるので、
 # ここでは何をどの順で適用するかだけを管理する
 #
 # 読み込み元 : build.sh
 # 参照するグローバル変数 : claude_extract_dir、app_staging_dir、asar_exec、
 #                          source_dir、build_format、dark_tray_icons、WM_CLASS
-# 変更するグローバル変数 : main_js、STARTUP_WM_CLASS (exportする)、
-#                          electron_var、electron_var_re
-#                          (後ろ2つは呼び出したトレイのパッチが変更する)
+# 変更するグローバル変数 : main_js、STARTUP_WM_CLASS (exportする)
 #
 
 #
@@ -70,9 +69,8 @@ _derive_startup_wm_class() {
 # @global patch_noop_declared (本関数で空にする)
 # @stderr 実行に失敗した場合、または効果を確認できなかった場合のメッセージ
 # @return 0 = 実行でき、効果も確認できた、1 = それ以外
-# @note トレイのパッチはelectron_varとelectron_var_reをグローバル変数として残し、
-#       後続のパッチがそれを読む
-#       そのため出力をサブシェルで受け取ると、値が失われてしまう
+# @note パッチは無変更の宣言をpatch_noop_declaredに残すため、
+#       出力をサブシェルで受け取ると宣言が失われてしまう
 #       また、途中まで書き換えて失敗したパッチを、ダイジェストが動いたという理由で
 #       有効とみなしてはいけないため、終了コードが0以外なら段階を失敗させる
 #       最初の実行ではcheckを使い、.vite/buildのダイジェストが変わるか、
@@ -136,15 +134,6 @@ _suse_patch_stage_fail() {
 #
 _run_suse_patch_stage() {
 	local mode="${1:-check}"
-	# トレイのパッチが使うelectronモジュールの変数名を取り出す
-	_run_suse_patch_function extract_electron_variable "$mode" || _suse_patch_stage_fail
-
-	# nativeThemeを誤った変数から参照している箇所を直す
-	_run_suse_patch_function fix_native_theme_references "$mode" || _suse_patch_stage_fail
-
-	# トレイメニューのハンドラを差し替える
-	_run_suse_patch_function patch_tray_menu_handler "$mode" || _suse_patch_stage_fail
-
 	# テーマに応じたトレイアイコンの選択を追加する
 	_run_suse_patch_function patch_tray_icon_selection "$mode" || _suse_patch_stage_fail
 
@@ -152,18 +141,11 @@ _run_suse_patch_stage() {
 	# Cinnamonの暗いパネルでは明るいアイコンが見えないため (#604)
 	_run_suse_patch_function patch_tray_icon_env_override "$mode" || _suse_patch_stage_fail
 
-	# テーマの変更時に、トレイアイコンをその場で差し替える高速な経路を差し込む
-	# アイコンを破棄して作り直す方法では、KDEでSNIの項目が二重に残る競合が起きるため
-	_run_suse_patch_function patch_tray_inplace_update "$mode" || _suse_patch_stage_fail
-
 	# Linuxではトレイのコンテキストメニューを残す
 	# 上流の使用量メニューの分岐は、setContextMenuを右クリック時の
 	# popUpContextMenuに置き換えるが、ElectronのLinuxでは動かない
 	# 代わりに左クリックをトレイの起動として記録し、使用量の取得に使う
 	_run_suse_patch_function patch_tray_linux_context_menu "$mode" || _suse_patch_stage_fail
-
-	# menuBarEnabledが未設定のときにtrueになる既定値を入れる
-	_run_suse_patch_function patch_menu_bar_default "$mode" || _suse_patch_stage_fail
 
 	# Linuxでファイルマネージャー連携エントリの生成を有効にする
 	_run_suse_patch_function patch_file_manager_entries_linux "$mode" || _suse_patch_stage_fail
@@ -173,9 +155,6 @@ _run_suse_patch_stage() {
 
 	# 終了メニューの項目に[Ctrl]+[Q]を割り当てる (SUSE固有)
 	_run_suse_patch_function patch_exit_accelerator "$mode" || _suse_patch_stage_fail
-
-	# Claude CodeのLinux対応を追加する
-	_run_suse_patch_function patch_linux_claude_code "$mode" || _suse_patch_stage_fail
 
 	# Linuxでは自動更新と更新メタデータの取得を止める (D-001)
 	_run_suse_patch_function patch_disable_auto_updater "$mode" || _suse_patch_stage_fail
@@ -192,13 +171,10 @@ _run_suse_patch_stage() {
 
 	# Linux向けのCoworkモードを有効にする (TypeScriptのVMクライアントとUnixソケット)
 	# 実バンドルでは必須のサブパッチが1つでも欠けたら書き込まずに失敗する
-	COWORK_STRICT=1 _run_suse_patch_function patch_cowork_linux "$mode" || _suse_patch_stage_fail
+	_run_suse_patch_function patch_cowork_linux "$mode" || _suse_patch_stage_fail
 
 	# GitHub組み込みMCPのPEサイドカーをLinuxで起動しない
 	_run_suse_patch_function patch_pe_sidecar_linux_guard "$mode" || _suse_patch_stage_fail
-
-	# 同梱のvirtiofsdを代替として使えるよう、探索の条件を外す
-	_run_suse_patch_function patch_virtiofsd_probe "$mode" || _suse_patch_stage_fail
 
 	# claude.aiのデスクトップ用トップバーがLinuxで描画されるよう、
 	# WCO(Window Controls Overlay、ウィンドウ枠のボタン領域) の互換処理を
@@ -209,15 +185,9 @@ _run_suse_patch_stage() {
 	# 詳しくはdocs/learnings/linux-topbar-shim.mdを参照する
 	_run_suse_patch_function patch_wco_shim "$mode" || _suse_patch_stage_fail
 
-	# 設定の読み込みに失敗した状態で書き込むとmcpServersが消えるため、
-	# その場合は既存のmcpServersを残す
-	# 設定画面で削除したサーバーは、そのまま書き込む (#400)
+	# 設定の読み込みに失敗した場合でもmcpServersが消えないよう、
+	# 上流が持つ書き込みの保護が残っていることを確認する (#400)
 	_run_suse_patch_function patch_config_write_merge "$mode" || _suse_patch_stage_fail
-
-	# 画面に出る前に起動したシェルがDA1応答を待ち続けないよう、
-	# メインプロセスから応答し、xtermからの重複応答を捨てる
-	# fish 4.xではタブが10秒間空白になり、貼り付けたコマンドも失われる
-	_run_suse_patch_function patch_terminal_da_reply "$mode" || _suse_patch_stage_fail
 
 	# addTrustedFolderで.asarのパスを除外する
 	# 不要な設定の書き込みが、古いキャッシュの上書き不具合を増やすため (#400)
@@ -257,8 +227,6 @@ patch_app_asar() {
 	echo "Original main entry: $original_main"
 
 	cp "$source_dir/scripts/frame-fix-wrapper.js" app.asar.contents/frame-fix-wrapper.js || exit 1
-	cp "$source_dir/scripts/frame-fix-menu.js" app.asar.contents/frame-fix-menu.js || exit 1
-	cp "$source_dir/scripts/frame-fix-autostart.js" app.asar.contents/frame-fix-autostart.js || exit 1
 
 	cat > app.asar.contents/frame-fix-entry.js << EOFENTRY
 // Load frame fix first
@@ -279,7 +247,7 @@ EOFENTRY
 	# rpmではclaude-desktop.desktopをインストールする
 	# AppImageはAppDirの中にio.github.presire.claude-desktop-suse.desktopを
 	# 同梱し、Gear LeverやAppImageLauncherが統合に使うidになる
-	echo 'Modifying package.json to load frame fix and add node-pty...'
+	echo 'Modifying package.json to load frame fix...'
 	local desktop_name='claude-desktop.desktop'
 	if [[ ${build_format:-} == 'appimage' ]]; then
 		desktop_name='io.github.presire.claude-desktop-suse.desktop'
@@ -290,10 +258,8 @@ const pkg = require('./app.asar.contents/package.json');
 pkg.originalMain = pkg.main;
 pkg.main = 'frame-fix-entry.js';
 pkg.desktopName = process.argv[1];
-pkg.optionalDependencies = pkg.optionalDependencies || {};
-pkg.optionalDependencies['node-pty'] = '^1.0.0';
 fs.writeFileSync('./app.asar.contents/package.json', JSON.stringify(pkg, null, 2));
-console.log('Updated package.json: main entry, desktopName=' + process.argv[1] + ', and node-pty dependency');
+console.log('Updated package.json: main entry, desktopName=' + process.argv[1]);
 " "$desktop_name"
 
 	# パッケージ用のスクリプトとbuild.shは、この値を全ての.desktopの
@@ -334,36 +300,24 @@ console.log('Updated package.json: main entry, desktopName=' + process.argv[1] +
 	}
 	echo "Main-process JS: $main_js"
 
-	# MB-1の検知用の仕掛け (tripwire)
-	# メニューバーを表示したままにする既定値が残っているかを確認する
-	# トレイのパッチはこの既定値を前提にしている
-	# 上流が既定値を反転させると、Linuxではメニューバーが既定で非表示になる
+	# 検知用の仕掛け (tripwire)
+	# パッチと実行時の処理が前提にする上流の形が、パッチ前に残っているかを確認する
 	# 分割されたバンドルではアンカーがindex.chunk-<hash>.jsにあるため、
 	# index.jsではなく解決後のファイルを確認する
-	_check_mb1_tripwire "$main_js" || {
-		cd "$project_root" || exit 1
-		exit 1
-	}
-	echo 'Upstream tripwire clear (menuBarEnabled:!0 present)'
-
-	# FM-1の検知用の仕掛け (tripwire)
-	# ファイルマネージャー項目の生成をLinuxで有効にするパッチと、
-	# ランチャーの修復が頼る上流の書き出し処理の形を、パッチ前に確認する
-	_check_file_manager_tripwire "$main_js" || {
-		cd "$project_root" || exit 1
-		exit 1
-	}
-	echo 'Upstream tripwire clear (file-manager entry writer unchanged)'
-
-	# org-pluginsの検知用の仕掛け (tripwire)
-	# 上流がLinux分岐を自前で持つため、SUSEはorg-pluginsのパッチを持たない
-	# 上流がその分岐を外すか別のパスに変えた場合は、ビルドを止めて見直させる
-	_check_org_plugins_tripwire "$main_js" || {
-		cd "$project_root" || exit 1
-		exit 1
-	}
-	echo 'Upstream tripwire clear (org-plugins Linux path' \
-		'/etc/claude-desktop/org-plugins present)'
+	#   MB-1  : メニューバーを表示したままにする既定値 (トレイのパッチが前提にする)
+	#   FM-1  : ファイルマネージャー項目の書き出し処理
+	#           (Linuxで有効にするパッチと、ランチャーの修復が頼る)
+	#   ORG-1 : org-pluginsのLinux分岐 (SUSEはorg-pluginsのパッチを持たない)
+	#   CC-1  : getHostPlatformのLinux分岐 (同梱のClaude Codeを選ぶ)
+	local tripwire
+	for tripwire in _check_mb1_tripwire _check_file_manager_tripwire \
+		_check_org_plugins_tripwire _check_claude_code_tripwire; do
+		"$tripwire" "$main_js" || {
+			cd "$project_root" || exit 1
+			exit 1
+		}
+	done
+	echo 'Upstream tripwires clear'
 
 	# ネイティブモジュールの代わりにスタブを置く
 	echo 'Creating stub native module...'
@@ -371,22 +325,14 @@ console.log('Updated package.json: main entry, desktopName=' + process.argv[1] +
 	cp "$source_dir/scripts/claude-native-stub.js" \
 		app.asar.contents/node_modules/@ant/claude-native/index.js || exit 1
 
-	mkdir -p app.asar.contents/resources/i18n || exit 1
-	# 地域を持たないファイル (am.json、ru.jsonなど) も含めて全ての翻訳を扱う
-	# 3.xまではapp.asarの隣に同梱されていた
-	# 4.xではapp.asarの中のresources/i18nに入っており、
+	# 翻訳はapp.asar内のresources/i18nに同梱されており、
 	# メインプロセスはそこから読む (__dirname/../../resources/i18n)
-	local -a locale_jsons=("$claude_extract_dir/lib/net45/resources/"*.json)
-	if [[ -f ${locale_jsons[0]} ]]; then
-		cp "${locale_jsons[@]}" app.asar.contents/resources/i18n/ || exit 1
-	else
-		local -a bundled_locales=(app.asar.contents/resources/i18n/*.json)
-		if [[ ! -f ${bundled_locales[0]} ]]; then
-			echo 'Error: no locale JSON next to app.asar and none in app.asar resources/i18n' >&2
-			exit 1
-		fi
-		echo "app.asar already ships ${#bundled_locales[@]} locale files in resources/i18n"
+	local -a bundled_locales=(app.asar.contents/resources/i18n/*.json)
+	if [[ ! -f ${bundled_locales[0]} ]]; then
+		echo 'Error: no locale JSON in app.asar resources/i18n' >&2
+		exit 1
 	fi
+	echo "app.asar ships ${#bundled_locales[@]} locale files in resources/i18n"
 
 	# パッケージ後 (process.resourcesPath) と未パッケージ (app.getAppPath()) の
 	# どちらの経路からも見つけられるよう、トレイアイコンをasarに入れる

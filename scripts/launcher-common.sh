@@ -310,7 +310,7 @@ _scan_gpu_fatal_sections() {
 	shift
 
 	awk -v defer="$defer" '
-		/^--- Claude Desktop (Launcher|AppImage) Start( \(NixOS\))? ---$/ {
+		/^--- Claude Desktop (Launcher|AppImage) Start ---$/ {
 			section++
 			prev_failed = cur_failed
 			prev_notusable = cur_notusable
@@ -456,19 +456,11 @@ build_electron_args() {
 		fi
 	fi
 
-	# CLAUDE_TITLEBAR_STYLEに応じて引数を選ぶ
-	#   hybrid (既定)、native: --disable-features=CustomTitlebarを付ける
-	#     ChromiumのCSDタイトルバーが、デスクトップ環境のウィンドウ枠と競合するのを防ぐ
-	#     どちらもframe:trueで動作する
-	#   hidden: WindowControlsOverlayを有効にする
-	#     WCOはWindowsとmacOSでは既定で有効だが、LinuxのChromiumでは無効
-	#     有効にしないと、titleBarOverlayがページ側で通知なく無視される
-	local _tb
-	_tb=$(_resolve_titlebar_style)
-	if [[ $_tb == 'hidden' ]]; then
+	# CLAUDE_TITLEBAR_STYLE=hiddenの場合のみ、WindowControlsOverlayを有効にする
+	#   WCOはWindowsとmacOSでは既定で有効だが、LinuxのChromiumでは無効
+	#   有効にしないと、titleBarOverlayがページ側で通知なく無視される
+	if [[ $(_resolve_titlebar_style) == 'hidden' ]]; then
 		enable_features+=('WindowControlsOverlay')
-	else
-		electron_args+=('--disable-features=CustomTitlebar')
 	fi
 
 	# --classはプロセスの目印としてのみ渡す (#647、#652)
@@ -486,17 +478,12 @@ build_electron_args() {
 	log_message "Password store: ${pw_store}"
 
 	# XRDPのリモートセッションはGPUを利用できず、GPU合成を有効にすると真っ白な画面になる
-	# XRDP_SESSION (xrdpのセッション初期化が設定する) と、loginctlのセッション種別で判定する
+	# XRDP_SESSION (xrdpのセッション初期化が設定する) で判定する
 	# xrdp-sesmanはローカルセッションのホストでも動作するため、pgrepでは探さない (#319)
-	local rdp_session_type=''
-	[[ -n ${XDG_SESSION_ID:-} ]] && rdp_session_type=$(
-		loginctl show-session "$XDG_SESSION_ID" \
-			-p Type --value 2>/dev/null
-	)
 	# XRDPとCLAUDE_DISABLE_GPUのいずれかに該当すれば、GPUを無効にする
 	# --disable-gpuを二重に追加しないため、判定結果は1つの変数にまとめる
 	local _disable_gpu=false
-	if [[ -n ${XRDP_SESSION:-} || $rdp_session_type == xrdp ]]; then
+	if [[ -n ${XRDP_SESSION:-} ]]; then
 		_disable_gpu=true
 		log_message 'XRDP session detected - GPU compositing disabled'
 	fi
@@ -545,11 +532,7 @@ build_electron_args() {
 			# mutterがXWaylandのグラブを扱わないGNOMEの問題 (#404) は、これで解決する
 			# ポータルにGlobalShortcutsの実装がないコンポジタ (wlroots等) では、何も起きず害もない
 			log_message 'Using native Wayland backend (global shortcuts via XDG portal)'
-			enable_features+=(
-				'UseOzonePlatform'
-				'WaylandWindowDecorations'
-				'GlobalShortcutsPortal'
-			)
+			enable_features+=('GlobalShortcutsPortal')
 			electron_args+=('--ozone-platform=wayland')
 			electron_args+=('--enable-wayland-ime')
 			electron_args+=('--wayland-text-input-version=3')
@@ -584,7 +567,6 @@ _claude_desktop_ui_cmdline_matches() {
 	# coworkデーモン (--classを持たないが念のため) と、
 	# Chromiumのヘルパー (zygote、renderer、gpu、utility等) は対象外
 	[[ $cmdline == *cowork-vm-service* ]] && return 1
-	[[ $cmdline == *cowork-linux-helper* ]] && return 1
 	[[ $cmdline == *--type=* ]] && return 1
 
 	[[ $cmdline == *"--class=$WM_CLASS "* ]]
@@ -616,21 +598,6 @@ _claude_desktop_ui_pids() {
 }
 
 #
-# @brief /proc/PID/statusからプロセス状態の文字 (R、S、T、t、Z等) を取り出す
-# @param $1 対象のPID
-# @return 0: 取得成功、1: 取得失敗
-_proc_state() {
-	local key value rest
-	while read -r key value rest; do
-		if [[ $key == 'State:' ]]; then
-			printf '%s' "$value"
-			return 0
-		fi
-	done 2>/dev/null < "/proc/$1/status"
-	return 1
-}
-
-#
 # @brief このユーザーのClaude DesktopのUIが動作中かを判定する
 # @return 0: 自前か他のビルドのUIが動作中、1: どちらもない
 # @note 動作していないと判定した場合のみヘルパーを終了させるため、2つの方法で調べる
@@ -647,13 +614,11 @@ _claude_desktop_ui_is_alive() {
 # @brief 自前のランチャーのUIが、停止やゾンビでなく動作中かを調べる
 # @global WM_CLASS (参照のみ)
 # @return 0: 動作中、1: なし
-# @note 自前のcoworkデーモンの親になるのはこのUIのみのため、
-#       doctorは後片付けより狭いこの判定を使用する
 _claude_desktop_own_ui_is_alive() {
 	local pid state
 	for pid in $(_claude_desktop_ui_pids); do
 		# 停止 (T/t) とゾンビ (Z) は、動作中とみなさない
-		state=$(_proc_state "$pid") || continue
+		state=$(_proc_stat_field "$pid" 0) || continue
 		[[ $state == T || $state == t || $state == Z ]] && continue
 		# 動作中のElectronのUIがある
 		return 0
@@ -687,7 +652,7 @@ _claude_desktop_any_main_is_alive() {
 		# environを読み取れない場合は、安全側の「動作中」とする
 		tr '\0' '\n' 2>/dev/null < "/proc/$pid/environ" \
 			| grep -qx 'ELECTRON_RUN_AS_NODE=1' && continue
-		state=$(_proc_state "$pid") || continue
+		state=$(_proc_stat_field "$pid" 0) || continue
 		[[ $state == T || $state == t || $state == Z ]] && continue
 		return 0
 	done
@@ -954,10 +919,6 @@ _desktop_helper_cmdline_matches() {
 	[[ -n ${APPDIR:-} ]] && appimage_tree="$APPDIR/usr/lib/"
 
 	case "$argv0" in
-		# coworkのLinuxヘルパー
-		*cowork-linux-helper*)
-			return 0
-			;;
 		# 自前のツリーのCrashpad
 		*/usr/lib/claude-desktop/*chrome_crashpad_handler*)
 			# Crashpadは監視対象のブラウザより長く残る設計で、--type=も付かないため、
@@ -1110,7 +1071,7 @@ _pid_in_launch_group() {
 # @return 0: 該当あり、1: 該当なし
 # @note 候補は広めに集め、判定はcleanup_stale_desktop_helpersで行う
 _desktop_helper_candidate_pids() {
-	pgrep -u "$(id -u)" -f 'cowork-vm-service\.js|cowork-linux-helper|--user-data-dir=.*[/]Claude|Claude Extensions|/usr/lib/claude-desktop/|/usr/lib/node_modules/electron/dist/' 2>/dev/null
+	pgrep -u "$(id -u)" -f 'cowork-vm-service\.js|--user-data-dir=.*[/]Claude|Claude Extensions|/usr/lib/claude-desktop/|/usr/lib/node_modules/electron/dist/' 2>/dev/null
 }
 
 #
@@ -1130,7 +1091,6 @@ cleanup_stale_desktop_helpers() {
 	local matched=()
 	for pid in $pids; do
 		[[ $pid == "$$" || $pid == "$PPID" ]] && continue
-		[[ ${_electron_child_pid:-} == "$pid" ]] && continue
 		if _is_cowork_fallback_daemon "$pid"; then
 			matched+=("$pid")
 			continue
@@ -1398,31 +1358,6 @@ _desktop_exec_quote() {
 readonly PORTAL_ENTRY_MARKER='X-Claude-Desktop-Suse-Portal-Alias=true'
 
 #
-# @brief アプリが生成したエントリで、起動先が消えているかを判定する
-# @param $1 エントリのパス
-# @return 0: 古い、1: それ以外
-# @note X-Claude-Generated=trueを持ち、TryExecを解決できないものが対象
-#       起動のたびに変わるAppImageのマウント先等が該当する
-#       他者が置いたエントリは対象外
-_portal_entry_is_stale_generated() {
-	local entry="$1" try_exec
-
-	LC_ALL=C grep -qxF 'X-Claude-Generated=true' "$entry" 2>/dev/null ||
-		return 1
-	try_exec=$(LC_ALL=C grep -m1 '^TryExec=' "$entry" 2>/dev/null) ||
-		return 1
-	try_exec=${try_exec#TryExec=}
-	[[ -n $try_exec ]] || return 1
-	if [[ $try_exec == /* ]]; then
-		# 絶対パスは、実行できるかを調べる
-		[[ ! -x $try_exec ]]
-	else
-		# 名前のみの場合は、PATHで解決できるかを調べる
-		! command -v "$try_exec" &> /dev/null
-	fi
-}
-
-#
 # @brief ポータルが要求するidのデスクトップエントリを用意する
 # @param $1 Execに書くランチャーのパス
 # @param $2 アプリのid (desktopNameから.desktopを除いた値)
@@ -1441,20 +1376,14 @@ _portal_entry_is_stale_generated() {
 ensure_portal_app_id_entry() {
 	local launcher="$1" app_id="$2" icon="${3:-}"
 	local data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
-	local entry dir tmp exec_token ours=false stale=false
+	local entry dir tmp exec_token ours=false
 	local -a data_dirs=()
 
 	[[ -n $app_id ]] || return 0
 	entry="$data_home/applications/$app_id.desktop"
 
-	if [[ -f $entry ]]; then
-		# 自前のエイリアスか、アプリが生成した古いエントリかを調べる
-		if LC_ALL=C grep -qxF "$PORTAL_ENTRY_MARKER" "$entry" 2>/dev/null; then
-			ours=true
-		elif _portal_entry_is_stale_generated "$entry"; then
-			stale=true
-		fi
-	fi
+	LC_ALL=C grep -qxF "$PORTAL_ENTRY_MARKER" "$entry" 2>/dev/null &&
+		ours=true
 
 	IFS=: read -r -a data_dirs <<< "${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 	for dir in "${data_dirs[@]}"; do
@@ -1476,8 +1405,8 @@ ensure_portal_app_id_entry() {
 	fi
 	[[ -n $launcher ]] || return 0
 
-	if [[ -f $entry && $ours == false && $stale == false ]]; then
-		# 自前でもアプリ生成でもないエントリは残す
+	if [[ -f $entry && $ours == false ]]; then
+		# 自前でないエントリは残す
 		log_message "Left portal app-id entry $entry in place (not written by the launcher)"
 		return 0
 	fi
@@ -1498,8 +1427,6 @@ ensure_portal_app_id_entry() {
 		return 0
 	fi
 	mv -f "$tmp" "$entry" || { rm -f "$tmp"; return 0; }
-	[[ $stale == true ]] &&
-		log_message "Replacing stale app-generated entry $entry (TryExec not found)"
 	log_message "Wrote portal app-id entry $entry"
 	return 0
 }
@@ -1515,22 +1442,6 @@ readonly FILE_MANAGER_ENTRY_MARKER='X-Claude-Generated=true'
 _sh_single_quote() {
 	local q="'\\''"
 	printf "'%s'" "${1//\'/$q}"
-}
-
-#
-# @brief 文字列を、アプリがKDEサービスメニューのExecに書く形式 (1段階のエスケープ) で引用する
-# @param $1 引用する文字列
-# @return 0: 成功、1: 改行かCRを含むため表現できない
-# @note _desktop_exec_quoteは2段階のため、アプリが書いたExec=とは一致しない
-_file_manager_exec_quote() {
-	local escaped="$1"
-	[[ $escaped == *[$'\n\r']* ]] && return 1
-	escaped=${escaped//\\/\\\\}
-	escaped=${escaped//\"/\\\"}
-	escaped=${escaped//\`/\\\`}
-	escaped=${escaped//\$/\\\$}
-	escaped=${escaped//%/%%}
-	printf '"%s"' "$escaped"
 }
 
 #
@@ -1587,6 +1498,7 @@ _desktop_entry_string_unescape() {
 # @param $1 項目のパス
 # @return 0: 成功、1: 読み取れない
 # @note Nautilusスクリプトは[ -x ... ]の行、KDEサービスメニューはTryExecから読み取る
+#       TryExecは、claude-desktop、electron、.AppImageを指す場合のみ出力する
 # @note TryExecがスクリプトを指すSend to Claudeのメニューは、
 #       _file_manager_sendto_scriptで扱う
 _file_manager_entry_exec() {
@@ -1607,7 +1519,8 @@ _file_manager_entry_exec() {
 				line=$raw
 			fi
 			if [[ $line == */claude-desktop \
-				|| $line == */electron ]]; then
+				|| $line == */electron \
+				|| $line == *.AppImage ]]; then
 				printf '%s' "$line"
 				return 0
 			fi
@@ -1708,11 +1621,10 @@ _file_manager_entry_icon() {
 # @note 失敗しても項目を壊さないため、一時ファイル経由で置き換える
 _heal_file_manager_entry() {
 	local entry="$1" old="$2" new="$3" tmp line
-	local old_sh old_ex old_legacy_ex new_sh new_ex new_try old_try
+	local old_sh old_ex new_sh new_ex new_try old_try
 	old_sh=$(_sh_single_quote "$old")
 	new_sh=$(_sh_single_quote "$new")
 	old_ex=$(_desktop_exec_quote "$old") || return 1
-	old_legacy_ex=$(_file_manager_exec_quote "$old") || old_legacy_ex=''
 	new_ex=$(_desktop_exec_quote "$new") || return 1
 	old_try=$(_desktop_entry_string_escape "$old") || return 1
 	new_try=$(_desktop_entry_string_escape "$new") || return 1
@@ -1726,10 +1638,6 @@ _heal_file_manager_entry() {
 			else
 				line="${line//"$old_sh"/"$new_sh"}"
 				line="${line//"$old_ex"/"$new_ex"}"
-				if [[ -n $old_legacy_ex \
-					&& $old_legacy_ex != "$old_ex" ]]; then
-					line="${line//"$old_legacy_ex"/"$new_ex"}"
-				fi
 			fi
 			printf '%s\n' "$line"
 		done < "$entry" > "$tmp"
@@ -2141,7 +2049,7 @@ load_launcher_config() {
 	allowlist+=' CLAUDE_GTK_IM_MODULE CLAUDE_DISABLE_GPU'
 	allowlist+=' CLAUDE_TITLEBAR_STYLE CLAUDE_MENU_BAR'
 	allowlist+=' CLAUDE_KEEP_AWAKE CLAUDE_FORCE_SANDBOX'
-	allowlist+=' CLAUDE_TRAY_USE_DARK_ICON'
+	allowlist+=' CLAUDE_TRAY_USE_DARK_ICON CLAUDE_QUIT_ON_CLOSE'
 	allowlist+=' COWORK_VM_BACKEND '
 	local line key val
 	while IFS= read -r line || [[ -n $line ]]; do

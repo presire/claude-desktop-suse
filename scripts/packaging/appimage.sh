@@ -6,8 +6,7 @@
 #
 # AppDirを組み立て、AppRun・デスクトップエントリ・アイコン・AppStreamの
 # メタ情報を入れ、appimagetoolで1つのAppImageにまとめる
-# GitHub Actionsでは更新情報を埋め込み、.zsyncをAppImageの隣へ移す
-# (GitHub Releasesで公開するのはRPMのみで、AppImageと.zsyncは公開しない)
+# AppImageは公開しないため、更新情報は埋め込まない
 #
 # 使い方 : appimage.sh <version> <architecture> <work_dir> <app_staging_dir>
 #          <package_name>
@@ -176,7 +175,6 @@ StartupWMClass=$STARTUP_WM_CLASS
 X-AppImage-Version=$version
 X-AppImage-Name=Claude Desktop
 EOF
-mkdir -p "$appdir_path/usr/share/applications" || exit 1
 cp "$appdir_path/$component_id.desktop" "$appdir_path/usr/share/applications/" || exit 1
 echo 'Bundled desktop entry created and copied to usr/share/applications/'
 
@@ -270,7 +268,6 @@ if command -v appstreamcli &> /dev/null; then
 else
 	echo 'appstreamcli not found - skipping AppStream validation (zypper install AppStream)' >&2
 fi
-
 
 # appimagetoolを用意する
 # appimagetoolはパッケージの対象アーキテクチャではなく、
@@ -404,70 +401,19 @@ runtime_url+="${TYPE2_RUNTIME_VERSION}/runtime-${ARCH}"
 runtime_path="$work_dir/type2-runtime-${TYPE2_RUNTIME_VERSION}-${ARCH}"
 fetch_pinned "$runtime_url" "$runtime_path" "$runtime_sha256" || exit 1
 
-#
-# @brief 作業ディレクトリから、固定したランタイムを指定してappimagetoolを動かす
-# @param $@ appimagetoolへそのまま渡す引数
-# @return appimagetoolの終了コード
-# @note appimagetoolの引数解析は、ロケールの文字コードで変換できない
-#       --runtime-fileの値を拒否する ("Invalid byte sequence in conversion input")
-#       非ASCIIのディレクトリで取得した場合に起きるが、
-#       位置引数のパスはそのまま渡される
-#       そのため作業ディレクトリへ移動し、常にASCIIになるファイル名で
-#       ランタイムを相対指定する
-#
-run_appimagetool() {
-	(cd "$work_dir" && "$appimagetool_path" --no-appstream \
-		--runtime-file "./${runtime_path##*/}" "$@")
-}
-
-# ローカルビルドでは更新情報を付けない
-if [[ ${GITHUB_ACTIONS:-} != 'true' ]]; then
-	echo 'Running locally - building AppImage without update information'
-	echo '(Update info and zsync files are only generated in GitHub Actions)'
-
-	if ! run_appimagetool "$appdir_path" "$output_path"; then
-		echo "Failed to build AppImage using $appimagetool_path" >&2
-		exit 1
-	fi
-	echo "AppImage built successfully: $output_path"
-	echo '--- AppImage Build Finished ---'
-	exit 0
-fi
-
-# GitHub Actionsでは更新情報を埋め込む
-echo 'Running in GitHub Actions - embedding update information for automatic updates...'
-
-# 書式 : gh-releases-zsync|<ユーザー>|<リポジトリ>|<タグ>|<ファイル名のパターン>
-update_info="gh-releases-zsync|presire|claude-desktop-suse|latest|claude-desktop-*-${architecture}.AppImage.zsync"
-echo "Update info: $update_info"
-
-# appimagetoolは.zsyncを自分で書き出す (zsyncmakeは不要)
-# 出力先はカレントディレクトリ (run_appimagetoolにより作業ディレクトリ) の
-# AppImageの基本名になる
-# 古いファイルが下の確認を通ってしまわないよう先に消し、
-# その後、AppImageの隣へ移す
-zsync_cwd="$work_dir/${output_filename}.zsync"
-zsync_file="${output_path}.zsync"
-rm -f "$zsync_cwd" "$zsync_file"
-
-if ! run_appimagetool --updateinformation "$update_info" \
-	"$appdir_path" "$output_path"; then
+# appimagetoolの引数解析は、ロケールの文字コードで変換できない
+# --runtime-fileの値を拒否する ("Invalid byte sequence in conversion input")
+# 非ASCIIのディレクトリで取得した場合に起きるが、
+# 位置引数のパスはそのまま渡される
+# そのため作業ディレクトリへ移動し、常にASCIIになるファイル名で
+# ランタイムを相対指定する
+if ! (cd "$work_dir" && "$appimagetool_path" --no-appstream \
+	--runtime-file "./${runtime_path##*/}" "$appdir_path" "$output_path"); then
 	echo "Failed to build AppImage using $appimagetool_path" >&2
 	exit 1
 fi
 
-echo "AppImage built successfully with embedded update info: $output_path"
-if [[ -f $zsync_cwd && $zsync_cwd != "$zsync_file" ]]; then
-	mv "$zsync_cwd" "$zsync_file" || exit 1
-fi
-# 埋め込んだ更新情報は、導入済みのAppImageをこのファイルへ向ける
-# 更新情報と揃わないAppImageを作らないため、欠落は致命的として扱う
-if [[ ! -f $zsync_file ]]; then
-	echo "zsync file not found at $zsync_file" >&2
-	exit 1
-fi
-echo "zsync file generated: $zsync_file"
-
+echo "AppImage built successfully: $output_path"
 echo '--- AppImage Build Finished ---'
 
 exit 0

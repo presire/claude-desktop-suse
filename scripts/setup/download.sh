@@ -79,7 +79,7 @@ download_claude_installer() {
 		echo "Download complete: $claude_nupkg_filename"
 
 		if [[ -n $claude_nupkg_sha1 ]]; then
-			if ! verify_sha1 "$claude_nupkg_filename" \
+			if ! verify_checksum sha1 "$claude_nupkg_filename" \
 				"$claude_nupkg_sha1" 'Claude nupkg'; then
 				cd "$project_root" || exit 1
 				exit 1
@@ -92,7 +92,7 @@ download_claude_installer() {
 	# RELEASESにハッシュが載らない経路もこれで埋まる
 	# (期待値が空の場合は固定値が無い版を選んだという意味なので飛ばす)
 	if [[ -n $claude_nupkg_sha256 ]]; then
-		if ! verify_sha256 "$claude_nupkg_filename" \
+		if ! verify_checksum sha256 "$claude_nupkg_filename" \
 			"$claude_nupkg_sha256" 'Claude nupkg'; then
 			cd "$project_root" || exit 1
 			exit 1

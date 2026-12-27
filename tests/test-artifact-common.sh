@@ -286,10 +286,6 @@ assert_asar_unpacked_entries() {
 	shift
 	local inspection='' kind='' path=''
 	local -a missing=() packed=()
-	if (( $# == 0 )); then
-		skip 'No expected unpacked entries to check in the ASAR header'
-		return 0
-	fi
 	if [[ ! -f $asar_file ]]; then
 		fail "Cannot inspect ASAR unpacked entries, missing: $asar_file"
 		return 0
@@ -348,12 +344,12 @@ try {
 
 #
 # @brief アーキテクチャ名をamd64またはarm64に揃える
-# @param $1 amd64、x86_64、x64、arm64、aarch64のいずれか
+# @param $1 amd64、x86_64、arm64、aarch64のいずれか
 # @stdout amd64またはarm64
 #
 _normalize_arch() {
 	case "$1" in
-		amd64 | x86_64 | x64) printf 'amd64\n' ;;
+		amd64 | x86_64) printf 'amd64\n' ;;
 		arm64 | aarch64) printf 'arm64\n' ;;
 		*) return 1 ;;
 	esac
@@ -376,15 +372,12 @@ _elf_arch_name() {
 # @brief 検査対象のパッケージが向いているアーキテクチャを決める
 # @param $1 app.asarを含むresourcesディレクトリ
 # @stdout amd64またはarm64
-# @note EXPECTED_ARCHがあればそれを使う
-#       無ければ同梱のElectronのELFヘッダから読み、
-#       それも無ければ実行中の機械で代用する
+# @note 同梱のElectronのELFヘッダから読み、
+#       読めなければ実行中の機械で代用する
 #
 _target_arch() {
 	local resources_dir="$1" arch='' machine=''
-	if [[ -n ${EXPECTED_ARCH:-} ]]; then
-		arch="$EXPECTED_ARCH"
-	elif [[ -f "$resources_dir/../electron" ]]; then
+	if [[ -f "$resources_dir/../electron" ]]; then
 		if machine=$(_elf_machine "$resources_dir/../electron"); then
 			arch=$(_elf_arch_name "$machine") || arch=''
 		fi
@@ -615,12 +608,12 @@ console.log(wrapperPos + " " + originalPos);
 #
 # @brief Electronのresourcesディレクトリの中身が期待どおりかを一通り確認する
 # @param $1 app.asarを含むresourcesディレクトリ
-# @param $2 StartupWMClassを照合する.desktopファイル (省略可)
+# @param $2 StartupWMClassを照合する.desktopファイル
 # @note asarを展開できない場合は、何も読めないまま緑になるのを避けるためFAILにする
 #
 validate_app_contents() {
 	local resources_dir="$1"
-	local desktop_file="${2:-}"
+	local desktop_file="$2"
 
 	assert_file_exists "$resources_dir/app.asar"
 	assert_dir_exists "$resources_dir/app.asar.unpacked"
@@ -706,50 +699,29 @@ validate_app_contents() {
 	if [[ $extracted == true ]]; then
 		# 枠なしウィンドウ用のパッチが入れたファイルが残っているか
 		assert_file_exists "$extract_dir/app/frame-fix-wrapper.js"
-		assert_file_exists "$extract_dir/app/frame-fix-menu.js"
-		assert_file_exists "$extract_dir/app/frame-fix-autostart.js"
-		assert_file_exists "$extract_dir/app/frame-fix-entry.js"
-
-		# mainはフレーム修正の入口を指している必要がある
-		assert_contains "$extract_dir/app/package.json" \
-			'frame-fix-entry.js' \
-			"package.json main field references frame-fix-entry.js"
 
 		# メインプロセスのコードが同梱されているか
 		assert_file_exists "$extract_dir/app/.vite/build/index.js"
 
-		# claude-nativeのスタブはasarの中にも入っている必要がある
-		assert_file_exists \
-			"$extract_dir/app/node_modules/@ant/claude-native/index.js"
-
-		# CoworkのVMサービスのコードもasarの中に入っている必要がある
-		assert_file_exists "$extract_dir/app/cowork-vm-service.js"
-
-		# 入口がフレーム修正のラッパーを読み込む作りになっているか
-		assert_contains "$extract_dir/app/frame-fix-entry.js" \
-			'frame-fix-wrapper' \
-			"frame-fix-entry.js loads wrapper"
-
-		# main、originalMain、desktopNameの連鎖が保たれているか
+		# main、originalMain、desktopNameの連鎖と、
+		# frame-fix-entry.jsがラッパーを読み込むことを確認する
 		assert_package_chain "$extract_dir/app"
 
 		# StartupWMClassは、asarのdesktopNameから.desktopの拡張子を除いた値と一致する必要がある
 		# Chromiumはこの値から実行時のウィンドウクラスを決める
 		# ずれると#779が再発し、GNOMEやKDEでタスクバーのアイコンが
 		# 重複したり汎用のアイコンになったりする
-		if [[ -n $desktop_file ]]; then
-			local desktop_name wm_class
-			desktop_name=$(sed -n \
-				's/.*"desktopName": *"\([^"]*\)".*/\1/p' \
-				"$extract_dir/app/package.json" | head -n 1)
-			wm_class="${desktop_name%.desktop}"
-			if [[ $desktop_name != *.desktop ]]; then
-				fail "asar desktopName '$desktop_name' is missing or has no .desktop suffix"
-			elif grep -qx "StartupWMClass=$wm_class" "$desktop_file"; then
-				pass "StartupWMClass matches asar desktopName ($wm_class)"
-			else
-				fail "StartupWMClass in $desktop_file does not match asar desktopName-derived '$wm_class'"
-			fi
+		local desktop_name wm_class
+		desktop_name=$(sed -n \
+			's/.*"desktopName": *"\([^"]*\)".*/\1/p' \
+			"$extract_dir/app/package.json" | head -n 1)
+		wm_class="${desktop_name%.desktop}"
+		if [[ $desktop_name != *.desktop ]]; then
+			fail "asar desktopName '$desktop_name' is missing or has no .desktop suffix"
+		elif grep -qx "StartupWMClass=$wm_class" "$desktop_file"; then
+			pass "StartupWMClass matches asar desktopName ($wm_class)"
+		else
+			fail "StartupWMClass in $desktop_file does not match asar desktopName-derived '$wm_class'"
 		fi
 
 		# トレイのアイコンがresourcesに入っているか
@@ -764,6 +736,23 @@ validate_app_contents() {
 	fi
 
 	rm -rf "$extract_dir"
+
+	assert_no_pe_native_modules "$unpacked_dir"
+}
+
+#
+# @brief [--doctor]が異常終了せずに終わるかを記録する
+# @param $1 ランチャーまたは成果物のパス
+# @note 診断の指摘で0以外になることがあるため、127未満なら合格にする
+#
+assert_doctor_runs() {
+	local doctor_exit=0
+	"$1" --doctor >/dev/null 2>&1 || doctor_exit=$?
+	if [[ $doctor_exit -lt 127 ]]; then
+		pass "--doctor runs without crashing (exit: $doctor_exit)"
+	else
+		fail "--doctor crashed (exit: $doctor_exit)"
+	fi
 }
 
 #
@@ -898,9 +887,9 @@ run_replaced_ui_cleanup_test() {
 }
 
 #
-# @brief 中断された起動を強制的に止め、実行ごとの一時ファイルを消す
-# @global _smoke_launch_pid、_smoke_group_pid (参照のみ)
-# @global _smoke_cache_root、_smoke_xvfb_log (参照のみ)
+# @brief 起動したプロセスを強制的に止め、実行ごとの一時ファイルを消す
+# @global _smoke_launch_pid、_smoke_group_pid、_smoke_xvfb_pid (空に戻す)
+# @global _smoke_cache_root、_smoke_xvfb_log (空に戻す)
 # @note runuserで別ユーザーに落とした場合は、
 #       ランナー自身とそのプロセスグループが別物になるため、両方を止める
 #
@@ -911,13 +900,20 @@ _launch_smoke_cleanup() {
 	if [[ -n $_smoke_group_pid && $_smoke_group_pid != "$_smoke_launch_pid" ]]; then
 		kill -KILL -- "-$_smoke_group_pid" 2>/dev/null
 	fi
+	if [[ -n $_smoke_launch_pid ]]; then
+		wait "$_smoke_launch_pid" 2>/dev/null || true
+	fi
 	if [[ -n $_smoke_xvfb_pid ]]; then
 		kill -TERM "$_smoke_xvfb_pid" 2>/dev/null || true
 		wait "$_smoke_xvfb_pid" 2>/dev/null || true
-		_smoke_xvfb_pid=''
 	fi
 	[[ -n $_smoke_cache_root ]] && rm -rf "$_smoke_cache_root"
 	[[ -n $_smoke_xvfb_log ]] && rm -rf "$_smoke_xvfb_log"
+	_smoke_launch_pid=''
+	_smoke_group_pid=''
+	_smoke_xvfb_pid=''
+	_smoke_cache_root=''
+	_smoke_xvfb_log=''
 }
 
 #
@@ -996,23 +992,15 @@ run_launch_smoke_test() {
 	if [[ -z $display ]]; then
 		fail "$label: Xvfb did not report a display"
 		_launch_smoke_cleanup
-		_smoke_cache_root=''
-		_smoke_xvfb_log=''
 		return
 	fi
 
 	local -a runner=(setsid)
 	if [[ -n $run_as ]]; then
-		if [[ $(id -u) -eq 0 ]]; then
-			if ! chown "$run_as" "$cache_root"; then
-				skip "$skip (cannot transfer smoke root ownership)"
-				_launch_smoke_cleanup
-				_smoke_cache_root=''
-				_smoke_xvfb_log=''
-				return
-			fi
-		else
-			chmod 0777 "$cache_root"
+		if ! chown "$run_as" "$cache_root"; then
+			skip "$skip (cannot transfer smoke root ownership)"
+			_launch_smoke_cleanup
+			return
 		fi
 		# shellcheck disable=SC2016  # 意図どおり: $$ $1 $@ は内側のbash -cで展開させる
 		runner+=(runuser -u "$run_as" -- setsid bash -c
@@ -1052,14 +1040,8 @@ run_launch_smoke_test() {
 			fi
 		fi
 		if [[ $_smoke_group_pid == "$_smoke_launch_pid" ]]; then
-			kill -KILL -- "-$_smoke_launch_pid" 2>/dev/null || true
-			wait "$_smoke_launch_pid" 2>/dev/null || true
 			skip "$skip (inner runuser process group could not be verified)"
-			_smoke_launch_pid=''
-			_smoke_group_pid=''
 			_launch_smoke_cleanup
-			_smoke_cache_root=''
-			_smoke_xvfb_log=''
 			return
 		fi
 	fi
@@ -1151,19 +1133,7 @@ run_launch_smoke_test() {
 		kill -TERM -- "-$_smoke_group_pid" 2>/dev/null || true
 	fi
 	sleep 1
-	kill -KILL -- "-$_smoke_launch_pid" 2>/dev/null || true
-	if [[ -n $_smoke_group_pid && $_smoke_group_pid != "$_smoke_launch_pid" ]]; then
-		kill -KILL -- "-$_smoke_group_pid" 2>/dev/null || true
-	fi
-	wait "$_smoke_launch_pid" 2>/dev/null || true
-	kill -TERM "$_smoke_xvfb_pid" 2>/dev/null || true
-	wait "$_smoke_xvfb_pid" 2>/dev/null || true
-	_smoke_xvfb_pid=''
-	rm -rf "$cache_root" "$xvfb_log"
-	_smoke_launch_pid=''
-	_smoke_group_pid=''
-	_smoke_cache_root=''
-	_smoke_xvfb_log=''
+	_launch_smoke_cleanup
 }
 
 #

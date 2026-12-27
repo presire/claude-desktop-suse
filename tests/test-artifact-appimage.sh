@@ -57,9 +57,8 @@ trap _cleanup EXIT INT TERM
 
 component_id='io.github.presire.claude-desktop-suse' # desktopエントリとアイコンの名前 (実行時のウィンドウクラスにもなる)
 
-# AppImageを探す (.zsyncは更新用の補助ファイルなので除く)
-appimage_file=$(find "$artifact_dir" -name '*.AppImage' \
-	! -name '*.zsync' -type f | head -1)
+# AppImageを探す
+appimage_file=$(find "$artifact_dir" -name '*.AppImage' -type f | head -1)
 if [[ -z $appimage_file ]]; then
 	skip "No AppImage artifact available in $artifact_dir"
 	print_summary
@@ -195,15 +194,9 @@ assert_contains "$appdir/AppRun" 'run_electron_and_cleanup' \
 # --- アプリの中身 (asar) ---
 resources_dir="$appdir/usr/lib/node_modules/electron/dist/resources"
 validate_app_contents "$resources_dir" "$appdir/${component_id}.desktop"
-assert_no_pe_native_modules "$resources_dir/app.asar.unpacked"
 
-doctor_exit=0
-"$appimage_file" --doctor >/dev/null 2>&1 || doctor_exit=$?
-if [[ $doctor_exit -lt 127 ]]; then
-	pass "--doctor runs without crashing (exit: $doctor_exit)"
-else
-	fail "--doctor crashed (exit: $doctor_exit)"
-fi
+# --- doctorの動作確認 ---
+assert_doctor_runs "$appimage_file"
 
 # --- ランチャーの[--version] (起動しない経路) ---
 # 焼き込まれた版は成果物のファイル名から取る
@@ -216,11 +209,6 @@ run_version_flag_test 'AppImage' \
 	"claude-desktop $appimage_version" exact "$appimage_file"
 
 # --- 画面なしでの起動確認 ---
-# 取り残しの掃除はCIでだけ行う
-# 手元では'mount_claude'が開発中のClaude Desktop AppImageの実行にも一致するため
 run_launch_smoke_test 'AppImage' '' "$appdir/${component_id}.desktop" "$appimage_file"
-
-# --- 後片付け ---
-rm -rf "$extract_dir"
 
 print_summary

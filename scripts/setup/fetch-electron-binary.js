@@ -15,8 +15,7 @@
 // resolved from the work dir and loaded with a dynamic import().
 //
 // @electron/get 5.x is ESM-only too. require() of it throws ERR_REQUIRE_ESM
-// on the Node 20 that setup_nodejs installs (require(esm) needs >= 22.12),
-// so it is loaded the same way.
+// before Node 22.12, so it is loaded the same way.
 //
 // Run from the directory containing node_modules/electron. Reads the
 // installed electron version from its package.json and downloads the

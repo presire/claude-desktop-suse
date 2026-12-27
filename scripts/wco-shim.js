@@ -20,8 +20,6 @@
 // produce unexpected click-eaten regions.
 //
 // Investigation history: docs/learnings/linux-topbar-shim.md.
-// CLAUDE_WCO_NATIVE=1 skips all overrides for diagnostic A/B
-// testing against unmodified Chromium behavior.
 //
 // Active only when CLAUDE_TITLEBAR_STYLE != 'native'.
 
@@ -30,11 +28,6 @@
 	var style = (process.env.CLAUDE_TITLEBAR_STYLE || 'hybrid').toLowerCase();
 	if (style === 'native') return;
 
-	// Diagnostic mode: skip all overrides so the BrowserView sees
-	// Chromium's native behavior. Native-state logging still runs
-	// so the user can inspect what Chromium actually reports.
-	var nativeMode = process.env.CLAUDE_WCO_NATIVE === '1';
-
 	try {
 		var webFrame = require('electron').webFrame;
 		if (!webFrame) return;
@@ -42,81 +35,13 @@
 		// Inline the shim as a string so it runs in the page's main
 		// world. CONTROLS_WIDTH leaves room on the right for window
 		// controls in the shimmed wco_rect; TITLEBAR_HEIGHT matches
-		// the upstream Windows topbar height. nativeMode flag is
-		// interpolated so the page script can honor the diagnostic
-		// switch.
+		// the upstream Windows topbar height.
 		var script = [
 			'(function(){',
 				'if(window.__claudeWcoShimInstalled)return;',
 				'window.__claudeWcoShimInstalled=true;',
 				'var CONTROLS_WIDTH=140;',
 				'var TITLEBAR_HEIGHT=40;',
-				'var __nativeMode=' + (nativeMode ? 'true' : 'false') + ';',
-
-				// Diagnostic: capture and log Chromium's NATIVE WCO
-				// state. Phase 1 captures non-DOM values synchronously
-				// (before any overrides apply). Phase 2 injects a
-				// stylesheet to read env(titlebar-area-*) once the DOM
-				// is ready, deferred via DOMContentLoaded if necessary
-				// — webFrame.executeJavaScript can fire before the html
-				// element exists, so an early getComputedStyle call
-				// throws "parameter 1 is not of type 'Element'".
-				// env() values are CSS-engine state that the shim's
-				// overrides don't touch, so reading them late still
-				// reflects native behavior. Surfaces in the BrowserView's
-				// DevTools console and in the launcher log via the
-				// console-message mirror in frame-fix-wrapper.js.
-				'var __nativeProbe={};',
-				'try{',
-					'var __wco=navigator.windowControlsOverlay;',
-					'__nativeProbe.visible=!!(__wco&&__wco.visible);',
-					'try{',
-						'var __r=__wco&&__wco.getTitlebarAreaRect&&__wco.getTitlebarAreaRect();',
-						'__nativeProbe.rect=__r?{x:__r.x,y:__r.y,width:__r.width,height:__r.height}:null;',
-					'}catch(e){__nativeProbe.rect=null;}',
-					'__nativeProbe.media_wco=matchMedia("(display-mode: window-controls-overlay)").matches;',
-					'__nativeProbe.media_standalone=matchMedia("(display-mode: standalone)").matches;',
-					'__nativeProbe.media_browser=matchMedia("(display-mode: browser)").matches;',
-					'__nativeProbe.userAgent=navigator.userAgent;',
-					'__nativeProbe.nativeMode=__nativeMode;',
-				'}catch(e){__nativeProbe.captureError=e.message;}',
-
-				// Phase 2: inject a stylesheet using CSS env() to extract
-				// titlebar-area values, then read them via custom
-				// properties. getPropertyValue('env(...)') is invalid;
-				// env() is only meaningful inside CSS values, so we
-				// indirect through --probe-* custom properties.
-				'var __finishProbe=function(){',
-					'try{',
-						'var __s=document.createElement("style");',
-						'__s.textContent=":root{--probe-tbx:env(titlebar-area-x);--probe-tby:env(titlebar-area-y);--probe-tbw:env(titlebar-area-width);--probe-tbh:env(titlebar-area-height);}";',
-						'document.head.appendChild(__s);',
-						'var __cs=getComputedStyle(document.documentElement);',
-						'__nativeProbe.env_x=__cs.getPropertyValue("--probe-tbx").trim();',
-						'__nativeProbe.env_y=__cs.getPropertyValue("--probe-tby").trim();',
-						'__nativeProbe.env_w=__cs.getPropertyValue("--probe-tbw").trim();',
-						'__nativeProbe.env_h=__cs.getPropertyValue("--probe-tbh").trim();',
-						'__s.remove();',
-					'}catch(e){__nativeProbe.envProbeError=e.message;}',
-					'window.__claudeWcoNativeState=__nativeProbe;',
-					'console.log("[WCO Diagnostic] BrowserView native state:",JSON.stringify(__nativeProbe));',
-				'};',
-				'if(document.documentElement&&document.head){',
-					'__finishProbe();',
-				'}else{',
-					'document.addEventListener("DOMContentLoaded",__finishProbe,{once:true});',
-				'}',
-
-				// In native diagnostic mode, skip all overrides so
-				// the user can see how the page behaves with pure
-				// Chromium (and to test whether claude.ai's UA gate
-				// passes naturally — it won't, but it lets us
-				// confirm that as a baseline). Phase 2 was registered
-				// above the early return so it still fires.
-				'if(__nativeMode){',
-					'console.log("[WCO Shim] CLAUDE_WCO_NATIVE=1, skipping all overrides");',
-					'return;',
-				'}',
 
 				// 1. Shim navigator.windowControlsOverlay with proper
 				//    event-target semantics so React listeners fire.

@@ -11,7 +11,7 @@
 # 変更するグローバル変数 : architecture, distro_family, original_user,
 #   original_home, project_root, work_dir, app_staging_dir, build_format,
 #   cleanup_action, perform_cleanup, test_flags_mode, local_exe_path,
-#   release_tag, source_dir, node_pty_dir, install_prefix, override_arch,
+#   release_tag, source_dir, install_prefix, override_arch,
 #   dark_tray_icons, claude_version_override, claude_sha256_override,
 #   claude_nupkg_url, claude_nupkg_filename, claude_nupkg_sha1,
 #   claude_nupkg_sha256
@@ -133,7 +133,7 @@ check_system_requirements() {
 
 	# NVMで導入したNode.jsがあれば読み込み、システムのNode.jsより優先する
 	if [[ -d $original_home/.nvm ]]; then
-		echo "Found NVM installation for user $original_user, checking for Node.js 20+..."
+		echo "Found NVM installation for user $original_user, checking for Node.js..."
 		export NVM_DIR="$original_home/.nvm"
 		if [[ -s $NVM_DIR/nvm.sh ]]; then
 			# shellcheck disable=SC1091
@@ -170,7 +170,7 @@ check_system_requirements() {
 # @global test_flags_mode 引数の解釈だけで終了するかを設定する
 # @global perform_cleanup cleanup_actionがyesならtrueを設定する
 # @global local_exe_path, release_tag, install_prefix, source_dir,
-#   node_pty_dir, override_arch, claude_version_override,
+#   override_arch, claude_version_override,
 #   claude_sha256_override 指定された値を設定する
 # @note 値の不足、不正な値、未知のオプションではexit 1で中断する
 #
@@ -186,7 +186,7 @@ parse_arguments() {
 
 	while (( $# > 0 )); do
 		case "$1" in
-			-b|--build|-c|--clean|-e|--exe|-r|--release-tag|-p|--prefix|-s|--source-dir|--node-pty-dir|-a|--arch|--claude-version|--claude-sha256)
+			-b|--build|-c|--clean|-e|--exe|-r|--release-tag|-p|--prefix|-s|--source-dir|-a|--arch|--claude-version|--claude-sha256)
 				# 値を取るオプションは、次の引数が無いか別のオプションなら
 				# 値を取り違えたまま進まないよう即座に止める
 				if [[ -z ${2:-} || $2 == -* ]]; then
@@ -200,7 +200,6 @@ parse_arguments() {
 					-r|--release-tag) release_tag="$2" ;;
 					-p|--prefix) install_prefix="$2" ;;
 					-s|--source-dir) source_dir="$2" ;;
-					--node-pty-dir) node_pty_dir="$2" ;;
 					-a|--arch) override_arch="$2" ;;
 					--claude-version) claude_version_override="$2" ;;
 					--claude-sha256) claude_sha256_override="$2" ;;
@@ -257,9 +256,6 @@ parse_arguments() {
 			echo '      Repository root containing scripts/ and assets/.'
 			echo '      Default: current working directory'
 			echo ''
-			echo '  --node-pty-dir /path'
-			echo '      Use a pre-built node-pty package and skip npm install.'
-			echo ''
 			echo '  --release-tag TAG'
 			echo '      Append a wrapper version suffix to the package version.'
 			echo '      Example: v1.3.2+claude1.1.799'
@@ -291,10 +287,6 @@ parse_arguments() {
 
 	if [[ ! -d $source_dir ]]; then
 		echo "Error: --source-dir path does not exist: $source_dir" >&2
-		exit 1
-	fi
-	if [[ -n $node_pty_dir && ! -d $node_pty_dir ]]; then
-		echo "Error: --node-pty-dir path does not exist: $node_pty_dir" >&2
 		exit 1
 	fi
 	if [[ -n $claude_version_override && $claude_version_override != 'latest' \
@@ -400,10 +392,6 @@ resolve_latest_url() {
 		echo "Fetching latest version from $releases_url..."
 		local latest_nupkg
 		latest_nupkg=$(echo "$releases_content" | grep -oP 'AnthropicClaude-[0-9.]+-full\.nupkg' | tail -1)
-		if [[ -z $latest_nupkg ]]; then
-			# arm64向けの名前で書かれている場合に備えて別のパターンでも探す
-			latest_nupkg=$(echo "$releases_content" | grep -oP 'AnthropicClaude-[0-9.]+-arm64-full\.nupkg' | tail -1)
-		fi
 		if [[ -z $latest_nupkg ]]; then
 			echo 'Error: Could not find latest nupkg in RELEASES file' >&2
 			exit 1

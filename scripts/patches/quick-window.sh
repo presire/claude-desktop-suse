@@ -1,161 +1,59 @@
 #
 # @file quick-window.sh
-# @brief クイックウィンドウのポップアップメニューに、KDE限定の
-#        blurとフォーカス判定の回避策を当てる
+# @brief クイックウィンドウのhide()にKDE限定のblurを差し込み、
+#        クイックエントリの送信経路を検証する
 #
 # クイックエントリで送信したあとメインウィンドウが再表示されない
 # 問題への対処
 #
 # 読み込み元 : build.sh
-# 参照するグローバル変数 : main_js (アンカーを探すメインのチャンク)、
-#                          project_root (異常終了時に戻る先)
+# 参照するグローバル変数 : main_js (対象のメインのチャンク)、
+#                          project_root (異常終了時に戻る先)、
+#                          work_dir (acornを解決する作業ディレクトリ)、
+#                          _ANCHOR_Q (_common.shで定義)
 # 変更するグローバル変数 : なし
 #
 
-# アンカーに使う引用符クラス(バッククォート出力にも一致させる、Debian #820)
-_QW_Q='[`"'"'"']'
-
 #
-# @brief クイックウィンドウ用パッチ1つ分の対象ファイルを特定する
-# @param $1 ログとエラー表示に使う対象の名前
-# @param $2 メインのチャンクのパス
-# @param $3... アンカーの正規表現(先に一致したものから順に試す)
-# @stdout パッチ対象のファイルパス
-# @return 0 = 特定できた、1 = アンカーが無い、2 = 候補が複数あり決められない
-# @note アンカーがメインのチャンクにあれば、そのファイルを対象にする
-#       固定したバンドルでは両方のアンカーがここに残るため
-#       従来と同じファイルが選ばれる
-# @note メインのチャンクに無い場合は、アンカーを持つ兄弟の*.jsチャンクが
-#       1つだけならそれを対象にする
-#       複数ある場合は推測せず、呼び出し元に失敗させる
-# @note パッチ後の形もアンカーを残すため、再実行しても同じファイルに解決される
-#       (第1部はhide()、第2部はshow()を書き換える)
-#
-_qw_resolve_anchor_file() {
-	local label="${1:-}"
-	local main_file="${2:-}"
-	shift 2
-	local pattern
-
-	if [[ -f $main_file ]]; then
-		for pattern in "$@"; do
-			if grep -qP -- "$pattern" "$main_file" 2>/dev/null; then
-				printf '%s\n' "$main_file"
-				return 0
-			fi
-		done
-	fi
-
-	local dir="${main_file%/*}"
-	local candidate
-	local -a hits=()
-	if [[ -d $dir ]]; then
-		for candidate in "$dir"/*.js; do
-			[[ -f $candidate ]] || continue
-			[[ $candidate == "$main_file" ]] && continue
-			for pattern in "$@"; do
-				if grep -qP -- "$pattern" "$candidate" 2>/dev/null; then
-					hits+=("$candidate")
-					break
-				fi
-			done
-		done
-	fi
-	if (( ${#hits[@]} == 1 )); then
-		printf '%s\n' "${hits[0]}"
-		return 0
-	fi
-	if (( ${#hits[@]} > 1 )); then
-		echo "Error: anchor '$label' matched ${#hits[@]} sibling" \
-			"chunks (${hits[*]}) — refusing to guess which one" \
-			'to patch.' >&2
-		return 2
-	fi
-	return 1
-}
-
-#
-# @brief クイックウィンドウのhide()とメインウィンドウのshow()へ
-#        KDE限定の回避策を当てる
-# @global main_js (参照のみ) アンカーを探すメインのチャンク
-# @global project_root (参照のみ) 候補が曖昧なときに戻る先
+# @brief クイックウィンドウのhide()にKDE限定の回避策を当て、
+#        送信がメインウィンドウを表示することを検証する
+# @global main_js (参照のみ) 対象のメインのチャンク
+# @global project_root (参照のみ) 失敗したときに戻る先
 # @stdout 適用またはスキップのメッセージ
-# @note 候補が複数あって対象を決められない場合は、リポジトリのルートへ
-#       戻って1で終了する
+# @note アンカーが1箇所に定まらない場合や検証できない場合は、
+#       リポジトリのルートへ戻って1で終了する
 #
 patch_quick_window() {
 	echo 'Patching quick window for Linux...'
-	local index_js
+	local index_js="$main_js"
 
 	# setAlwaysOnTopの呼び出し全体をアンカーにし
 	# "pop-up-menu"という文字列だけでは絞らない
-	# その文字列だけなら、書き換える対象の呼び出しを持たない
-	# 兄弟チャンクにも現れる可能性があるため
 	# QUICK_ENTRYタグ(呼び出しの直前に渡されるウィンドウ種別の
-	# 列挙キー)がある場合は必須にする
+	# 列挙キー)を必須にする
 	# プロパティ名なのでminifyされても残る
-	# 新しいバンドルは、同じsetAlwaysOnTop呼び出しを持つ
+	# バンドルは、同じsetAlwaysOnTop呼び出しを持つ
 	# 2つ目のポップアップウィンドウを同梱している (Debian #919)
 	# タグと書き換え対象の間には別の呼び出しが挟まってもよいが
 	# 文の境界はまたがない
-	local tagged_re="QUICK_ENTRY\\)[^;]{0,200}?"
-	tagged_re+="\\K[\$\\w]+(?=\\.setAlwaysOnTop\\(\\s*!0\\s*,\\s*"
-	tagged_re+="${_QW_Q}pop-up-menu${_QW_Q}\\s*\\))"
-	# QUICK_ENTRYタグより前の古いバンドル向けのフォールバック
-	# 引用符クラスと空白の揺れを許した呼び出しの形だけを見る
-	# タグ付きの形が無い場合にだけ使う
-	local bare_re="[\$\\w]+(?=\\.setAlwaysOnTop\\(\\s*!0\\s*,\\s*"
-	bare_re+="${_QW_Q}pop-up-menu${_QW_Q}\\s*\\))"
+	local anchor_re="QUICK_ENTRY\\)[^;]{0,200}?"
+	anchor_re+="\\K[\$\\w]+(?=\\.setAlwaysOnTop\\(\\s*!0\\s*,\\s*"
+	anchor_re+="${_ANCHOR_Q}pop-up-menu${_ANCHOR_Q}\\s*\\))"
 
 	# クイックウィンドウの変数名を取り出す
 	# 取り出した名前は、以降の書き換えで識別子として使う
 	# 対象の例 :
-	#   tagged: Li.QUICK_ENTRY),Sa.setAlwaysOnTop(!0,`pop-up-menu`)
-	#   legacy: Sa.setAlwaysOnTop(!0,"pop-up-menu")
-	local anchor_re=''
-	local anchor_label=''
-	local resolve_rc=0
-	index_js=$(_qw_resolve_anchor_file \
-		'quick-window setAlwaysOnTop (QUICK_ENTRY-tagged)' \
-		"$main_js" "$tagged_re")
-	resolve_rc=$?
-	if (( resolve_rc == 0 )); then
-		anchor_re="$tagged_re"
-		anchor_label='quick-window setAlwaysOnTop (QUICK_ENTRY-tagged)'
-	elif (( resolve_rc == 1 )); then
-		index_js=$(_qw_resolve_anchor_file \
-			'quick-window setAlwaysOnTop (legacy)' \
-			"$main_js" "$bare_re")
-		resolve_rc=$?
-		if (( resolve_rc == 0 )); then
-			anchor_re="$bare_re"
-			anchor_label='quick-window setAlwaysOnTop (legacy)'
-		fi
-	fi
-	if (( resolve_rc == 2 )); then
-		cd "$project_root" || exit 1
-		exit 1
-	fi
-	if (( resolve_rc != 0 )); then
-		echo '  [FAIL] Could not locate the quick window setAlwaysOnTop' \
-			'anchor; refusing to leave Part 1 unapplied.' >&2
-		cd "$project_root" || exit 1
-		exit 1
-	fi
+	#   Li.QUICK_ENTRY),Sa.setAlwaysOnTop(!0,`pop-up-menu`)
 	if ! _assert_single_anchor_match "$index_js" "$anchor_re" \
-		"$anchor_label"; then
-		echo '  [FAIL] Quick window anchor is ambiguous; refusing to' \
-			'guess which site to patch.' >&2
+		'quick-window setAlwaysOnTop (QUICK_ENTRY-tagged)'; then
+		echo '  [FAIL] Could not locate a unique quick window' \
+			'setAlwaysOnTop anchor; refusing to guess which site to' \
+			'patch.' >&2
 		cd "$project_root" || exit 1
 		exit 1
 	fi
 	local quick_var
 	quick_var=$(grep -oP -- "$anchor_re" "$index_js" | head -1)
-	if [[ -z $quick_var ]]; then
-		echo '  [FAIL] Could not extract quick window variable name' >&2
-		cd "$project_root" || exit 1
-		exit 1
-	fi
 	echo "  Found quick window variable: $quick_var"
 
 	local quick_var_re="${quick_var//\$/\\$}"
@@ -199,117 +97,32 @@ patch_quick_window() {
 		exit 1
 	fi
 
-	# 第2部 : クイックエントリで送信したあとメインウィンドウが
-	# 表示されない問題を直す
-	# KDEでは非表示にした後もisFocused()がtrueのまま残ることがあり
-	# FOCUS_CHECK()||Lt.show()がshowを飛ばしてしまう
-	# 可視性チェックへの置き換えもKDEに限定する
-	# GNOMEでは元のフォーカス判定が正しく働き
-	# 置き換えるとクイックエントリが壊れる (#393)
+	# 第2部 : クイックエントリの送信でメインウィンドウが表示されることを
+	# 検証する (書き換えはしない)
+	# Quick Entryモジュールの構造(showMainWindowForSendの登録、
+	# isFocused()で飛ばさないshow()、DISMISSからの呼び出し、
+	# 添付送信時のshowがdismissより先)を証明する
+	# 登録はm({requestQuickWindowDismissWithPayload:a,...,
+	#          showMainWindowForSend:b,...}) (依存注入) で、
+	# 1件のみであることを求める
+	# 添付送信側は登録先の取得関数g()から分割代入する
+	# 直後に=が続く波括弧は分割代入なので、公開の件数には数えない
 	#
 	# 第1部とは独立に検証する。第1部がバイトを変更しても、第2部の
 	# 検証結果を覆い隠せないようにするため(D-006)。
-	# 7.37095.0では送信ログの文字列が2箇所に現れるため、その文字列を
-	# アンカーにした注入は行わない。代わりにQuick Entryモジュールの
-	# 構造(showMainWindowForSendの公開、無条件のshow()、DISMISSからの
-	# 呼び出し、添付送信時のshowがdismissより先)を証明する。
-	# 公開の形は次の2通りを受け付け、どちらも1件だけであることを求める
-	#   18.x: {requestQuickWindowDismissWithPayload:()=>a,...,
-	#          showMainWindowForSend:()=>b} (getterのexport)
-	#   19.x: m({requestQuickWindowDismissWithPayload:a,...,
-	#          showMainWindowForSend:b,...}) (依存注入の登録)
-	# 添付送信側の分割代入は、右辺が=await ...の形と=g()の形を受け付ける
-	# 直後に=が続く波括弧は分割代入なので、公開の件数には数えない
-	local submit_js=''
-	local submit_rc=0
-	submit_js=$(_qw_resolve_anchor_file 'quick-entry submit' \
-		"$main_js" 'Creating new chat with submit_quick_entry')
-	submit_rc=$?
-	if (( submit_rc == 2 )); then
-		cd "$project_root" || exit 1
-		exit 1
-	fi
-	if (( submit_rc != 0 )); then
-		submit_js="$main_js"
-	fi
-	if ! MAIN_JS="$main_js" SUBMIT_JS="$submit_js" \
-		PATCH_WORK_DIR="${work_dir:-}" node << 'QUICK_WINDOW_PATCH'
+	if ! MAIN_JS="$index_js" PATCH_WORK_DIR="${work_dir:-}" \
+		ACORN_CJS="${BASH_SOURCE[0]%/*}/acorn.cjs" \
+		node << 'QUICK_WINDOW_PATCH'
 const fs = require('fs');
+const acorn = require(require('path').resolve(process.env.ACORN_CJS));
 const mainPath = process.env.MAIN_JS;
-const submitPath = process.env.SUBMIT_JS || mainPath;
-const literal = 'Creating new chat with submit_quick_entry';
-let code = fs.readFileSync(submitPath, 'utf8');
-const countOf = (hay, needle) => hay.split(needle).length - 1;
+const text = fs.readFileSync(mainPath, 'utf8');
 
-const win = String.raw`(?<![\w$])(?<!\.\s*)[\w$]+(?:\s*\.\s*[\w$]+)*`;
-const norm = (s) => s.replace(/\s+/g, '');
-const ws = String.raw`\s*`;
-const call = (name) => name + ws + String.raw`\(` + ws + String.raw`\)`;
-const member = (obj, prop) => obj + ws + String.raw`\.` + ws + prop;
-
-const rawRe = new RegExp(call(`(${win})`) + ws + String.raw`\|\|` + ws +
-    call(member(`(${win})`, 'show')), 'g');
-const patchedRe = new RegExp(
-    String.raw`\(` + ws + String.raw`\(` + ws +
-    member(member('process', 'env'), 'XDG_CURRENT_DESKTOP') + ws +
-    String.raw`\|\|` + ws + '""' + ws + String.raw`\)` + ws +
-    call(String.raw`\.` + ws + 'toLowerCase') + ws +
-    String.raw`\.` + ws + 'includes' + ws + String.raw`\(` + ws +
-    '"kde"' + ws + String.raw`\)` + ws + String.raw`\?` + ws +
-    String.raw`\(` + ws + '!' + ws + `(${win})` + ws + String.raw`\|\|` +
-    ws + call(member(`(${win})`, 'isDestroyed')) + ws + String.raw`\?` +
-    ws + '!1' + ws + ':' + ws + call(member(`(${win})`, 'isVisible')) +
-    ws + String.raw`\)` + ws + ':' + ws + call(`(${win})`) + ws +
-    String.raw`\)` + ws + String.raw`\|\|` + ws +
-    call(member(`(${win})`, 'show')), 'g');
-
-let legacyOk = false;
-const anchorCount = countOf(code, literal);
-if (anchorCount === 1) {
-    const anchorIdx = code.indexOf(literal);
-    const region = code.substring(anchorIdx, anchorIdx + 1500);
-    const rawMatches = [...region.matchAll(rawRe)];
-    const patchedMatches = [...region.matchAll(patchedRe)].filter(
-        (m) => norm(m[1]) === norm(m[2]) && norm(m[2]) === norm(m[3]) &&
-            norm(m[3]) === norm(m[5]));
-    if (rawMatches.length === 0 && patchedMatches.length === 1) {
-        console.log('  Quick entry show() already patched near "' +
-            literal.substring(0, 30) + '..."');
-        legacyOk = true;
-    } else if (rawMatches.length === 1 && patchedMatches.length === 0) {
-        const oldStr = rawMatches[0][0];
-        const focusCall = norm(rawMatches[0][1]);
-        const mainWin = norm(rawMatches[0][2]);
-        const deCheck = '(process.env.XDG_CURRENT_DESKTOP||"")' +
-            '.toLowerCase().includes("kde")';
-        const visible = '(!' + mainWin + '||' + mainWin +
-            '.isDestroyed()?!1:' + mainWin + '.isVisible())';
-        const newStr = '(' + deCheck + '?' + visible + ':' +
-            focusCall + '())||' + mainWin + '.show()';
-        const absIdx = anchorIdx + rawMatches[0].index;
-        code = code.substring(0, absIdx) + newStr +
-            code.substring(absIdx + oldStr.length);
-        fs.writeFileSync(submitPath, code);
-        console.log('  Patched 1 quick entry show() calls: KDE-gated ' +
-            focusCall + '()/' + mainWin + '.isVisible()');
-        legacyOk = true;
-    } else {
-        console.log('  Legacy quick entry shape is ambiguous: ' +
-            rawMatches.length + ' raw and ' + patchedMatches.length +
-            ' patched show() sites near the anchor.');
-    }
-} else {
-    if (anchorCount > 1) {
-        console.log('  Submit anchor occurs more than once (' +
-            anchorCount + '); verifying the modern Quick Entry contract' +
-            ' instead.');
-    } else {
-        console.log('  Legacy single-site submit anchor not present;' +
-            ' verifying the modern Quick Entry contract instead.');
-    }
-}
-if (legacyOk) process.exit(0);
-
+const fail = (reason) => {
+    console.error('  [FAIL] The showMainWindowForSend contract could not');
+    console.error('         be proven in ' + mainPath + ': ' + reason);
+    process.exit(1);
+};
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const defWindow = (text, name, len) => {
     const m = new RegExp('function\\s+' + esc(name) + '\\s*\\(').exec(text);
@@ -317,113 +130,14 @@ const defWindow = (text, name, len) => {
 };
 
 // The attachment proof must look inside the whole function that logs
-// "Quick entry submitted", not a fixed-width prefix: the real show call is
-// before the log and the real dismiss call is after it. Mask comments and
-// string bodies so `N.info(` can never be mistaken for a bare `o()`.
-const maskCode = (source) => {
-    const out = source.split('');
-    const blank = (from, to) => {
-        for (let i = from; i < to; i += 1) {
-            if (out[i] !== '\n') out[i] = ' ';
-        }
-    };
-    let i = 0;
-    while (i < source.length) {
-        if (source[i] === '/' && source[i + 1] === '/') {
-            const end = source.indexOf('\n', i + 2);
-            const stop = end === -1 ? source.length : end;
-            blank(i, stop);
-            i = stop;
-        } else if (source[i] === '/' && source[i + 1] === '*') {
-            const end = source.indexOf('*/', i + 2);
-            const stop = end === -1 ? source.length : end + 2;
-            blank(i, stop);
-            i = stop;
-        } else if (source[i] === '"' || source[i] === "'" || source[i] === '`') {
-            const quote = source[i];
-            let j = i + 1;
-            while (j < source.length) {
-                if (source[j] === '\\') {
-                    j += 2;
-                    continue;
-                }
-                if (source[j] === quote) {
-                    j += 1;
-                    break;
-                }
-                j += 1;
-            }
-            blank(i, j);
-            i = j;
-        } else {
-            i += 1;
-        }
-    }
-    return out.join('');
-};
-
-const braceEnd = (source, openIdx) => {
-    let depth = 0;
-    for (let pos = openIdx; pos < source.length; pos += 1) {
-        if (source[pos] === '{') {
-            depth += 1;
-        } else if (source[pos] === '}') {
-            depth -= 1;
-            if (depth === 0) return pos + 1;
-        }
-    }
-    return -1;
-};
-
-const functionRangeAt = (masked, index) => {
-    const headRe = /(?:async\s+)?function\s+([\w$]+)\s*\(([^()]*)\)\s*\{/g;
-    let best = null;
-    let m;
-    while ((m = headRe.exec(masked)) !== null) {
-        const open = m.index + m[0].length - 1;
-        const end = braceEnd(masked, open);
-        if (end === -1 || index <= open || index >= end) continue;
-        if (best === null || m.index > best.start) {
-            best = { name: m[1], start: m.index, bodyStart: open + 1, end };
-        }
-    }
-    return best;
-};
-
+// "Quick entry submitted": the real show call is before the log and the
+// real dismiss call is after it.
 const attachmentLocals = (text) => {
-    const dismissFirst = new RegExp(
+    const match = new RegExp(
         '\\{\\s*requestQuickWindowDismissWithPayload\\s*:\\s*([\\w$]+)' +
         '\\s*,\\s*showMainWindowForSend\\s*:\\s*([\\w$]+)[^}]*\\}' +
-        '\\s*=\\s*(?:await\\b|[\\w$]+\\s*\\(\\s*\\))').exec(text);
-    if (dismissFirst) {
-        return { dismiss: dismissFirst[1], show: dismissFirst[2] };
-    }
-    const showFirst = new RegExp(
-        '\\{\\s*showMainWindowForSend\\s*:\\s*([\\w$]+)\\s*,\\s*' +
-        'requestQuickWindowDismissWithPayload\\s*:\\s*([\\w$]+)' +
-        '[^}]*\\}\\s*=\\s*(?:await\\b|[\\w$]+\\s*\\(\\s*\\))').exec(text);
-    if (showFirst) {
-        return { show: showFirst[1], dismiss: showFirst[2] };
-    }
-    return null;
-};
-
-const loadAcorn = () => {
-    try {
-        return require('acorn');
-    } catch (e) {
-        // PATCH_WORK_DIR carries the build-time acorn below.
-    }
-    const paths = [process.env.PATCH_WORK_DIR, process.env.NODE_PATH]
-        .filter((p) => typeof p === 'string' && p !== '')
-        .flatMap((p) => p.split(':'));
-    if (paths.length === 0) return null;
-    try {
-        return require(require.resolve('acorn',
-            { paths: paths.concat([__dirname]) }));
-    } catch (e) {
-        return null;
-    }
+        '\\s*=\\s*[\\w$]+\\s*\\(\\s*\\)').exec(text);
+    return match ? { dismiss: match[1], show: match[2] } : null;
 };
 
 // The attachment gate is only correct when show() runs exactly when the
@@ -491,13 +205,13 @@ const isPositiveAttachment = (node, binding) => {
     return false;
 };
 
-const proveAttachmentWithAcorn = (source, acorn, logIndex) => {
+const proveAttachmentOrder = (source) => {
     let tree;
     try {
         tree = acorn.parse(source,
             { ecmaVersion: 'latest', sourceType: 'script' });
     } catch (e) {
-        return null;
+        return { error: 'cannot parse the chunk: ' + e.message };
     }
     let logFn = null;
     const parents = new WeakMap();
@@ -660,230 +374,67 @@ const proveAttachmentWithAcorn = (source, acorn, logIndex) => {
     return { show: locals.show, dismiss: locals.dismiss };
 };
 
-const filePathsBindingFromHeader = (header) => {
-    const open = header.indexOf('(');
-    const close = header.lastIndexOf(')');
-    if (open === -1 || close <= open) return null;
-    const params = header.slice(open + 1, close);
-    if (/^\s*[\w$]+\s*$/.test(params)) {
-        return { kind: 'member', param: params.trim() };
-    }
-    const match = new RegExp('(?:^|[,{])\\s*filePaths\\s*:\\s*([\\w$]+)')
-        .exec(params);
-    if (match) return { kind: 'name', name: match[1] };
-    return null;
-};
-
-const filePathsLengthSource = (binding) => binding.kind === 'name'
-    ? '(?<![\\w$.])' + esc(binding.name) + '\\.length'
-    : '(?<![\\w$.])' + esc(binding.param) + '\\.filePaths\\.length';
-
-const positiveConditionText = (text, positive, showAt, fpLength) => {
-    const trimmed = text.trim();
-    for (const name of positive.keys()) {
-        if (positive.get(name) >= showAt) continue;
-        if (new RegExp('(?:^|[^\\w$.!&|])' + esc(name) + '$').test(trimmed)) {
-            return true;
-        }
-    }
-    const anchored = (source) =>
-        new RegExp('(?:^|[^\\w$.!&|])' + source + '$').test(trimmed);
-    return anchored(fpLength + '\\s*>\\s*0') ||
-        anchored('0\\s*<\\s*' + fpLength) ||
-        anchored('Boolean\\s*\\(\\s*' + fpLength + '\\s*\\)') ||
-        anchored(fpLength + '\\s*!==\\s*0') ||
-        anchored('0\\s*!==\\s*' + fpLength);
-};
-
-const proveAttachmentByTokens = (source, logIndex) => {
-    const masked = maskCode(source);
-    const fn = functionRangeAt(masked, logIndex);
-    if (!fn) {
-        return { error: 'attachment log is not inside a named function' };
-    }
-    const fnStart = fn.bodyStart;
-    const fnEnd = fn.end - 1;
-    const locals = attachmentLocals(source.slice(fnStart, fnEnd));
-    if (!locals) {
-        return { error: 'attachment entry does not destructure the' +
-            ' Quick Entry export pair' };
-    }
-    const binding = filePathsBindingFromHeader(
-        masked.slice(fn.start, fn.bodyStart));
-    if (!binding) {
-        return { error: 'attachment show() is not gated on attached files' };
-    }
-    const fnMasked = masked.slice(fnStart, fnEnd);
-    const showCalls = [...fnMasked.matchAll(new RegExp(
-        '(?<![\\w$.])' + esc(locals.show) + '\\s*\\(\\s*\\)', 'g'))];
-    const dismissCalls = [...fnMasked.matchAll(new RegExp(
-        '(?<![\\w$.])' + esc(locals.dismiss) + '\\s*\\(', 'g'))];
-    if (showCalls.length !== 1 || dismissCalls.length !== 1) {
-        return { error: 'attachment entry does not contain exactly one' +
-            ' show call and one dismiss call' };
-    }
-    if (!(showCalls[0].index < dismissCalls[0].index)) {
-        return { error: 'attachment entry does not show before dismissing' };
-    }
-    const fpLength = filePathsLengthSource(binding);
-    const positive = new Map();
-    const positiveRes = [
-        new RegExp('([\\w$]+)\\s*=\\s*' + fpLength + '\\s*>\\s*0', 'g'),
-        new RegExp('([\\w$]+)\\s*=\\s*0\\s*<\\s*' + fpLength, 'g'),
-        new RegExp('([\\w$]+)\\s*=\\s*Boolean\\s*\\(\\s*' + fpLength +
-            '\\s*\\)', 'g'),
-        new RegExp('([\\w$]+)\\s*=\\s*' + fpLength + '\\s*!==\\s*0', 'g'),
-        new RegExp('([\\w$]+)\\s*=\\s*0\\s*!==\\s*' + fpLength, 'g'),
-    ];
-    for (const re of positiveRes) {
-        let match;
-        while ((match = re.exec(fnMasked)) !== null) {
-            positive.set(match[1], match.index);
-        }
-    }
-    const gate = fnMasked.slice(Math.max(0, showCalls[0].index - 160),
-        showCalls[0].index);
-    let guarded = false;
-    if (/&&\s*$/.test(gate)) {
-        guarded = positiveConditionText(gate.replace(/&&\s*$/, ''),
-            positive, showCalls[0].index, fpLength);
-    } else {
-        const ifMatch = /if\s*\(\s*([^()]*)\s*\)\s*\{\s*$/.exec(gate);
-        if (ifMatch) {
-            const inner = ifMatch[1].trim();
-            guarded = positiveConditionText(inner,
-                positive, showCalls[0].index, fpLength);
-            if (!guarded && positive.has(inner) &&
-                positive.get(inner) < showCalls[0].index) {
-                guarded = true;
-            }
-        }
-    }
-    if (!guarded) {
-        return { error: 'attachment show() is not gated on attached files' };
-    }
-    return { show: locals.show, dismiss: locals.dismiss };
-};
-
-const proveAttachmentOrder = (source, logIndex) => {
-    const acorn = loadAcorn();
-    if (acorn !== null) {
-        const proof = proveAttachmentWithAcorn(source, acorn, logIndex);
-        if (proof !== null) return proof;
-    }
-    return proveAttachmentByTokens(source, logIndex);
-};
-
-const candidates = [];
-if (submitPath !== mainPath) {
-    candidates.push({ path: mainPath, text: fs.readFileSync(mainPath, 'utf8') });
+const exportRe = new RegExp(
+    'requestQuickWindowDismissWithPayload\\s*:\\s*([\\w$]+)\\s*,[^{}]*?' +
+    'showMainWindowForSend\\s*:\\s*([\\w$]+)' +
+    '(?=\\s*[,}])(?=[^{}]*\\}(?!\\s*=))', 'g');
+const exportsFound = [...text.matchAll(exportRe)];
+if (exportsFound.length !== 1) {
+    fail('showMainWindowForSend export pair count=' + exportsFound.length);
 }
-candidates.push({ path: submitPath, text: code });
-
-const reasons = [];
-let proof = null;
-for (const candidate of candidates) {
-    const text = candidate.text;
-    const exportRe = new RegExp(
-        'requestQuickWindowDismissWithPayload\\s*:\\s*' +
-        '(?:\\(\\s*\\)\\s*=>\\s*)?([\\w$]+)\\s*,[^{}]*?' +
-        'showMainWindowForSend\\s*:\\s*' +
-        '(?:\\(\\s*\\)\\s*=>\\s*)?([\\w$]+)' +
-        '(?=\\s*[,}])(?=[^{}]*\\}(?!\\s*=))', 'g');
-    const exportsFound = [...text.matchAll(exportRe)];
-    if (exportsFound.length !== 1) {
-        reasons.push(candidate.path + ': showMainWindowForSend export' +
-            ' pair count=' + exportsFound.length);
-        continue;
-    }
-    const dismissName = exportsFound[0][1];
-    const showName = exportsFound[0][2];
-    if (dismissName === showName) {
-        reasons.push(candidate.path + ': export pair aliases the same' +
-            ' function');
-        continue;
-    }
-    const showDef = defWindow(text, showName, 800);
-    if (!showDef) {
-        reasons.push(candidate.path + ': no function definition for ' +
-            showName);
-        continue;
-    }
-    if (/isFocused\s*\(/.test(showDef)) {
-        reasons.push(candidate.path + ': ' + showName + ' is focus-gated' +
-            ' before it shows the main window');
-        continue;
-    }
-    let helperName = '';
-    let winArg = '';
-    const callRe = /(?<![\w$.])([\w$]+)\s*\(\s*([\w$]+)\s*\)/g;
-    for (const cm of showDef.matchAll(callRe)) {
-        const helper = cm[1];
-        const arg = cm[2];
-        const helperDef = defWindow(text, helper, 300);
-        if (!helperDef) continue;
-        const helperSig = new RegExp('function\\s+' + esc(helper) +
-            '\\s*\\(\\s*([\\w$]+)').exec(helperDef);
-        const helperParam = helperSig ? helperSig[1] : arg;
-        const showCall = new RegExp('(?<![\\w$])' + esc(helperParam) +
-            '\\s*\\.\\s*show\\s*\\(');
-        if (showCall.test(helperDef) && !/isFocused\s*\(/.test(helperDef)) {
-            helperName = helper;
-            winArg = arg;
-            break;
-        }
-    }
-    if (helperName === '') {
-        reasons.push(candidate.path + ': ' + showName + ' has no helper' +
-            ' that calls show() without an isFocused() skip');
-        continue;
-    }
-    const dismissDef = defWindow(text, dismissName, 1500);
-    const dismissCallsShow = new RegExp('(?<![\\w$])' + esc(showName) +
-        '\\s*\\(');
-    if (!dismissDef || !dismissCallsShow.test(dismissDef)) {
-        reasons.push(candidate.path + ': ' + dismissName + ' does not' +
-            ' call ' + showName);
-        continue;
-    }
-    const logRe = /["'`]Quick entry submitted["'`]/g;
-    const logMatches = [...text.matchAll(logRe)];
-    if (logMatches.length !== 1) {
-        reasons.push(candidate.path + ': "Quick entry submitted"' +
-            ' count=' + logMatches.length);
-        continue;
-    }
-    const order = proveAttachmentOrder(text, logMatches[0].index);
-    if (order.error) {
-        reasons.push(candidate.path + ': ' + order.error);
-        continue;
-    }
-    proof = {
-        path: candidate.path,
-        showName,
-        dismissName,
-        helperName,
-        winArg,
-        attachShow: order.show,
-        attachDismiss: order.dismiss,
-    };
-    break;
+const dismissName = exportsFound[0][1];
+const showName = exportsFound[0][2];
+if (dismissName === showName) {
+    fail('export pair aliases the same function');
 }
-if (!proof) {
-    console.error('  [FAIL] Neither the legacy single-site shape nor the');
-    console.error('         modern unconditional showMainWindowForSend');
-    console.error('         contract could be proven:');
-    for (const reason of reasons) {
-        console.error('           - ' + reason);
-    }
-    process.exit(1);
+const showDef = defWindow(text, showName, 800);
+if (!showDef) {
+    fail('no function definition for ' + showName);
 }
-console.log('  Modern Quick Entry contract verified in ' + proof.path +
-    ': showMainWindowForSend -> ' + proof.showName + ' -> ' +
-    proof.helperName + '(' + proof.winArg + ').show() with no' +
-    ' isFocused() skip; ' + proof.dismissName + ' -> ' + proof.showName +
-    '; attachment entry shows before dismiss');
-process.exit(0);
+if (/isFocused\s*\(/.test(showDef)) {
+    fail(showName + ' is focus-gated before it shows the main window');
+}
+let helperName = '';
+let winArg = '';
+const callRe = /(?<![\w$.])([\w$]+)\s*\(\s*([\w$]+)\s*\)/g;
+for (const cm of showDef.matchAll(callRe)) {
+    const helper = cm[1];
+    const arg = cm[2];
+    const helperDef = defWindow(text, helper, 300);
+    if (!helperDef) continue;
+    const helperSig = new RegExp('function\\s+' + esc(helper) +
+        '\\s*\\(\\s*([\\w$]+)').exec(helperDef);
+    const helperParam = helperSig ? helperSig[1] : arg;
+    const showCall = new RegExp('(?<![\\w$])' + esc(helperParam) +
+        '\\s*\\.\\s*show\\s*\\(');
+    if (showCall.test(helperDef) && !/isFocused\s*\(/.test(helperDef)) {
+        helperName = helper;
+        winArg = arg;
+        break;
+    }
+}
+if (helperName === '') {
+    fail(showName + ' has no helper that calls show() without an' +
+        ' isFocused() skip');
+}
+const dismissDef = defWindow(text, dismissName, 1500);
+const dismissCallsShow = new RegExp('(?<![\\w$])' + esc(showName) +
+    '\\s*\\(');
+if (!dismissDef || !dismissCallsShow.test(dismissDef)) {
+    fail(dismissName + ' does not call ' + showName);
+}
+const logCount = [...text.matchAll(/["'`]Quick entry submitted["'`]/g)].length;
+if (logCount !== 1) {
+    fail('"Quick entry submitted" count=' + logCount);
+}
+const order = proveAttachmentOrder(text);
+if (order.error) {
+    fail(order.error);
+}
+console.log('  Quick Entry contract verified in ' + mainPath +
+    ': showMainWindowForSend -> ' + showName + ' -> ' + helperName +
+    '(' + winArg + ').show() with no isFocused() skip; ' + dismissName +
+    ' -> ' + showName + '; attachment entry shows before dismiss');
 QUICK_WINDOW_PATCH
 	then
 		echo '  [FAIL] Quick window Part 2 could not be proven; refusing' \

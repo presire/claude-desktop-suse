@@ -25,8 +25,7 @@ artifact_count=0                  # [--artifact]の指定回数 (1回だけ許�
 artifact_type=''                  # 成果物の種類 (rpm または appimage)
 results_file=''                   # 結果のJSON Linesの書き出し先
 run_root=''                       # 実行ごとに作る一時ディレクトリ
-log_dir=''                        # 各probeのログを置くディレクトリ
-retained_log_dir=''               # 実行後に残すログのディレクトリ
+log_dir=''                        # 各probeのログを置くディレクトリ (実行後も残す)
 launcher=''                       # 起動に使うランチャーのパス
 desktop_entry=''                  # .desktopファイルのパス
 resources_dir=''                  # app.asarを置くresourcesディレクトリ
@@ -44,15 +43,22 @@ skip_count=0                      # SKIPしたprobeの数
 # @param $1 エスケープする文字列
 # @stdout エスケープした文字列
 # @note 結果は行単位のJSONとして読ませるため、
-#       バックスラッシュ、引用符、改行、復帰、タブを順に置き換える
+#       バックスラッシュ、引用符、改行、復帰、タブを順に置き換え、
+#       残りの制御文字 (ANSIのESC等) は\uXXXXにする
 #
 json_escape() {
-	local value="$1"
+	local LC_ALL=C
+	local value="$1" char code
 	value=${value//\\/\\\\}
 	value=${value//\"/\\\"}
 	value=${value//$'\n'/\\n}
 	value=${value//$'\r'/\\r}
 	value=${value//$'\t'/\\t}
+	while [[ $value =~ [$'\001'-$'\037'] ]]; do
+		char=${BASH_REMATCH[0]}
+		printf -v code '\\u%04x' "'$char"
+		value=${value//"$char"/"$code"}
+	done
 	printf '%s' "$value"
 }
 
@@ -202,7 +208,7 @@ parse_args() {
 
 #
 # @brief 実行ごとの一時ディレクトリを作り、HOMEとXDGをそこへ分離する
-# @global run_root、log_dir、retained_log_dir、results_file (本関数で設定する)
+# @global run_root、log_dir、results_file (本関数で設定する)
 # @return 0 = 準備成功、1 = 作成や書き込みに失敗
 # @note 実ユーザーの~/.config/Claudeや既存のキャッシュを壊さないため、
 #       HOMEとすべてのXDGディレクトリを一時領域へ向ける
@@ -211,8 +217,7 @@ parse_args() {
 setup_isolation() {
 	mkdir -p "$run_base" || return 1
 	run_root=$(mktemp -d "$run_base/claude-desktop-suse-harness.XXXXXX") || return 1
-	retained_log_dir="$run_base/claude-desktop-suse-logs.$$"
-	log_dir="$retained_log_dir"
+	log_dir="$run_base/claude-desktop-suse-logs.$$"
 	mkdir -p "$log_dir" || return 1
 	if [[ -z $results_file ]]; then
 		results_file="$run_base/claude-desktop-suse-results.$$.jsonl"
@@ -325,18 +330,15 @@ resolve_artifact() {
 			fi
 		fi
 		if [[ $rpm_installed != true ]]; then
-			# ここに来た時点で導入済みではないため、明示して展開ツリー側に倒す
-			rpm_installed=false
-			if ! extract_rpm; then
-				printf 'RPM extraction unavailable or failed\n' > "$log_dir/rpm-extract.log"
-			fi
+			# 展開コマンドのエラー出力を残すため追記する
+			extract_rpm \
+				|| printf 'RPM extraction unavailable or failed\n' >> "$log_dir/rpm-extract.log"
 			launcher="$run_root/extract/usr/bin/claude-desktop"
 			resources_dir="$run_root/extract/usr/lib/claude-desktop/node_modules/electron/dist/resources"
 		fi
 	else
-		if ! extract_appimage; then
-			printf 'AppImage extraction failed\n' > "$log_dir/appimage-extract.log"
-		fi
+		extract_appimage \
+			|| printf 'AppImage extraction failed\n' >> "$log_dir/appimage-extract.log"
 		launcher="$artifact"
 		resources_dir="$run_root/extract/squashfs-root/usr/lib/node_modules/electron/dist/resources"
 	fi
@@ -353,7 +355,6 @@ resolve_artifact() {
 #       その場合はSKIPにしてFAILと区別する
 #
 file_probes() {
-	local expected
 	if [[ -x $launcher ]]; then
 		probe_command launcher launcher 'launcher is executable' \
 			"$log_dir/launcher.log" printf '%s' "$launcher"
@@ -415,17 +416,28 @@ pid_in_launch_group() {
 }
 
 #
+# @brief xpropの出力に、空でないタイトルがあるかを確かめる
+# @param $1 xpropが出力した_NET_WM_NAMEの行
+# @return 0 = タイトルがある、1 = ない
+# @note プロパティがなくてもxpropは終了コード0で"not found."を出力するため、値の形で判定する
+#
+window_has_title() {
+	[[ $1 == *'= "'?*'"' ]]
+}
+
+#
 # @brief WM_CLASSが一致するウィンドウを探し、IDとタイトルとクラスを返す
 # @global wm_class、app_pgid (参照のみ)
 # @stdout ウィンドウID、_NET_WM_NAME、WM_CLASSを1行ずつ
-# @return 0 = 見つかった、1 = 見つからない
+# @return 0 = タイトルのあるウィンドウが見つかった、1 = 見つからない
 # @note _NET_CLIENT_LISTに並ぶウィンドウのうち、
 #       自分のプロセスグループに属し、WM_CLASSが一致するものだけを採る
 #       別のインスタンスのウィンドウを拾わないための条件である
+#       タイトルのないウィンドウしかない場合も、その内容は出力して1を返す
 #
 find_window() {
 	local window_id pid_line title_line class_line
-	local client_list
+	local client_list untitled=''
 	client_list=$(xprop -root _NET_CLIENT_LIST 2>/dev/null) || return 1
 	while read -r window_id; do
 		[[ -n $window_id ]] || continue
@@ -435,10 +447,14 @@ find_window() {
 		title_line=$(xprop -id "$window_id" _NET_WM_NAME 2>/dev/null) || true
 		class_line=$(xprop -id "$window_id" WM_CLASS 2>/dev/null) || true
 		[[ $class_line == *"\"$wm_class\""* ]] || continue
-		[[ -n $title_line ]] || continue
+		if ! window_has_title "$title_line"; then
+			untitled=$(printf '%s\n%s\n%s' "$window_id" "$title_line" "$class_line")
+			continue
+		fi
 		printf '%s\n%s\n%s\n' "$window_id" "$title_line" "$class_line"
 		return 0
 	done < <(printf '%s\n' "$client_list" | tr ',' ' ' | grep -oE '0x[0-9a-fA-F]+')
+	printf '%s' "$untitled"
 	return 1
 }
 
@@ -485,10 +501,7 @@ launch_l2() {
 	fi
 	local start end actual window_data
 	start=$(now_ms)
-	setsid env HOME="$HOME" XDG_CONFIG_HOME="$XDG_CONFIG_HOME" \
-		XDG_CACHE_HOME="$XDG_CACHE_HOME" XDG_DATA_HOME="$XDG_DATA_HOME" \
-		XDG_STATE_HOME="$XDG_STATE_HOME" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
-		CLAUDE_PASSWORD_STORE=basic "$launcher" \
+	CLAUDE_PASSWORD_STORE=basic setsid "$launcher" \
 		> "$log_dir/launcher-process.log" 2>&1 &
 	app_pid=$!
 	app_pgid=$app_pid
@@ -520,7 +533,6 @@ launch_l2() {
 	local window_deadline=$((SECONDS + ${HARNESS_WINDOW_TIMEOUT:-30}))
 	until window_data=$(find_window); do
 		if ((SECONDS >= window_deadline)) || ! kill -0 "$app_pid" 2>/dev/null; then
-			window_data=''
 			break
 		fi
 		sleep 1
@@ -530,9 +542,14 @@ launch_l2() {
 		record window_reachability window_reachability \
 			'X11/XWayland window is reachable with xprop' "$window_data" 0 PASS '' \
 			"$log_dir/window.log" 0
+		local title_line title_code=0 title_status=PASS
+		title_line=$(printf '%s\n' "$window_data" | sed -n '2p')
+		if ! window_has_title "$title_line"; then
+			title_code=1
+			title_status=FAIL
+		fi
 		record window_title window_title 'X11/XWayland title is readable with xprop' \
-			"$(printf '%s\n' "$window_data" | sed -n '2p')" 0 PASS '' \
-			"$log_dir/window.log" 0
+			"$title_line" "$title_code" "$title_status" '' "$log_dir/window.log" 0
 	else
 		record window_reachability window_reachability \
 			'X11/XWayland window is reachable with xprop' \
@@ -595,13 +612,6 @@ find_tray_pid() {
 		return 2
 	fi
 	local sni_pid sni_name
-	while read -r sni_pid; do
-		if pid_in_launch_group "$sni_pid"; then
-			printf '%s\n' "$sni_pid"
-			return 0
-		fi
-	done < <(grep -oE 'StatusNotifierItem-[0-9]+-' "$log_dir/tray.log" \
-		| grep -oE '[0-9]+' | sort -u)
 	# Electron 45 (Chromium 156) は項目を一意バス名 (:1.N) で登録するため、
 	# 所有PIDはバスデーモンへ問い合わせて照合する
 	while read -r sni_name; do
@@ -622,10 +632,9 @@ find_tray_pid() {
 
 #
 # @brief 起動したプロセスを止め、ログを残してから一時ディレクトリを消す
-# @global app_pgid、app_pid、log_dir、retained_log_dir、run_root (参照のみ)
+# @global app_pgid、app_pid、run_root (参照のみ)
 # @note EXIT、INT、TERMから呼ばれる
 #       まずTERMで穏やかに止め、反応しなければKILLで確実に止める
-#       ログはrun_rootごと消える前にretained_log_dirへ複製する
 #
 cleanup() {
 	if [[ -n $app_pgid ]]; then
@@ -634,9 +643,6 @@ cleanup() {
 		kill -KILL -- "-$app_pgid" 2>/dev/null || true
 		wait "$app_pid" 2>/dev/null || true
 	fi
-	if [[ -n $log_dir && -d $log_dir ]]; then
-		cp -a "$log_dir"/. "$retained_log_dir"/ 2>/dev/null || true
-	fi
 	rm -rf "$run_root"
 }
 
@@ -644,7 +650,7 @@ cleanup() {
 # @brief 引数を解析し、probeを順に実行して終了コードを決める
 # @param $@ コマンドライン引数
 # @global pass_count、fail_count、skip_count (参照のみ)
-# @global results_file、retained_log_dir (参照のみ)
+# @global results_file、log_dir (参照のみ)
 # @stdout resultsとログの保存先
 # @note FAILがあれば1、SKIPだけなら77、すべてPASSなら0を返す
 #       実行の最後にrun_summaryを1件記録し、件数の内訳を残す
@@ -661,7 +667,7 @@ main() {
 	record run_summary run_summary 'structured probe run completes' \
 		"pass=$pass_count fail=$fail_count skip=$skip_count results=$results_file" \
 		0 PASS '' "$results_file" 0
-	printf 'results=%s\nlogs=%s\n' "$results_file" "$retained_log_dir"
+	printf 'results=%s\nlogs=%s\n' "$results_file" "$log_dir"
 	if ((fail_count > 0)); then return 1; fi
 	if ((skip_count > 0)); then return 77; fi
 	return 0

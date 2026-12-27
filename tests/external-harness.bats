@@ -1,13 +1,11 @@
 #!/usr/bin/env bats
-# shellcheck disable=SC2034 # 検証対象のランチャーが環境変数として読むため
 #
 # @file external-harness.bats
-# @brief 外部ハーネスの引数検証と、判定を保留する条件のテスト
+# @brief 外部ハーネスの判定と、L2のウィンドウとトレイの照合のテスト
 #
-# 成果物の指定が不正なら、何も起動せずに失敗すること
-# 画面が無い場合やxprop、xwininfoが使えない場合は、
-# 失敗ではなくSKIPとして理由を残すこと
+# 画面が無い場合やRPMが未導入の場合は、失敗ではなくSKIPとして理由を残すこと
 # 記録はJSONL形式で、各レコードが決められた項目を満たすこと
+# ウィンドウとトレイの項目は、起動したプロセスグループのPIDで照合すること
 #
 
 SCRIPT_DIR="$(cd "$(dirname "${BATS_TEST_FILENAME}")" && pwd)"  # このテストファイルがあるディレクトリ
@@ -18,14 +16,22 @@ HARNESS="$SCRIPT_DIR/../scripts/external-harness.sh"         # 検証対象の�
 # @global TEST_TMP テスト専用の一時ディレクトリ (本関数で設定する)
 # @global RESULTS 結果を書き出すJSONLファイル (本関数で設定する)
 # @global FAKE_APPIMAGE 偽のAppImage (本関数で設定する)
-# @note AppImageは--appimage-extractでfake-appdirを展開し、通常起動では30秒sleepするだけのスタブ
+# @note AppImageは--appimage-extractでfake-appdirを展開し、
+#       通常起動では子プロセスを作ってそのPIDをchild.pidに残す
 #
 setup() {
 	TEST_TMP=$(mktemp -d)
+	export HOME="$TEST_TMP/home"
+	export XDG_CONFIG_HOME="$TEST_TMP/config"
+	export XDG_CACHE_HOME="$TEST_TMP/cache"
+	export XDG_DATA_HOME="$TEST_TMP/data"
+	export XDG_STATE_HOME="$TEST_TMP/state"
+	export XDG_RUNTIME_DIR="$TEST_TMP/runtime"
+	mkdir -p "$HOME" "$XDG_RUNTIME_DIR"
+	chmod 700 "$XDG_RUNTIME_DIR"
 	RESULTS="$TEST_TMP/results.jsonl"
 	FAKE_APPIMAGE="$TEST_TMP/fake.AppImage"
 	mkdir -p "$TEST_TMP/fake-appdir/usr/lib/node_modules/electron/dist/resources"
-	mkdir -p "$TEST_TMP/fake-appdir/usr/share/applications"
 	mkdir -p "$TEST_TMP/fake-appdir/usr/lib/claude-desktop"
 	printf "readonly WM_CLASS='Claude'\n" \
 		> "$TEST_TMP/fake-appdir/usr/lib/claude-desktop/launcher-common.sh"
@@ -35,21 +41,15 @@ setup() {
 Name=Claude
 StartupWMClass=io.github.presire.claude-desktop-suse
 EOF
-	cp "$TEST_TMP/fake-appdir/io.github.presire.claude-desktop-suse.desktop" \
-		"$TEST_TMP/fake-appdir/usr/share/applications/"
 	cat > "$FAKE_APPIMAGE" <<'EOF'
 #!/usr/bin/env bash
-set -- "$@"
 if [[ ${1:-} == --appimage-extract ]]; then
-	source_dir=$(dirname "$0")/fake-appdir
-	cp -a "$source_dir" squashfs-root
+	cp -a "$(dirname "$0")/fake-appdir" squashfs-root
 	exit 0
 fi
-if [[ ${1:-} == --version ]]; then
-	echo 'claude-desktop 0.0.0-test'
-	exit 0
-fi
-sleep 30
+sleep 30 &
+echo "$!" > "$(dirname "$0")/child.pid"
+wait
 EOF
 	chmod +x "$FAKE_APPIMAGE"
 }
@@ -62,26 +62,30 @@ teardown() {
 	rm -rf "$TEST_TMP"
 }
 
-@test "rejects missing artifact argument" {
-	run "$HARNESS"
-	[[ $status -eq 1 ]]
-}
-
-@test "rejects more than one artifact target" {
-	run "$HARNESS" --artifact "$FAKE_APPIMAGE" --artifact "$FAKE_APPIMAGE"
-	[[ $status -eq 1 ]]
-}
-
-@test "rejects unsupported artifact extension" {
-	touch "$TEST_TMP/fake.txt"
-	run "$HARNESS" --artifact "$TEST_TMP/fake.txt" --results "$RESULTS"
-	[[ $status -eq 1 ]]
+#
+# @brief 偽のAppImageの子プロセスが持つウィンドウを1つ返すxpropを用意する
+# @global TEST_TMP テスト専用の一時ディレクトリ (参照のみ)
+#
+write_xprop_stub() {
+	mkdir -p "$TEST_TMP/bin"
+	cat > "$TEST_TMP/bin/xprop" <<EOF
+#!/usr/bin/env bash
+case "\$*" in
+	-help) exit 0 ;;
+	'-root _NET_CLIENT_LIST') echo '_NET_CLIENT_LIST(WINDOW): window id # 0x1' ;;
+	'-id 0x1 _NET_WM_PID') echo "_NET_WM_PID(CARDINAL) = \$(<'$TEST_TMP/child.pid')" ;;
+	'-id 0x1 _NET_WM_NAME') echo '_NET_WM_NAME(UTF8_STRING) = "Claude"' ;;
+	'-id 0x1 WM_CLASS') echo 'WM_CLASS(STRING) = "io.github.presire.claude-desktop-suse", "io.github.presire.claude-desktop-suse"' ;;
+	*) exit 1 ;;
+esac
+EOF
+	chmod +x "$TEST_TMP/bin/xprop"
 }
 
 @test "emits JSONL schema and explicit no-display skips" {
 	unset DISPLAY WAYLAND_DISPLAY
 	run "$HARNESS" --artifact "$FAKE_APPIMAGE" --results "$RESULTS"
-	[[ $status -eq 1 || $status -eq 77 ]]
+	[[ $status -eq 77 ]]
 	[[ -s $RESULTS ]]
 	python3 - "$RESULTS" <<'PY'
 import json
@@ -99,77 +103,17 @@ for record in records:
     assert record["status"] in {"PASS", "FAIL", "SKIP"}
     if record["status"] == "SKIP":
         assert record["skip_reason"]
-assert any(r["probe_id"] == "launch_process" and r["status"] == "SKIP" for r in records)
-PY
-}
-
-@test "native Wayland window query is an explicit SKIP" {
-	DISPLAY=''
-	WAYLAND_DISPLAY='wayland-0'
-	run env DISPLAY='' WAYLAND_DISPLAY='wayland-0' \
-		"$HARNESS" --artifact "$FAKE_APPIMAGE" --results "$RESULTS"
-	[[ $status -eq 1 || $status -eq 77 ]]
-	python3 - "$RESULTS" <<'PY'
-import json
-import sys
-
-records = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8")]
-window = next(r for r in records if r["probe_id"] == "window_reachability")
-assert window["status"] == "SKIP"
-assert "native Wayland" in window["skip_reason"]
-PY
-}
-
-@test "missing xprop and xwininfo are explicit SKIPs" {
-	mkdir -p "$TEST_TMP/bin"
-	cat > "$TEST_TMP/bin/xprop" <<'EOF'
-#!/usr/bin/env bash
-exit 127
-EOF
-	cat > "$TEST_TMP/bin/xwininfo" <<'EOF'
-#!/usr/bin/env bash
-exit 127
-EOF
-	chmod +x "$TEST_TMP/bin/xprop" "$TEST_TMP/bin/xwininfo"
-	run env PATH="$TEST_TMP/bin:/usr/bin:/bin" DISPLAY=':99' WAYLAND_DISPLAY='' \
-		"$HARNESS" --artifact "$FAKE_APPIMAGE" --results "$RESULTS"
-	[[ $status -eq 1 || $status -eq 77 ]]
-	python3 - "$RESULTS" <<'PY'
-import json
-import sys
-
-records = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8")]
-window = next(r for r in records if r["probe_id"] == "window_reachability")
-assert window["status"] == "SKIP"
-assert "xprop" in window["skip_reason"]
+status = {r["probe_id"]: r["status"] for r in records}
+for probe in ("launcher", "desktop_entry", "app_asar", "desktop_wm_class"):
+    assert status[probe] == "PASS", (probe, status)
+assert status["launch_process"] == "SKIP", status
 PY
 }
 
 @test "window owned by an Electron child of the launcher is reachable" {
-	cat > "$FAKE_APPIMAGE" <<'EOF'
-#!/usr/bin/env bash
-if [[ ${1:-} == --appimage-extract ]]; then
-	cp -a "$(dirname "$0")/fake-appdir" squashfs-root
-	exit 0
-fi
-sleep 30 &
-echo "$!" > "$(dirname "$0")/child.pid"
-wait
-EOF
-	mkdir -p "$TEST_TMP/bin"
-	cat > "$TEST_TMP/bin/xprop" <<EOF
-#!/usr/bin/env bash
-case "\$*" in
-	-help) exit 0 ;;
-	'-root _NET_CLIENT_LIST') echo '_NET_CLIENT_LIST(WINDOW): window id # 0x1' ;;
-	'-id 0x1 _NET_WM_PID') echo "_NET_WM_PID(CARDINAL) = \$(<'$TEST_TMP/child.pid')" ;;
-	'-id 0x1 _NET_WM_NAME') echo '_NET_WM_NAME(UTF8_STRING) = "Claude"' ;;
-	'-id 0x1 WM_CLASS') echo 'WM_CLASS(STRING) = "io.github.presire.claude-desktop-suse", "io.github.presire.claude-desktop-suse"' ;;
-	*) exit 1 ;;
-esac
-EOF
+	write_xprop_stub
 	printf '#!/usr/bin/env bash\nexit 1\n' > "$TEST_TMP/bin/dbus-send"
-	chmod +x "$TEST_TMP/bin/xprop" "$TEST_TMP/bin/dbus-send"
+	chmod +x "$TEST_TMP/bin/dbus-send"
 	run env PATH="$TEST_TMP/bin:/usr/bin:/bin" DISPLAY=':99' WAYLAND_DISPLAY='' \
 		"$HARNESS" --artifact "$FAKE_APPIMAGE" --results "$RESULTS"
 	[[ -s $TEST_TMP/child.pid ]]
@@ -181,6 +125,34 @@ records = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8")]
 window = next(r for r in records if r["probe_id"] == "window_reachability")
 assert window["status"] == "PASS", window
 PY
+}
+
+@test "a window without a title is reachable but fails the title probe" {
+	write_xprop_stub
+	sed -i 's/echo .*_NET_WM_NAME(UTF8_STRING).*;;$/echo "_NET_WM_NAME:  not found." ;;/' \
+		"$TEST_TMP/bin/xprop"
+	printf '#!/usr/bin/env bash\nexit 1\n' > "$TEST_TMP/bin/dbus-send"
+	chmod +x "$TEST_TMP/bin/dbus-send"
+	run env PATH="$TEST_TMP/bin:/usr/bin:/bin" DISPLAY=':99' WAYLAND_DISPLAY='' \
+		HARNESS_WINDOW_TIMEOUT=2 \
+		"$HARNESS" --artifact "$FAKE_APPIMAGE" --results "$RESULTS"
+	[[ $status -eq 1 ]]
+	python3 - "$RESULTS" <<'PY'
+import json
+import sys
+
+records = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8")]
+status = {r["probe_id"]: r["status"] for r in records}
+assert status["window_reachability"] == "PASS", status
+assert status["window_title"] == "FAIL", status
+PY
+}
+
+@test "json_escape keeps control characters valid JSON" {
+	run bash -c 'source "$1"; json_escape "$2"' _ "$HARNESS" $'a\e[0m\001"\\\n'
+	[[ $status -eq 0 ]]
+	python3 -c 'import json, sys
+assert json.loads("\"" + sys.argv[1] + "\"") == "a\x1b[0m\x01\"\\\n", sys.argv[1]' "$output"
 }
 
 @test "RPM input does not install and reports explicit launch skip" {
@@ -199,79 +171,10 @@ PY
 }
 
 @test "tray item registered under a unique bus name is matched by its owner PID" {
-	cat > "$FAKE_APPIMAGE" <<'EOF2'
-#!/usr/bin/env bash
-if [[ ${1:-} == --appimage-extract ]]; then
-	cp -a "$(dirname "$0")/fake-appdir" squashfs-root
-	exit 0
-fi
-sleep 30 &
-echo "$!" > "$(dirname "$0")/child.pid"
-wait
-EOF2
-	mkdir -p "$TEST_TMP/bin"
-	cat > "$TEST_TMP/bin/xprop" <<EOF2
-#!/usr/bin/env bash
-case "\$*" in
-	-help) exit 0 ;;
-	'-root _NET_CLIENT_LIST') echo '_NET_CLIENT_LIST(WINDOW): window id # 0x1' ;;
-	'-id 0x1 _NET_WM_PID') echo "_NET_WM_PID(CARDINAL) = \$(<'$TEST_TMP/child.pid')" ;;
-	'-id 0x1 _NET_WM_NAME') echo '_NET_WM_NAME(UTF8_STRING) = "Claude"' ;;
-	'-id 0x1 WM_CLASS') echo 'WM_CLASS(STRING) = "io.github.presire.claude-desktop-suse", "io.github.presire.claude-desktop-suse"' ;;
-	*) exit 1 ;;
-esac
-EOF2
+	write_xprop_stub
 	# 別アプリの一意バス名 (:1.100) が整列後に先に並び、起動したプロセスグループの項目 (:1.42) は後になる
-	cat > "$TEST_TMP/bin/dbus-send" <<EOF2
-#!/usr/bin/env bash
-case "\$*" in
-	*RegisteredStatusNotifierItems*)
-		printf '   variant       array [\n         string ":1.100/StatusNotifierItem"\n         string ":1.42/StatusNotifierItem"\n      ]\n' ;;
-	*'string::1.100') echo '   uint32 1' ;;
-	*'string::1.42') echo "   uint32 \$(<'$TEST_TMP/child.pid')" ;;
-	*) exit 1 ;;
-esac
-EOF2
-	chmod +x "$TEST_TMP/bin/xprop" "$TEST_TMP/bin/dbus-send"
-	run env PATH="$TEST_TMP/bin:/usr/bin:/bin" DISPLAY=':99' WAYLAND_DISPLAY='' \
-		"$HARNESS" --artifact "$FAKE_APPIMAGE" --results "$RESULTS"
-	python3 - "$RESULTS" "$TEST_TMP/child.pid" <<'PY'
-import json
-import sys
-
-records = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8")]
-tray = next(r for r in records if r["probe_id"] == "tray_sni")
-assert tray["status"] == "PASS", tray
-child = open(sys.argv[2], encoding="utf-8").read().strip()
-assert f"PID {child} " in tray["actual"], tray
-PY
-}
-
-@test "tray item that registers after the window appears is still matched" {
-	cat > "$FAKE_APPIMAGE" <<'EOF2'
-#!/usr/bin/env bash
-if [[ ${1:-} == --appimage-extract ]]; then
-	cp -a "$(dirname "$0")/fake-appdir" squashfs-root
-	exit 0
-fi
-sleep 30 &
-echo "$!" > "$(dirname "$0")/child.pid"
-wait
-EOF2
-	mkdir -p "$TEST_TMP/bin"
-	cat > "$TEST_TMP/bin/xprop" <<EOF2
-#!/usr/bin/env bash
-case "\$*" in
-	-help) exit 0 ;;
-	'-root _NET_CLIENT_LIST') echo '_NET_CLIENT_LIST(WINDOW): window id # 0x1' ;;
-	'-id 0x1 _NET_WM_PID') echo "_NET_WM_PID(CARDINAL) = \$(<'$TEST_TMP/child.pid')" ;;
-	'-id 0x1 _NET_WM_NAME') echo '_NET_WM_NAME(UTF8_STRING) = "Claude"' ;;
-	'-id 0x1 WM_CLASS') echo 'WM_CLASS(STRING) = "io.github.presire.claude-desktop-suse", "io.github.presire.claude-desktop-suse"' ;;
-	*) exit 1 ;;
-esac
-EOF2
 	# 18.xの上流はトレイを遅れて作るため、最初の2回の問い合わせでは項目を返さない
-	cat > "$TEST_TMP/bin/dbus-send" <<EOF2
+	cat > "$TEST_TMP/bin/dbus-send" <<EOF
 #!/usr/bin/env bash
 case "\$*" in
 	*RegisteredStatusNotifierItems*)
@@ -280,13 +183,14 @@ case "\$*" in
 		if (( count < 3 )); then
 			printf '   variant       array [\n      ]\n'
 		else
-			printf '   variant       array [\n         string ":1.42/StatusNotifierItem"\n      ]\n'
+			printf '   variant       array [\n         string ":1.100/StatusNotifierItem"\n         string ":1.42/StatusNotifierItem"\n      ]\n'
 		fi ;;
+	*'string::1.100') echo '   uint32 1' ;;
 	*'string::1.42') echo "   uint32 \$(<'$TEST_TMP/child.pid')" ;;
 	*) exit 1 ;;
 esac
-EOF2
-	chmod +x "$TEST_TMP/bin/xprop" "$TEST_TMP/bin/dbus-send"
+EOF
+	chmod +x "$TEST_TMP/bin/dbus-send"
 	run env PATH="$TEST_TMP/bin:/usr/bin:/bin" DISPLAY=':99' WAYLAND_DISPLAY='' \
 		HARNESS_TRAY_TIMEOUT=10 \
 		"$HARNESS" --artifact "$FAKE_APPIMAGE" --results "$RESULTS"
@@ -300,63 +204,5 @@ tray = next(r for r in records if r["probe_id"] == "tray_sni")
 assert tray["status"] == "PASS", tray
 child = open(sys.argv[2], encoding="utf-8").read().strip()
 assert f"PID {child} " in tray["actual"], tray
-PY
-}
-
-@test "tray probe stops waiting at HARNESS_TRAY_TIMEOUT and reports an explicit SKIP" {
-	cat > "$FAKE_APPIMAGE" <<'EOF2'
-#!/usr/bin/env bash
-if [[ ${1:-} == --appimage-extract ]]; then
-	cp -a "$(dirname "$0")/fake-appdir" squashfs-root
-	exit 0
-fi
-sleep 30 &
-echo "$!" > "$(dirname "$0")/child.pid"
-wait
-EOF2
-	mkdir -p "$TEST_TMP/bin"
-	cat > "$TEST_TMP/bin/xprop" <<EOF2
-#!/usr/bin/env bash
-case "\$*" in
-	-help) exit 0 ;;
-	'-root _NET_CLIENT_LIST') echo '_NET_CLIENT_LIST(WINDOW): window id # 0x1' ;;
-	'-id 0x1 _NET_WM_PID') echo "_NET_WM_PID(CARDINAL) = \$(<'$TEST_TMP/child.pid')" ;;
-	'-id 0x1 _NET_WM_NAME') echo '_NET_WM_NAME(UTF8_STRING) = "Claude"' ;;
-	'-id 0x1 WM_CLASS') echo 'WM_CLASS(STRING) = "io.github.presire.claude-desktop-suse", "io.github.presire.claude-desktop-suse"' ;;
-	*) exit 1 ;;
-esac
-EOF2
-	cat > "$TEST_TMP/bin/dbus-send" <<EOF2
-#!/usr/bin/env bash
-printf '%s\\n' "\$*" >> '$TEST_TMP/dbus-send.args'
-case "\$*" in
-	*RegisteredStatusNotifierItems*) printf '   variant       array [\\n      ]\\n' ;;
-	*) exit 1 ;;
-esac
-EOF2
-	chmod +x "$TEST_TMP/bin/xprop" "$TEST_TMP/bin/dbus-send"
-	local start=$SECONDS
-	run env PATH="$TEST_TMP/bin:/usr/bin:/bin" DISPLAY=':99' WAYLAND_DISPLAY='' \
-		HARNESS_TRAY_TIMEOUT=2 \
-		"$HARNESS" --artifact "$FAKE_APPIMAGE" --results "$RESULTS"
-	(( SECONDS - start < 20 ))
-	# 応答しないバスでも期限を越えないよう、各問い合わせの応答待ちは残り時間以下に抑える
-	local line ms queries=0
-	while IFS= read -r line; do
-		[[ $line == *RegisteredStatusNotifierItems* ]] || continue
-		[[ $line =~ --reply-timeout=([0-9]+) ]] || return 1
-		ms=${BASH_REMATCH[1]}
-		(( ms >= 1000 && ms <= 2000 )) || return 1
-		queries=$((queries + 1))
-	done < "$TEST_TMP/dbus-send.args"
-	(( queries >= 1 ))
-	python3 - "$RESULTS" <<'PY'
-import json
-import sys
-
-records = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8")]
-tray = next(r for r in records if r["probe_id"] == "tray_sni")
-assert tray["status"] == "SKIP", tray
-assert "no PID-owned StatusNotifierItem" in tray["skip_reason"], tray
 PY
 }

@@ -6,13 +6,7 @@ on:
       - 'v*'
 
 permissions:
-  contents: write
-
-env:
-  # Claude Desktop release this workflow builds (D-005). Bump it
-  # together with CLAUDE_PINNED_VERSION and both SHA-256 values in
-  # scripts/setup/detect-host.sh.
-  CLAUDE_DESKTOP_VERSION: "20.3155.1"
+  contents: read
 
 jobs:
   build:
@@ -47,57 +41,31 @@ jobs:
           zypper --non-interactive dist-upgrade -y --no-recommends
           zypper --non-interactive install -y --no-recommends \
             git-core tar gzip xz curl ca-certificates \
-            p7zip wget icoutils ImageMagick rpm-build \
-            make gcc gcc-c++
+            p7zip wget icoutils ImageMagick rpm-build
 
       - name: Checkout repository
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
 
-      - name: Get tag metadata
-        id: meta
+      # CI builds the Claude version pinned in scripts/setup/detect-host.sh
+      # (D-005). Without "+claude" scripts/setup/download.sh drops the wrapper
+      # version from the package version, and a tag naming another Claude
+      # version would publish a mislabelled package.
+      - name: Check the tag against the build pin
         run: |
-          tag="${GITHUB_REF#refs/tags/}"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-
-          # Split the tag, e.g. v1.3.2+claude1.1.799 -> 1.3.2 and 1.1.799.
-          # Any other form fails: without "+claude" the pin check below is
-          # skipped and scripts/setup/download.sh drops the wrapper version
-          # from the package version.
-          if [[ ! $tag =~ ^v([0-9]+\.[0-9]+\.[0-9]+)\+claude([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
-            echo "::error::Tag $tag must look like vX.Y.Z+claudeA.B.C"
+          if [[ ! $GITHUB_REF_NAME =~ ^v[0-9]+\.[0-9]+\.[0-9]+\+claude([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME must look like vX.Y.Z+claudeA.B.C"
             exit 1
           fi
-          echo "wrapper_version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
-          echo "claude_version=${BASH_REMATCH[2]}" >> "$GITHUB_OUTPUT"
-
-      # CI builds exactly CLAUDE_DESKTOP_VERSION; its SHA-256 lives only in
-      # scripts/setup/detect-host.sh (D-005), so both versions must agree.
-      # A tag that names another Claude version would publish a
-      # mislabelled package, so it fails here as well.
-      - name: Check tag and CI Claude version against the build pin
-        env:
-          TAG_CLAUDE_VERSION: ${{ steps.meta.outputs.claude_version }}
-        run: |
+          tag_claude=${BASH_REMATCH[1]}
           pinned=$(grep -oP "^CLAUDE_PINNED_VERSION='\K[^']+" scripts/setup/detect-host.sh)
-          if [[ -z $pinned ]]; then
-            echo "::error::CLAUDE_PINNED_VERSION not found in scripts/setup/detect-host.sh"
-            exit 1
-          fi
-          if [[ $CLAUDE_DESKTOP_VERSION != "$pinned" ]]; then
-            echo "::error::Workflow pins Claude $CLAUDE_DESKTOP_VERSION but scripts/setup/detect-host.sh pins $pinned"
-            exit 1
-          fi
-          if [[ $TAG_CLAUDE_VERSION != "$pinned" ]]; then
-            echo "::error::Tag names Claude $TAG_CLAUDE_VERSION but the build pins $pinned"
+          if [[ $tag_claude != "$pinned" ]]; then
+            echo "::error::Tag names Claude $tag_claude but the build pins $pinned"
             exit 1
           fi
           echo "Building pinned Claude $pinned"
 
       - name: Build RPM package
-        run: |
-          chmod +x build.sh
-          bash build.sh --build rpm --clean no --release-tag "${{ steps.meta.outputs.tag }}" \
-            --claude-version "$CLAUDE_DESKTOP_VERSION"
+        run: bash build.sh --build rpm --clean no --release-tag "$GITHUB_REF_NAME"
 
       - name: Verify patch markers
         run: bash scripts/verify-patches.sh build/electron-app
@@ -133,6 +101,8 @@ jobs:
   release:
     needs: build
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     env:
       RPM_GPG_PRIVATE_KEY: ${{ secrets.RPM_GPG_PRIVATE_KEY }}
       RPM_GPG_PASSPHRASE: ${{ secrets.RPM_GPG_PASSPHRASE }}
@@ -145,9 +115,6 @@ jobs:
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           merge-multiple: true
-
-      - name: List artifacts
-        run: ls -lh ./*.rpm
 
       # secret未設定でも失敗させず、無署名のまま公開する
       - name: Check RPM GPG config

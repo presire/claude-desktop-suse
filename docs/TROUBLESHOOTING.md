@@ -15,60 +15,16 @@ claude-desktop --doctor
 ```
 
 This runs a series of checks and prints pass/fail results with
-suggested fixes:
-
-| Check | What it verifies |
-|-------|-----------------|
-| Installed version | Package version via `rpm -qf`; for the AppImage, the `X-AppImage-Version` stamped into its desktop entry |
-| Display server | Wayland/X11 detection and mode |
-| Input method | IBus/GTK immodule sanity (ibus-gtk3 installed, cache fresh, XWayland routing note) |
-| Electron binary | Existence and version |
-| Chrome sandbox | Correct permissions (4755/root) for the RPM; informational only for the AppImage, which always runs with `--no-sandbox` |
-| Effective sandbox | Whether the sandbox is actually engaged at runtime (the RPM passes `--no-sandbox` on Wayland unless `CLAUDE_FORCE_SANDBOX=1`) |
-| SingletonLock | Stale lock (dead PID), a live holder that is not recognized as Claude Desktop (informational; Electron clears a recycled-PID lock itself on start), and a lock that is a regular file instead of a symlink |
-| Cowork daemon | A `cowork-vm-service` daemon left behind after the UI quit |
-| Device registry | Local Cowork registration record (`pk1:` device-key row, keyless `keyless:`/`kl1:` pair, pending `pku1:`, or stale `none:`); informational only and never prints identifiers |
-| MCP config | JSON validity and server count |
-| Node.js | Version (v20+ recommended for MCP) |
-| Desktop entry | `.desktop` file presence |
-| Disk space | Free space on config partition |
-| Log file | Log file size |
-
-Example output:
-```
-Claude Desktop Diagnostics
-================================
-
-[PASS] Installed version: 1.1.4498-1.3.15
-[PASS] Display server: Wayland (WAYLAND_DISPLAY=wayland-0)
-[PASS] Electron: found at /usr/lib/claude-desktop/node_modules/electron/dist/electron
-[PASS] Chrome sandbox: permissions OK
-[PASS] SingletonLock: no lock file (OK)
-[PASS] MCP config: valid JSON
-[PASS] Node.js: v22.14.0
-[PASS] Desktop entry: /usr/share/applications/claude-desktop.desktop
-[PASS] Disk space: 632284MB free
-[PASS] Log file: 1352KB
-
-All checks passed.
-```
-
-When opening an issue, include the output of `--doctor` to help with diagnosis.
+suggested fixes. When opening an issue, include the output of `--doctor`
+to help with diagnosis.
 
 ## Application Logs
 
-Runtime logs are available at:
-```
-~/.cache/claude-desktop-suse/launcher.log
-```
-
-Before attaching a log to an issue, note what is already hidden: the query
-and fragment of every `claude://` URL (sign-in and magic-link tokens) appear
-as `<redacted>`, and credential-named Cowork request parameters appear as
-`[redacted]` in `~/.config/Claude/logs/cowork_vm_daemon.log`
-(see [Application Logs](CONFIGURATION.md#application-logs)). Logs from builds
-before this change may still contain `claude://...?...` tokens: review or
-delete `launcher.log` and `launcher.log.1` before sharing them.
+Runtime logs are written to `~/.cache/claude-desktop-suse/launcher.log`
+(rotation and redaction: [Application Logs](CONFIGURATION.md#application-logs)).
+Before attaching a log to an issue, check `launcher.log` and
+`launcher.log.1`: logs from older builds may still contain `claude://...?...`
+tokens.
 
 ## Common Issues
 
@@ -78,57 +34,31 @@ Read the structured JSONL result and the retained `log_path` before rerunning. T
 
 ### Organization plugins disappeared after upgrading to 18.x
 
-Claude 18.35363.2 and later read organization plugins only from
-`/etc/claude-desktop/org-plugins` on Linux. Builds up to 7.37095.0 used
-`/etc/claude/org-plugins`; the RPM does not move or remove either directory
-for you.
+Claude 18.35363.2 and later read organization plugins on Linux only from
+`/etc/claude-desktop/org-plugins`. Builds up to 7.37095.0 used
+`/etc/claude/org-plugins`, and the RPM does not move or remove either
+directory. `claude-desktop --doctor` warns while the old directory exists.
 
-`claude-desktop --doctor` checks the old directory when it exists. It shows
-`[WARN] Org plugins: found legacy /etc/claude/org-plugins` when only the old
-directory exists. When both directories exist, it compares everything inside
-the old directory (including subfolders, dotfiles and dangling symlinks) and
-warns with the paths that are missing from the new directory or differ there.
-It reports that the old directory can be removed only once everything in it
-exists unchanged in the new directory. A warning never counts as a doctor
-failure.
-
-If only the old directory exists, move it once:
+If only the old directory exists, move it:
 
 ```bash
 sudo mkdir -p /etc/claude-desktop
 sudo mv /etc/claude/org-plugins /etc/claude-desktop/org-plugins
 ```
 
-If both directories exist, do not use `mv`: moving the old directory into
-an existing new directory nests it at
-`/etc/claude-desktop/org-plugins/org-plugins`, where it is still not read.
-Copy the contents without overwriting existing entries instead:
+If both directories exist, do not use `mv`: it would nest the old directory at
+`/etc/claude-desktop/org-plugins/org-plugins`, where it is not read. Copy the
+contents without overwriting existing entries, then compare:
 
 ```bash
 sudo cp -an -- /etc/claude/org-plugins/. /etc/claude-desktop/org-plugins/
-```
-
-This keeps the new version of files that differ. Compare them before you
-remove the old directory:
-
-```bash
 sudo diff -r -- /etc/claude/org-plugins /etc/claude-desktop/org-plugins
 ```
 
-If `--doctor` reports that the legacy directory is unreadable, fix its
-permissions (for example `sudo chmod a+rx /etc/claude/org-plugins`) and
-rerun. See [Organization Plugins](CONFIGURATION.md#organization-plugins).
-
-### In-app Topbar Not Displaying After Upgrade
-
-If the in-app topbar (hamburger menu, sidebar toggle, search, navigation) does not appear after upgrading to a version with WCO shim support, clear the application cache:
-
-```bash
-# Close Claude Desktop completely, then:
-rm -rf ~/.config/Claude
-```
-
-Restart Claude Desktop and log in again. The topbar should now be visible in the default hybrid titlebar mode.
+`cp -an` keeps the new version of files that differ. Remove the old directory
+once the plugins load. If something in the new directory is only a symlink to,
+or a bind mount of, the old one, replace it with a real copy first. See
+[Organization Plugins](CONFIGURATION.md#organization-plugins).
 
 ### Window Scaling Issues
 
@@ -199,30 +129,15 @@ claude-desktop --version                     # version you are running
   the pinned release in `scripts/setup/detect-host.sh`), then
   `sudo zypper install ./claude-desktop-VERSION-ARCH.rpm`.
 - **AppImage:** pull this repository and rebuild with
-  `./build.sh --build appimage`. AppImages are not published, so AppImageUpdate
-  finds no newer file.
+  `./build.sh --build appimage`. AppImages are not published and carry no
+  update information.
 
 Quit Claude Desktop completely (tray → Quit) and start it again afterwards.
 If the banner remains on the newest pinned release, `./build.sh --claude-version latest`
 builds the newest upstream release for comparison (patches are not verified
 against it). Report the result together with `claude-desktop --version`.
 
-### Build warnings about missing upstream resources
-
-Some resources that the Windows nupkg used to ship, or that only exist for
-Windows, are absent from current releases. The build reports them and
-continues:
-
-- `Warning: SSH helpers not found at .../claude-ssh` — 3.x ships only Windows
-  `claude-ssh-*.exe` helpers, so there is no Linux SSH helper to stage.
-  SSH remote-session features that need the Linux helper binary cannot work in
-  this build.
-- `Warning: cowork-plugin-shim.sh not found` — not shipped in current
-  releases; nothing to stage.
-- `Warning: smol-bin VHDX not found` — the KVM Cowork backend cannot start
-  without this image; see
-  [Cowork KVM backend does not start](#cowork-kvm-backend-does-not-start).
-  The default bwrap backend is unaffected.
+### Build messages about Windows-only modules
 
 `Removed Windows-only native module: ...` lines are expected: the nupkg ships
 Windows PE `*.node` files (node-pty `conpty`, the `claude-native` binding,
@@ -237,15 +152,6 @@ ship a module that fails to load, so the build refuses to continue.
 
 Files the nupkg ships in `app.asar.unpacked` other than `.node` modules stay
 unpacked after the repack (`Upstream unpacked files kept unpacked: N`).
-On Linux, the built-in GitHub MCP server ships only as a Windows PE executable
-(`resources/github-mcp/github-mcp-server.exe`), so `patch_pe_sidecar_linux_guard`
-fails fast with an explicit unsupported-on-Linux error instead of trying to
-spawn the `.exe`. `CLAUDE_DESKTOP_GITHUB_MCP_BINARY` can point at a Linux
-binary, but it only takes effect in unpackaged development builds
-(`!app.isPackaged`); packaged RPM/AppImage builds ignore it. Microsoft 365's
-Windows native runtime
-(`msal-node-runtime.node`) is pruned during staging and its `.mjs` entry point
-catches the missing module cleanly without loading `msalruntime.dll`.
 `Repack invariance check FAILED: upstream unpacked file was packed into
 app.asar: <path>` means `asar pack` ignored that entry of the `--unpack` set;
 `... is missing from app.asar.contents: <path>` means the extracted tree no
@@ -253,23 +159,40 @@ longer has the file, so the repack cannot place it; `... contains glob syntax`
 means the name cannot be expressed in the `--unpack` set. Recheck the asar
 CLI version (`ASAR_PINNED_VERSION`) and the pinned nupkg layout.
 
-### Build stops with `Tripwire (FM-1)`, `Tripwire (ORG-1)` or `JS parse check`
+Features that exist only as Windows binaries do not work in this build. SSH
+remote sessions have no Linux helper (the nupkg ships `claude-ssh-*.exe`).
+The built-in GitHub MCP server is a Windows executable
+(`resources/github-mcp/github-mcp-server.exe`), so it reports an
+unsupported-on-Linux error instead of spawning the `.exe`
+(`CLAUDE_DESKTOP_GITHUB_MCP_BINARY` is honoured only in unpackaged
+development builds). Microsoft 365's `msal-node-runtime.node` is pruned, and
+its `.mjs` entry point handles the missing module.
 
-`Tripwire (FM-1): <piece> is gone from the bundle` means the pinned release
-changed how it writes the "Send to Claude" / "Open in Claude Code" entries.
-`heal_file_manager_entries` finds those entries by that shape, so it would
-silently stop repairing them. Re-check `patch_file_manager_entries_linux`
-and the launcher heal against the new bundle, then update the tripwire.
+### Build stops with `Tripwire (...)` or `JS parse check`
 
-`Tripwire (ORG-1): upstream's Linux org-plugins case ... is gone from the
-bundle` means the pinned release no longer contains
-`case "linux": return "/etc/claude-desktop/org-plugins"` inside a
-`switch (process.platform) { ... }` body (the same text in a comment or in
-settings metadata does not count). Claude 18.35363.2 and later, including
-the pinned 20.3155.1, ship that case themselves, so the SUSE org-plugins
-patch was retired. Before shipping, check whether upstream moved the path
-or dropped Linux support, then restore a patch or update the tripwire and
-[Organization Plugins](CONFIGURATION.md#organization-plugins).
+A tripwire means the pinned release changed something that Linux-side code
+relies on. Recheck the new bundle, then fix the code or update the tripwire in
+`scripts/patches/_common.sh`; do not silence it.
+
+- `Tripwire (MB-1): "menuBarEnabled:!0" is gone` — the menu-bar default
+  changed. Re-evaluate the tray patches.
+- `Tripwire (FM-1): <piece> is gone from the bundle` — the writer of the
+  "Send to Claude" / "Open in Claude Code" entries changed shape, so
+  `heal_file_manager_entries` would silently stop repairing them. Recheck
+  `patch_file_manager_entries_linux` and the launcher heal.
+- `Tripwire (ORG-1): upstream's Linux org-plugins case ... is gone` — the
+  bundle no longer contains
+  `case "linux": return "/etc/claude-desktop/org-plugins"` inside a
+  `switch (process.platform) { ... }` body (the same text in a comment or in
+  settings metadata does not count). Check whether upstream moved the path or
+  dropped Linux support, then restore a patch or update the tripwire and
+  [Organization Plugins](CONFIGURATION.md#organization-plugins).
+- `Tripwire (CC-1): the Linux branch of getHostPlatform ... is gone` — the
+  bundled Linux Claude Code binary would no longer be selected.
+
+`ERROR: upstream config write protection is gone (missing: <pattern>)` is the
+same kind of check: upstream no longer protects `mcpServers` after a failed
+config load.
 
 `JS parse check: the patch stage left unparsable JavaScript:` lists each
 `.vite/build` file a patch changed or added that `acorn@8.19.0` cannot
@@ -317,7 +240,7 @@ lack of `using` support does not disable this validation.
 On eCryptfs-encrypted home directories (or any filesystem with
 `NAME_MAX < 200`), Cowork's VM bundle paths can exceed the filesystem's
 component-name limit, causing `ENAMETOOLONG` failures at daemon startup.
-`--doctor` surfaces this with a `NAME_MAX` check.
+Check the limit with `getconf NAME_MAX ~/.config`.
 
 **Workarounds:**
 
@@ -352,8 +275,8 @@ reports the state it finds in `~/.config/Claude/ant-device-registry.json`:
   linked to a computer" until the device is linked again. When the file
   contains no recognized row at all (for example an empty `{}`, or a corrupt
   or otherwise unrecognized entry), nothing is printed for it.
-- `Device registry: cannot verify without python3 or node` — no JSON parser is
-  available, so the check does not guess whether the file holds a registration.
+- `Device registry: cannot verify without python3` — the file cannot be parsed,
+  so the check does not guess whether it holds a registration.
 
 Only a **top-level** `keyless:<uuid>` key whose value is exactly `kl1:<uuid>`
 with lowercase hexadecimal UUIDs (matching upstream `bYa()`) counts. A
@@ -407,9 +330,8 @@ exits before a window appears in X11 sessions. The launcher log
 sessions run with `--no-sandbox` and are not affected. openSUSE and SLE do not
 turn this setting on by default.
 
-`sudo claude-desktop --doctor` reports it under **User namespaces**; only root
-can see whether a profile is loaded. To allow user namespaces for the packaged
-Electron binary only:
+Check the setting with `sysctl kernel.apparmor_restrict_unprivileged_userns`.
+To allow user namespaces for the packaged Electron binary only:
 
 ```bash
 sudo tee /etc/apparmor.d/claude-desktop <<'EOF'
@@ -426,15 +348,13 @@ EOF
 sudo apparmor_parser -r /etc/apparmor.d/claude-desktop
 ```
 
-### Cowork on AppArmor-blocked Systems (#351)
+The same restriction affects two other parts:
 
-On distributions with AppArmor that block unprivileged user namespaces
-(e.g., some hardened openSUSE configurations), the bwrap sandbox probe may
-fail. `--doctor` will report this with an AppArmor hint.
-
-**Workaround:** Create a local AppArmor profile that allows user namespaces
-for bwrap. See the upstream [AppArmor workaround documentation](https://github.com/aaddrick/claude-desktop-debian/issues/351)
-for the exact profile content.
+- **Cowork:** the bwrap sandbox probe fails, the daemon falls back to the
+  `host` backend (no isolation), and `--doctor` reports
+  `bubblewrap: sandbox probe failed`. bwrap needs its own profile; see the
+  upstream [AppArmor workaround](https://github.com/aaddrick/claude-desktop-debian/issues/351).
+- **AppImage:** see [AppImage Sandbox Warning](#appimage-sandbox-warning).
 
 ### Cowork KVM backend does not start
 
@@ -478,10 +398,12 @@ attempt starts from scratch.
 `virtiofsd` usually lives outside `PATH` (`/usr/libexec/virtiofsd`,
 `/usr/lib/qemu/virtiofsd`, or `/usr/lib/virtiofsd`), so the daemon probes those
 absolute paths after `PATH`; no symlink is needed. The doctor uses the same
-probe order and prints `virtiofsd: found at <path>`. A missing binary is only a
-warning when the KVM backend is the one in use; otherwise it is
-informational. If `COWORK_VM_VIRTIOFSD_BIN` is set, it must point at an
-executable file: the daemon does not fall back to other locations in that case.
+probe order and prints `virtiofsd: found at <path>`. If
+`COWORK_VM_VIRTIOFSD_BIN` is set, it must point at an executable file: the
+daemon does not fall back to other locations in that case.
+
+`--doctor` checks these requirements only when KVM is the selected backend.
+Otherwise it prints one `KVM backend: not selected` line.
 
 ### Cowork disk cleanup is empty on the host and bwrap backends
 
@@ -503,21 +425,11 @@ directories are removed by `stopVM` regardless of these RPCs.
 
 ### Cowork reports `unsupported` for EDR and proxy refresh
 
-The daemon does not register `runEdrExtension`, and `refreshGuestProxy`
-is not a method in this build. The client maps the daemon's
-`handler not registered: runEdrExtension` and
-`unknown method: refreshGuestProxy` replies to its `unsupported`
+`runEdrExtension` and `refreshGuestProxy` are not methods of this daemon.
+The client maps its `unknown method: <name>` reply to the `unsupported`
 outcome, so Cowork continues without the Windows EDR extension or proxy
-refresh. The exact lowercase `unknown method: <name>` text is part of that
-contract; changing its case makes the client treat the reply as a hard
-failure.
-
-### Cowork stays responsive while the VM starts
-
-The daemon parses every length-prefixed frame synchronously and dispatches
-each request independently, so a slow `startVM` no longer blocks later
-requests on the same connection. Replies still carry the original request
-`id`; clients that pipeline requests can match them in any order.
+refresh. The exact lowercase text is part of that contract; changing its
+case makes the client treat the reply as a hard failure.
 
 ### Global Hotkey Not Working (Wayland)
 
@@ -544,19 +456,18 @@ See [CONFIGURATION.md](CONFIGURATION.md) for more details on the `CLAUDE_USE_WAY
 
 ### Tray icon is black on a dark Cinnamon panel
 
-Upstream picks `TrayIconLinux.png` (black glyph) or `TrayIconLinux-Dark.png` (white glyph) from the GTK colour scheme and a GNOME check. Cinnamon often pairs a dark panel with a light GTK scheme, so the black glyph lands on a dark tray.
-
-The launcher auto-detects Cinnamon themes whose name contains `dark` (via `gsettings get org.cinnamon.theme name`) and sets `CLAUDE_TRAY_USE_DARK_ICON=1`. Override it manually if needed:
+Cinnamon often pairs a dark panel with a light GTK colour scheme, so upstream
+picks the black glyph. The launcher sets the white glyph itself when the
+Cinnamon theme name contains `dark`; otherwise force it:
 
 ```bash
-# force the white glyph (dark panels)
-CLAUDE_TRAY_USE_DARK_ICON=1 claude-desktop
-
-# force the black glyph (light panels)
-CLAUDE_TRAY_USE_DARK_ICON=0 claude-desktop
+CLAUDE_TRAY_USE_DARK_ICON=1 claude-desktop   # white glyph (dark panels)
+CLAUDE_TRAY_USE_DARK_ICON=0 claude-desktop   # black glyph (light panels)
 ```
 
-Persist either value in `~/.config/claude-desktop-suse/environment`. `claude-desktop --doctor` reports which mode is in effect (preset, Cinnamon auto-detect, or upstream selection). See [Tray Icon](CONFIGURATION.md#tray-icon-claude_tray_use_dark_icon).
+Persist either value in `~/.config/claude-desktop-suse/environment`.
+`claude-desktop --doctor` reports which mode is in effect. See
+[Tray Icon](CONFIGURATION.md#tray-icon-claude_tray_use_dark_icon).
 
 ### Taskbar shows a duplicate or generic icon (#779)
 
@@ -584,43 +495,21 @@ again from that install.
 
 ### File-manager actions do nothing or show no icon
 
-Claude Desktop's Nautilus scripts and Dolphin service menus are generated by
-the app. The SUSE build enables this Linux generator and patches it so
-startup-generated `Exec=` and `TryExec=` values are already serialized for the
-Desktop Entry format. On every start, and again after Electron exits, the
-launcher also rewrites generated entries so they call the installed launcher
-instead of the raw Electron binary or a `/tmp/.mount_*` AppImage path that
-disappears when the app quits. Paths with quotes, dollar signs, or backslashes
-are handled by the same escaping rules, including when the launcher later
-repairs the entry. "Send to Claude" menus keep their Nautilus script
-reference; the script's launcher path is repaired separately.
+Claude Desktop generates the Nautilus scripts and Dolphin service menus, and
+the launcher repairs their launcher paths on every start and after the app
+exits. See [File Manager Integration](CONFIGURATION.md#file-manager-integration).
 
-The repair pass recognizes this installation's own application tree from the
-location of `launcher-common.sh`, so a non-default RPM prefix such as
-`/usr/lib64` works and another live RPM or AppImage installation is left
-alone. Entries whose target no longer exists are repaired regardless of which
-installation created them.
-
-Check `~/.cache/claude-desktop-suse/launcher.log` for
-`Healed file-manager entry ... (FM-1)`. Only entries carrying
-`X-Claude-Generated=true` are changed; files you created in
-`~/.local/share/nautilus/scripts`, `~/.local/share/kio/servicemenus`, or
-`~/.local/share/kservices5/ServiceMenus` are left alone. If an action was
-generated by an older release and lacks the marker, remove and re-create it
-from Claude Desktop's settings.
-
-`claude-desktop --doctor` lists the generated entries and warns when an
-entry's launcher target no longer exists, a SendTo menu's Nautilus script is
-missing, an entry cannot be parsed, or the icon named by `Icon=` is not
-installed in either the user or system theme. Starting and quitting Claude
-through the launcher once repairs the entries and installs the icon.
-
-When a service menu is present, the launcher installs the icon named in its
-`Icon=` line (normally `electron.png`) into
-`~/.local/share/icons/hicolor/256x256/apps/`. An icon you placed at that
-path yourself is never overwritten. KDE caches service menus; if Dolphin
-still shows the old entry, run `kbuildsycoca6` (Plasma 6) or
-`kbuildsycoca5` (Plasma 5) and reopen Dolphin.
+- `claude-desktop --doctor` lists the generated entries and warns when a
+  launcher target or SendTo script is missing, an entry cannot be parsed, or
+  the icon named by `Icon=` is not installed. Starting and quitting Claude
+  through the launcher once repairs the entries and installs the icon.
+- Repairs appear in `~/.cache/claude-desktop-suse/launcher.log` as
+  `Healed file-manager entry ... (FM-1)`.
+- Only entries carrying `X-Claude-Generated=true` are changed. If an action
+  lacks the marker (generated by an older release), remove and re-create it
+  from Claude Desktop's settings.
+- KDE caches service menus. If Dolphin still shows the old entry, run
+  `kbuildsycoca6` (Plasma 6) or `kbuildsycoca5` (Plasma 5) and reopen Dolphin.
 
 ### Claude offers to attach `app.asar` or opens in Cowork mode
 
@@ -690,6 +579,49 @@ To fix manually (credit: [MrEdwards007](https://github.com/MrEdwards007)):
 5. Log in again when prompted
 
 A scripted solution is also available at the bottom of [this comment](https://github.com/aaddrick/claude-desktop-debian/issues/156#issuecomment-2682547498).
+
+### A podman MCP server keeps running after you quit Claude Desktop
+
+**Symptom:** after you quit, `podman ps` still lists the container of an MCP
+server, and an `app-electron-*.scope` unit stays active.
+
+**Cause:** on quit, the app closes the server's stdin, sends SIGTERM to the
+`podman run` process and stops waiting after a few seconds. A server that runs
+as PID 1 in its container and handles neither keeps running. The launcher does
+not stop it, because it cannot tell such a container from one you started
+yourself.
+
+**Fix:** add `--rm` and `--init` to the server in
+`~/.config/Claude/claude_desktop_config.json`, plus a label to find it by:
+
+```json
+{
+  "mcpServers": {
+    "example": {
+      "command": "podman",
+      "args": ["run", "-i", "--rm", "--init", "--label", "claude-desktop-mcp=example", "IMAGE"]
+    }
+  }
+}
+```
+
+Check first that `--init` works on your system; this must print `0`:
+
+```bash
+podman run --rm --init docker.io/library/ubuntu:24.04 true; echo $?
+```
+
+`139` was seen with a static podman build under the home directory on a system
+with SELinux. Use the podman and catatonit packages of your distribution
+instead. `--security-opt label=disable` also avoids it, but turns off SELinux
+separation for that container.
+
+To stop containers that are already left over:
+
+```bash
+podman ps --filter label=claude-desktop-mcp
+podman stop CONTAINER
+```
 
 ## Uninstallation
 

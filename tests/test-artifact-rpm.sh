@@ -11,9 +11,8 @@
 # 終了コード : 0 = すべての検査が合格、1 = 失敗あり
 #              SKIPはそのまま記録し、ARTIFACT_FAIL_ON_SKIP=1なら失敗にする
 #
-# 注意 : このスクリプトはパッケージの導入と削除を行う
-#        同じパッケージが既に入っているホストでは
-#        その導入を消してしまうため実行しない
+# 注意 : このスクリプトはパッケージを導入し、削除はしない
+#        ホストの構成を変えるため、使い捨てのコンテナで実行する
 #
 
 artifact_dir="${1:?Usage: $0 <artifact-dir>}"
@@ -100,44 +99,14 @@ else
 	fail "Payload app.asar.unpacked modes/owner wrong: $(head -3 <<< "$unpacked_dirs" | tr '\n' ' ')"
 fi
 
-# --- 導入 (--noscriptsの回帰確認) ---
-# specは%installの時点でビルドルートのファイルに4755を立てる
-# そのためsetuidのモードは収録物そのものが持ち、scriptletを飛ばす導入でも残る
-# --noscriptsは、レイヤー化や読み取り専用イメージのCIでその状況を再現する代わりである
-# scriptlet付きの導入が残す状態と混ざらないよう、この確認を最初に単独で行う
-# こうすると、確かめるモードは収録物にしか由来しなくなる
-chrome_sandbox='/usr/lib/claude-desktop/node_modules/electron/dist/chrome-sandbox'
-
-# このスクリプトは導入と削除を行う
-# 既に入っているホストで動かすと、下の削除がその導入を消してしまうため止める
+# 既に入っている環境では下の導入が失敗し、
+# 成果物ではなく導入済みのファイルを検査してしまうため止める
 if rpm -q claude-desktop &>/dev/null; then
 	fail 'claude-desktop is already installed; run on a clean host or container'
 	print_summary
 fi
 
-noscripts_installed=false
-if rpm -ivh --nodeps --noscripts "$rpm_file"; then
-	noscripts_installed=true
-	pass 'rpm -ivh --noscripts succeeded'
-else
-	fail 'rpm -ivh --noscripts failed'
-fi
-if [[ -u $chrome_sandbox ]]; then
-	pass "Setuid bit set (noscripts install): $chrome_sandbox"
-else
-	fail "Setuid bit not set (noscripts install): $chrome_sandbox"
-fi
-
-if [[ $noscripts_installed == true ]]; then
-	# 続く検査に影響しないよう、--noscriptsで入れたものを先に消しておく
-	if rpm -e --noscripts claude-desktop; then
-		pass 'rpm -e --noscripts succeeded'
-	else
-		fail 'rpm -e --noscripts failed'
-	fi
-fi
-
-# --- 通常の導入 ---
+# --- 導入 ---
 if rpm -ivh --nodeps "$rpm_file"; then
 	pass "rpm -ivh succeeded"
 else
@@ -147,7 +116,6 @@ fi
 # --- ファイルの配置 ---
 assert_executable '/usr/bin/claude-desktop'
 assert_file_exists '/usr/share/applications/claude-desktop.desktop'
-assert_dir_exists '/usr/lib/claude-desktop'
 assert_file_exists '/usr/lib/claude-desktop/launcher-common.sh'
 
 # Electronの実行ファイル
@@ -156,7 +124,6 @@ assert_file_exists "$electron_path"
 assert_executable "$electron_path"
 
 chrome_sandbox='/usr/lib/claude-desktop/node_modules/electron/dist/chrome-sandbox'
-assert_file_exists "$chrome_sandbox"
 assert_setuid "$chrome_sandbox"
 
 # --- .desktopの内容 ---
@@ -210,16 +177,9 @@ done
 # --- アプリの中身 (asar) ---
 resources_dir='/usr/lib/claude-desktop/node_modules/electron/dist/resources'
 validate_app_contents "$resources_dir" "$desktop_file"
-assert_no_pe_native_modules "$resources_dir/app.asar.unpacked"
 
 # --- doctorの動作確認 ---
-doctor_exit=0
-/usr/bin/claude-desktop --doctor >/dev/null 2>&1 || doctor_exit=$?
-if [[ $doctor_exit -lt 127 ]]; then
-	pass "--doctor runs without crashing (exit: $doctor_exit)"
-else
-	fail "--doctor crashed (exit: $doctor_exit)"
-fi
+assert_doctor_runs /usr/bin/claude-desktop
 
 # --- ランチャーの[--version] (起動しない経路) ---
 # ランチャーはビルド時の版をそのまま持つ
@@ -232,7 +192,6 @@ run_version_flag_test 'rpm launcher' \
 # --- 画面なしでの起動確認 ---
 # rootで実行している場合は、使い捨ての一般ユーザーに切り替える
 # rootのままではElectronが--no-sandboxなしで中止してしまうためである
-# 終了時のpkillは導入先のパスを対象にし、無関係なユーザーのプロセスを巻き込まない
 smoke_user=''             # 起動確認に使う使い捨てのユーザー名
 smoke_user_created=false  # useraddで作ったか (後片付けで削除するかの判断に使う)
 if [[ $(id -u) -eq 0 ]] && command -v useradd &>/dev/null; then

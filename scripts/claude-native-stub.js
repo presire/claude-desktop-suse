@@ -1,29 +1,4 @@
 // Stub implementation of claude-native for Linux
-// Uses Electron's native Linux support where possible instead of no-ops
-const KeyboardKey = { Backspace: 43, Tab: 280, Enter: 261, Shift: 272, Control: 61, Alt: 40, CapsLock: 56, Escape: 85, Space: 276, PageUp: 251, PageDown: 250, End: 83, Home: 154, LeftArrow: 175, UpArrow: 282, RightArrow: 262, DownArrow: 81, Delete: 79, Meta: 187 };
-Object.freeze(KeyboardKey);
-
-// Helper: get the focused BrowserWindow (lazy-loaded to avoid circular deps)
-// Filters destroyed windows from fallback to avoid errors like
-// flashFrame() on a destroyed window or getIsMaximized() on a popup.
-// Note: isVisible() is intentionally NOT checked — flashFrame() must work
-// on minimized (non-visible) windows, which is its primary use case.
-function getWindow() {
-  try {
-    const { BrowserWindow } = require('electron');
-    const focused = BrowserWindow.getFocusedWindow();
-    if (focused) return focused;
-    // TODO: Fallback may return a popup window; callers like
-    // getIsMaximized() may behave unexpectedly on popups.
-    const win = BrowserWindow.getAllWindows().find(
-      (w) => !w.isDestroyed()
-    );
-    return win || null;
-  } catch (e) {
-    console.warn('[Claude Native Stub] getWindow() failed:', e);
-    return null;
-  }
-}
 
 // AuthRequest stub - not available on Linux, will cause fallback to system browser
 class AuthRequest {
@@ -148,6 +123,50 @@ async function atLeaf(rootFd, segments, fn) {
   }
 }
 
+// readdirとlstatは空のsegmentsでルート自身を指す
+function atEntry(rootFd, segments, fn) {
+  return segments.length === 0
+    ? fn(atFd(rootFd, '.')) : atLeaf(rootFd, segments, fn);
+}
+
+// バンドルは件数の上限を超えた場合、truncatedで判定する
+function readDirectory(rootFd, segments, max) {
+  return atEntry(rootFd, segments, async (p) => {
+    const fd = await fsOpen(p, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    try {
+      const all = await fsp.readdir(atFd(fd, '.'), { withFileTypes: true });
+      const kept = max === undefined ? all : all.slice(0, max);
+      return {
+        entries: kept.map((e) => ({
+          name: e.name,
+          isDirectory: e.isDirectory(),
+          isFile: e.isFile(),
+          isSymbolicLink: e.isSymbolicLink(),
+        })),
+        truncated: kept.length < all.length,
+      };
+    } finally {
+      await fsClose(fd);
+    }
+  });
+}
+
+// バンドルは時刻を秒とナノ秒の組で読み取る
+function statRecord(st) {
+  const record = {};
+  for (const key of ['dev', 'mode', 'nlink', 'uid', 'gid', 'rdev', 'size',
+    'blksize', 'blocks']) {
+    record[key] = Number(st[key]);
+  }
+  // inoはfileIdの文字列になるため、Numberで表せない値はBigIntのまま返す
+  record.ino = Number.isSafeInteger(Number(st.ino)) ? Number(st.ino) : st.ino;
+  for (const time of ['atime', 'mtime', 'ctime', 'birthtime']) {
+    record[`${time}Sec`] = Number(st[`${time}Ns`] / 1000000000n);
+    record[`${time}Nsec`] = Number(st[`${time}Ns`] % 1000000000n);
+  }
+  return record;
+}
+
 // Post-open check of an existing file: the fd must still be the only name of
 // a regular file, and that name must be the one asked for. Same rules and
 // "EMLINK: <reason>" messages as the check the bundle runs itself on Windows.
@@ -253,8 +272,6 @@ async function readProcMemory(pid) {
 const orNull = (promise) => promise.catch(() => null);
 
 module.exports = {
-  getWindowsVersion: () => "10.0.0",
-
   // Windows-only native methods with no Linux equivalent. Newer upstream
   // (Claude Desktop >= 1.13576.0) calls readRegistryValues() and
   // getWindowsElevationType() UNCONDITIONALLY at startup — the
@@ -273,7 +290,6 @@ module.exports = {
   // shows up" regression (#729).
   readRegistryValues: () => [],
   writeRegistryValue: () => {},
-  writeRegistryDword: () => {},
   getWindowsElevationType: () => "default",
   getCurrentPackageFamilyName: () => null,
   // Cloud-sync folder lookup (OneDrive etc.) iterates these with for...of
@@ -304,9 +320,14 @@ module.exports = {
     atLeaf(rootFd, segments, (p) => fsOpen(p, flags | O_NOFOLLOW, mode)),
   mkdirBeneath: (rootFd, segments, mode) =>
     atLeaf(rootFd, segments, (p) => fsp.mkdir(p, { mode })),
-  renameBeneath: (rootFd, from, to) =>
+  renameBeneath: (rootFd, from, to, fileOnly) =>
     atLeaf(rootFd, from, (src) =>
-      atLeaf(rootFd, to, (dst) => fsp.rename(src, dst))),
+      atLeaf(rootFd, to, async (dst) => {
+        if (fileOnly && !(await fsp.lstat(src)).isFile()) {
+          throw fsError('EFTYPE', 'the source is not a regular file');
+        }
+        return fsp.rename(src, dst);
+      })),
   renameBeneathOntoFreeName: (rootFd, from, to) =>
     atLeaf(rootFd, from, (src) =>
       atLeaf(rootFd, to, (dst) => renameOntoFree(src, dst))),
@@ -326,6 +347,9 @@ module.exports = {
     atLeaf(rootFd, segments, (p) => fsp.rmdir(p)),
   statBeneath: (rootFd, segments) =>
     atLeaf(rootFd, segments, (p) => fsp.lstat(p)),
+  readdirBeneath: readDirectory,
+  lstatBeneath: (rootFd, segments) => atEntry(rootFd, segments,
+    async (p) => statRecord(await fsp.lstat(p, { bigint: true }))),
   // symlink(2) never follows or replaces an existing leaf (EEXIST).
   symlinkBeneath: (rootFd, segments, target) =>
     atLeaf(rootFd, segments, async (p) => {
@@ -382,47 +406,9 @@ module.exports = {
       }))
   ))),
 
-  setWindowEffect: () => {},
-  removeWindowEffect: () => {},
-
-  // Functional on Linux via Electron's native support
-  getIsMaximized: () => {
-    const win = getWindow();
-    return win ? win.isMaximized() : false;
-  },
-
-  // Fixes: #149 - KDE Plasma: Window demands attention
-  // flashFrame is natively supported on Linux Electron.
-  // frame-fix-wrapper.js auto-clears on window focus.
-  flashFrame: (flash) => {
-    const win = getWindow();
-    if (win) win.flashFrame(typeof flash === 'boolean' ? flash : true);
-  },
-  clearFlashFrame: () => {
-    const win = getWindow();
-    if (win) win.flashFrame(false);
-  },
-
-  showNotification: () => {},
-
-  // Progress bar is natively supported on Linux (Unity/KDE/GNOME)
-  setProgressBar: (progress) => {
-    const win = getWindow();
-    if (win && typeof progress === 'number') {
-      win.setProgressBar(Math.max(0, Math.min(1, progress)));
-    }
-  },
-  clearProgressBar: () => {
-    const win = getWindow();
-    if (win) win.setProgressBar(-1);
-  },
-
   // Electron on Linux gives no hook for the orientation of the print() dialog.
   // false makes the bundle log that it could not be set.
   setNextPrintLandscape: () => false,
 
-  setOverlayIcon: () => {},
-  clearOverlayIcon: () => {},
-  KeyboardKey,
   AuthRequest
 };

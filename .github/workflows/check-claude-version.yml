@@ -8,7 +8,6 @@ on:
 
 permissions:
   contents: read
-  issues: write
 
 concurrency:
   group: check-claude-version
@@ -19,6 +18,9 @@ jobs:
     name: Compare upstream RELEASES with the SUSE pin
     if: github.repository == 'presire/claude-desktop-suse'
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write
 
     steps:
       - name: Checkout repository
@@ -42,9 +44,8 @@ jobs:
           latest=$(printf '%s\n' "$output" | sed -n 's/^latest=//p')
           latest_x64=$(printf '%s\n' "$output" | sed -n 's/^latest_x64=//p')
           latest_arm64=$(printf '%s\n' "$output" | sed -n 's/^latest_arm64=//p')
-          detected_status=$(printf '%s\n' "$output" | sed -n 's/^status=//p')
 
-          if [[ -z $pinned || -z $latest || -z $detected_status ]]; then
+          if [[ -z $pinned || -z $latest ]]; then
             echo "::error::could not parse check-claude-version.sh output"
             exit 1
           fi
@@ -104,8 +105,7 @@ jobs:
             printf '%s\n' \
               "Bumping the pin stays manual (D-005): update \`CLAUDE_PINNED_VERSION\`" \
               "and both \`CLAUDE_PINNED_SHA256_*\` values in" \
-              "\`scripts/setup/detect-host.sh\` plus \`CLAUDE_DESKTOP_VERSION\` in" \
-              "\`.github/workflows/test-artifacts.yml\` and \`release.yml\`." \
+              "\`scripts/setup/detect-host.sh\`." \
               "Then build with \`./build.sh --build rpm --clean no\`, run" \
               "\`scripts/verify-patches.sh build/electron-app\`, and build the" \
               'AppImage the same way. Before committing, run the Bats suite and' \

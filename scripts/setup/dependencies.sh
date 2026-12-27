@@ -8,7 +8,7 @@
 #
 # 読み込み元 : build.sh
 # 参照するグローバル変数 : build_format, distro_family, work_dir,
-#   app_staging_dir, project_root, architecture, node_pty_dir, source_dir
+#   app_staging_dir, project_root, architecture, source_dir
 # 変更するグローバル変数 : chosen_electron_module_path, asar_exec,
 #   PATH (setup_nodejsでexportする)
 #
@@ -17,7 +17,6 @@
 # @brief ビルドに必要なコマンドの不足を調べ、SUSE環境ではzypperで導入する
 # @global build_format (参照のみ) rpmのときだけrpmbuildを要求する
 # @global distro_family (参照のみ) 導入に使えるパッケージマネージャを決める
-# @global node_pty_dir (参照のみ) 指定時はビルド済みのnode-ptyを外から持ち込む
 # @note 導入の失敗、またはsudoの資格情報を確認できない場合はexit 1で中断する
 #
 check_dependencies() {
@@ -31,24 +30,12 @@ check_dependencies() {
 		rpm) all_deps="$all_deps rpmbuild" ;;
 	esac
 
-	# node-ptyはnpm installの間にnode-gypでC++のネイティブモジュールを
-	# ビルドする
-	# gcc/g++/make/python3が無いとインストールは警告を出すだけで通過し、
-	# pty_src_dirが空のままWindows向けバイナリを同梱してしまう (#401)
-	# --node-pty-dirがある場合はビルド済みのnode-ptyを外から持ち込むため
-	# ビルドツールを要求しない
-	if [[ -z ${node_pty_dir:-} ]]; then
-		all_deps="$all_deps gcc g++ make python3"
-	fi
-
 	# コマンド名からzypperに渡すパッケージ名への対応表
 	declare -A suse_pkgs=(
 		[p7zip]='p7zip' [wget]='wget' [wrestool]='icoutils'
 		[icotool]='icoutils' [convert]='ImageMagick'
 		[unzip]='unzip'
 		[rpmbuild]='rpm-build'
-		[gcc]='gcc' [g++]='gcc-c++'
-		[make]='make' [python3]='python3'
 	)
 
 	local cmd pkg
@@ -238,14 +225,14 @@ setup_nodejs() {
 			| awk '{print $1}'
 	) || true
 
-	# verify_sha256は期待値が空の場合に検証を省略するため、先に確認する
+	# verify_checksumは期待値が空の場合に検証を省略するため、先に確認する
 	if [[ ! $node_expected_sha256 =~ ^[0-9a-f]{64}$ ]]; then
 		echo "Could not get the Node.js tarball SHA-256 from $shasums_url" >&2
 		cd "$project_root" || exit 1
 		exit 1
 	fi
 
-	if ! verify_sha256 "$work_dir/$node_tarball" \
+	if ! verify_checksum sha256 "$work_dir/$node_tarball" \
 		"$node_expected_sha256" 'Node.js tarball'; then
 		cd "$project_root" || exit 1
 		exit 1
@@ -289,26 +276,6 @@ _electron_arch_for() {
 }
 
 #
-# @brief ELFバイナリのe_machineからElectron配布物のアーキテクチャを判定する
-# @param $1 判定するファイルのパス
-# @stdout x64、arm64、または未知のマシン番号を表すelf-machine-<番号>
-# @return 常に0 (ELFでないファイルは何も出力しない)
-# @note e_machineはオフセット18のリトルエンディアン2バイトで、
-#       62がx86-64、183がAArch64を表す
-#
-_elf_electron_arch() {
-	local magic machine
-	magic=$(od -An -tx1 -N4 "$1" 2>/dev/null | tr -d ' \n')
-	[[ $magic == '7f454c46' ]] || return 0
-	machine=$(od -An -tu2 -j18 -N2 "$1" 2>/dev/null | tr -d ' \n')
-	case "$machine" in
-		62)  echo 'x64' ;;
-		183) echo 'arm64' ;;
-		*)   echo "elf-machine-$machine" ;;   # 想定外の値は比較で不一致になる形で返す
-	esac
-}
-
-#
 # @brief 作業ディレクトリにElectronと固定バージョンのasarを用意する
 # @global work_dir (参照のみ) 導入先とキャッシュの展開先に使う
 # @global project_root (参照のみ) 処理の終了時に戻る先
@@ -322,104 +289,49 @@ _elf_electron_arch() {
 setup_electron_asar() {
 	section_header 'Electron & Asar Handling'
 
-	echo "Ensuring local Electron and Asar installation in $work_dir..."
+	echo "Installing Electron and Asar locally into $work_dir..."
 	cd "$work_dir" || exit 1
-
-	if [[ ! -f package.json ]]; then
-		echo "Creating temporary package.json in $work_dir for local install..."
-		echo '{"name":"claude-desktop-build","version":"0.0.1","private":true}' > package.json
-	fi
+	echo '{"name":"claude-desktop-build","version":"0.0.1","private":true}' > package.json
 
 	local electron_dist_path="$work_dir/node_modules/electron/dist"
 	local electron_binary_path="$electron_dist_path/electron"
 	local asar_bin_path="$work_dir/node_modules/.bin/asar"
-	local install_needed=false
+	local parser_pkg="$work_dir/node_modules/acorn/package.json"
 	# AnthropicがWindowsのnupkgに同梱するElectronのメジャーに合わせる
-	# 3.6556.1、4.4212.0、4.23118.0はElectron 44.9.3、5.1231.2と5.11492.5はElectron 45.2.1を同梱している
+	# 20.3155.1はElectron 45.8.2を同梱している
 	# Electron 44 (Chromium 152) はxdg-desktop-portalのホストRegistryに
 	# アプリIDを登録する最初の系列で、ランチャーが登録するポータルの
 	# アプリIDはこれに依存する (docs/DECISIONS.md D-004)
 	local electron_major='45'
-	local installed_electron_version=''
-	# Parse the Windows bundle independently of the host Node's syntax support.
-	local parser_pkg="$work_dir/node_modules/acorn/package.json"
-	local parser_version=''
-	if [[ -f $parser_pkg ]]; then
-		parser_version=$(node -p 'require(process.argv[1]).version' "$parser_pkg")
-	fi
-	[[ $parser_version != '8.19.0' ]] && install_needed=true
-
-	[[ ! -x $electron_binary_path ]] && echo 'Electron distribution not found.' && install_needed=true
-	[[ ! -f $asar_bin_path ]] && echo 'Asar binary not found.' && install_needed=true
-	# --clean noでは作業ディレクトリを残すため、
-	# 固定バージョン以外のasarが残っていれば再利用せず入れ直す
-	local asar_pkg_json="$work_dir/node_modules/@electron/asar/package.json"
-	local installed_asar_version=''
-	if [[ -f $asar_pkg_json ]]; then
-		installed_asar_version=$(node -p \
-			'require(process.argv[1]).version' "$asar_pkg_json" 2>/dev/null)
-	fi
-	if [[ -f $asar_bin_path \
-		&& $installed_asar_version != "$ASAR_PINNED_VERSION" ]]; then
-		echo "Asar ${installed_asar_version:-unknown} found; @electron/asar@$ASAR_PINNED_VERSION is required."
-		install_needed=true
-	fi
-	if [[ -x $electron_binary_path && -f $electron_dist_path/version ]]; then
-		installed_electron_version=$(< "$electron_dist_path/version")
-	fi
-	# 作業ディレクトリが残っている場合、古いElectronを黙って
-	# 再利用せずに入れ替える
-	if [[ -x $electron_binary_path \
-		&& ${installed_electron_version%%.*} != "$electron_major" ]]; then
-		echo "Electron ${installed_electron_version:-unknown} found; Electron ${electron_major}.x is required."
-		# package.jsonが既に一致しているとnpmはdist/を触らないため、
-		# 消してfetch-electron-binary.jsを強制的に走らせる
-		rm -rf "$electron_dist_path"
-		install_needed=true
-	fi
 	# 同梱するElectronはビルドしたホストではなく--archで指定した対象に合わせる
 	local electron_arch
 	electron_arch=$(_electron_arch_for "${architecture:-}")
-	local installed_electron_arch=''
-	if [[ -x $electron_binary_path ]]; then
-		installed_electron_arch=$(_elf_electron_arch "$electron_binary_path")
-	fi
-	if [[ -n $installed_electron_arch && -n $electron_arch \
-		&& $installed_electron_arch != "$electron_arch" ]]; then
-		echo "Electron for $installed_electron_arch found; $electron_arch is required."
-		rm -rf "$electron_dist_path"
-		install_needed=true
-	fi
 
-	if [[ $install_needed == true ]]; then
-		echo "Installing Electron and Asar locally into $work_dir..."
-		# electron@42.0.0 (2026-05-06) はdist/にバイナリを取得する
-		# postinstallを廃止し、npm 12もライフサイクルスクリプトを実行しない
-		# そのためdist/は下のfetch-electron-binary.jsで埋める (#584)
-		#
-		# 展開処理のバージョンは意図的に厳密固定にしている
-		# 上流のextract-zip (2.0.1以下) には未修正のシンボリックリンク
-		# 経由の攻撃に関する勧告が2件あるため
-		# (GHSA-jmr9-qjv8-65gv, GHSA-7pqw-9j4j-h8q3)、展開にはElectron側が
-		# 保守する堅牢化版フォークを使う
-		# そのフォークはAPIをElectron内部向けと位置づけているため、
-		# ^を付けずに厳密固定する
-		#
-		# フォークはrequire(esm)のためにnode >= 22.12.0を宣言しているが、
-		# 取得スクリプトは動的import()で読み込む
-		# この方法はnode 20.18.1と22.23.1で動作を確認済みで、
-		# engine不一致はnpmの警告に留まる (docs/DECISIONS.md D-003)
-		if ! npm install --no-save "electron@^${electron_major}" \
-			"@electron/asar@$ASAR_PINNED_VERSION" \
-			'@electron-internal/extract-zip@1.0.5' 'acorn@8.19.0'; then
-			echo 'Failed to install Electron and/or Asar locally.' >&2
-			cd "$project_root" || exit 1
-			exit 1
-		fi
-		echo 'Electron and Asar installation command finished.'
-	else
-		echo 'Local Electron distribution and Asar binary already present.'
+	# electron@42.0.0 (2026-05-06) はdist/にバイナリを取得する
+	# postinstallを廃止し、npm 12もライフサイクルスクリプトを実行しない
+	# そのためdist/は下のfetch-electron-binary.jsで埋める (#584)
+	#
+	# 展開処理のバージョンは意図的に厳密固定にしている
+	# 上流のextract-zip (2.0.1以下) には未修正のシンボリックリンク
+	# 経由の攻撃に関する勧告が2件あるため
+	# (GHSA-jmr9-qjv8-65gv, GHSA-7pqw-9j4j-h8q3)、展開にはElectron側が
+	# 保守する堅牢化版フォークを使う
+	# そのフォークはAPIをElectron内部向けと位置づけているため、
+	# ^を付けずに厳密固定する
+	#
+	# フォークはrequire(esm)のためにnode >= 22.12.0を宣言しているが、
+	# 取得スクリプトは動的import()で読み込む
+	# この方法はnode 20.18.1と22.23.1で動作を確認済みで、
+	# engine不一致はnpmの警告に留まる (docs/DECISIONS.md D-003)
+	if ! npm install --no-save "electron@^${electron_major}" \
+		"@electron/asar@$ASAR_PINNED_VERSION" \
+		'@electron-internal/extract-zip@1.0.5' 'acorn@8.19.0'; then
+		echo 'Failed to install Electron and/or Asar locally.' >&2
+		cd "$project_root" || exit 1
+		exit 1
 	fi
+	echo 'Electron and Asar installation command finished.'
+	local parser_version
 	parser_version=$(node -p 'require(process.argv[1]).version' "$parser_pkg" 2>/dev/null)
 	if [[ $parser_version != '8.19.0' ]]; then
 		echo 'acorn@8.19.0 is required to parse the Windows bundle.' >&2
@@ -472,7 +384,7 @@ setup_electron_asar() {
 		echo "Setting Electron module path for copying to $chosen_electron_module_path."
 	fi
 
-	installed_electron_version=''
+	local installed_electron_version=''
 	[[ -f $electron_dist_path/version ]] \
 		&& installed_electron_version=$(< "$electron_dist_path/version")
 	if [[ ${installed_electron_version%%.*} != "$electron_major" ]]; then

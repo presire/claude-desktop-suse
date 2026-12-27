@@ -287,7 +287,6 @@ function execPercentMatches(analysis) {
 //       挿入するヘルパー名は既存の識別子と衝突しないよう動的に決める
 //
 function serializeEntries(indexJsCode) {
-	const marker = '/*claude-suse:file-manager-serialize*/';
 	const backslash = String.fromCharCode(92);
 
 	// 上流はダブルクォート、シングルクォート、バッククォートの
@@ -323,35 +322,30 @@ function serializeEntries(indexJsCode) {
 		fail('cannot parse the file-manager menu template function');
 	}
 	const tryPattern =
-		/(`TryExec=\$\{)\s*([\w$]+)\s*\.\s*tryExec\s*(}`)/g;
+		/(`TryExec=\$\{)\s*([\w$]+)\s*\.\s*tryExec\s*(}`)/;
 	const execPattern =
-		/(`Exec=\$\{)\s*([\w$]+)\s*\.\s*exec\s*(}`)/g;
-	const actualMatches = pattern => templateFunction.entries.filter(entry =>
-		entry && entry.type === 'TemplateLiteral').flatMap(entry =>
-			[...result.slice(entry.start, entry.end).matchAll(pattern)].filter(match =>
-				match.index === 0 && match[0].length === entry.end - entry.start));
-	const tryMatches = actualMatches(tryPattern);
-	const execMatchesInTemplate = actualMatches(execPattern);
-	const allTryMatches = parse(result).templates.filter(entry =>
-		new RegExp('^' + tryPattern.source + '$').test(result.slice(entry.start, entry.end)));
-	if (tryMatches.length !== 1 || execMatchesInTemplate.length !== 1 ||
-		allTryMatches.length !== 1) {
+		/(`Exec=\$\{)\s*([\w$]+)\s*\.\s*exec\s*(}`)/;
+	const isWhole = (entry, pattern) => entry.type === 'TemplateLiteral' &&
+		new RegExp('^' + pattern.source + '$').test(result.slice(entry.start, entry.end));
+	const tryEntries = templateFunction.entries.filter(entry => entry && isWhole(entry, tryPattern));
+	const execEntries = templateFunction.entries.filter(entry => entry && isWhole(entry, execPattern));
+	const allTryEntries = parse(result).templates.filter(entry => isWhole(entry, tryPattern));
+	if (tryEntries.length !== 1 || execEntries.length !== 1 ||
+		allTryEntries.length !== 1) {
 		fail('expected one TryExec and one Exec template, found ' +
-			tryMatches.length + ' and ' + execMatchesInTemplate.length);
+			tryEntries.length + ' and ' + execEntries.length);
 	}
 
 	let helper = '__claudeSuseDesktopString';
 	while (result.includes(helper)) {
 		helper += '_';
 	}
-	const helperSource = marker + '(function ' + helper + '(e){return e' +
+	const helperSource = serializationMarker + '(function ' + helper + '(e){return e' +
 		'.replaceAll("' + backslash + backslash + '","' +
 		backslash + backslash + backslash + backslash + '")' +
 		'.replaceAll("' + backslash + 't","' +
 		backslash + backslash + 't")})';
-	const tryEntry = templateFunction.entries.find(entry => entry &&
-		entry.type === 'TemplateLiteral' && new RegExp('^' + tryPattern.source + '$')
-			.test(result.slice(entry.start, entry.end)));
+	const [tryEntry] = tryEntries;
 	const transformedEntry = result.slice(tryEntry.start, tryEntry.end).replace(tryPattern,
 		function (_match, prefix, objectName, suffix) {
 			return prefix + helperSource + '(' + objectName + '.tryExec)' +

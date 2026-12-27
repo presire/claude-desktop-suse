@@ -1,6 +1,7 @@
 [codespell]
 # Ref: https://github.com/codespell-project/codespell#using-a-config-file
-skip = .git*,.codespellrc
+skip = .git,.codespellrc
 check-hidden = true
 # ignore-regex =
-# ignore-words-list =
+# "fpr"はgpgの出力のレコード名
+ignore-words-list = fpr

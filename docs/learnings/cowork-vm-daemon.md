@@ -6,111 +6,60 @@ Cowork mode on Linux uses a custom Node.js daemon
 ([`scripts/cowork-vm-service.js`](../../scripts/cowork-vm-service.js))
 that replaces the Windows cowork-vm-service. The Electron app talks to
 it over a Unix domain socket at
-`$XDG_RUNTIME_DIR/cowork-vm-service.sock` using length-prefixed JSON —
-the same wire format as the Windows named pipe.
+`$XDG_RUNTIME_DIR/cowork-vm-service.sock` using length-prefixed JSON,
+the same wire format as the Windows named pipe. Each RPC uses its own
+connection; events are pushed over a persistent `subscribeEvents`
+connection.
 
-The daemon is forked by **Patch 6** in the
-`patch_cowork_linux()` function (`scripts/patches/cowork.sh`), which
-injects auto-launch code into the Electron app's retry loop for the
-VM-service connection.
+**Patch 6** in `patch_cowork_linux()` (`scripts/patches/cowork.sh`)
+injects auto-launch code into the app's connect retry loop. It runs
+`app.asar.unpacked/cowork-vm-service.js` with `child_process.fork()` and
+`ELECTRON_RUN_AS_NODE=1`: `process.execPath` is the Electron binary, and
+a child process cannot execute a file inside `.asar`.
 
-## Daemon Lifecycle
+The daemon picks its backend in `detectBackend()`.
+`COWORK_VM_BACKEND=bwrap|kvm|host` overrides the choice. Otherwise it
+uses bwrap; if bwrap is installed but its probe fails, it stops at host
+and does not fall through to KVM (#351). KVM is auto-selected only when
+bwrap is absent and `/dev/kvm`, `qemu-system-x86_64` and
+`/dev/vhost-vsock` are available.
 
-1. First connect attempt: the app tries `$XDG_RUNTIME_DIR/cowork-vm-service.sock`.
-2. `ENOENT` / `ECONNREFUSED`: retry loop catches the error (the
-   `ECONNREFUSED` branch is Linux-only, added by Patch 6 step 1 so
-   stale sockets don't bypass retry).
-3. Auto-launch (Patch 6 step 2): the injected code forks the daemon
-   via `child_process.fork()` with `detached:true`, stdio redirected
-   to `~/.config/Claude/logs/cowork_vm_daemon.log`.
-4. Spawn cooldown: `FUNC._lastSpawn = Date.now()` — subsequent
-   iterations only re-fork after 10 s have elapsed. This replaces the
-   old one-shot `_svcLaunched` boolean so the retry loop can recover
-   after mid-session daemon death (issue #408).
-5. Retry: the loop waits and reconnects, which now succeeds.
+## Daemon Lifecycle and Recovery (#408)
 
-## Issue #408 — Daemon Recovery
+1. The app tries the socket.
+2. On `ENOENT` / `ECONNREFUSED` it retries (the `ECONNREFUSED` branch is
+   Linux-only, so stale sockets do not bypass the retry).
+3. The injected code forks the daemon with `detached:true`, stdout and
+   stderr appended to `~/.config/Claude/logs/cowork_vm_daemon.log`.
+4. It re-forks only after a 10 s cooldown (`FUNC._lastSpawn`). A one-shot
+   boolean is not enough: it is never cleared, so after a mid-session
+   daemon death the client loops on `connect ENOENT` forever. The
+   cooldown is short enough to recover promptly and long enough that a
+   crash-looping daemon cannot become a fork bomb.
 
-### Root cause (one-shot guard)
+On quit, **Patch 10** sends the daemon SIGTERM and, after 15 s, SIGKILL,
+because a normal KVM stop can take 13 s. It holds the `ChildProcess`, not
+a PID, so a reused PID is never signalled.
 
-Before the fix, Patch 6 injected:
+### Preserved images block recovery (Patch 6b)
 
-```javascript
-process.platform==="linux" && !FUNC._svcLaunched && (
-    FUNC._svcLaunched = true,
-    /* fork daemon */
-)
-```
+Upstream's auto-reinstall deletes the files in the version manifest but
+preserves `sessiondata.img` and `rootfs.img.zst` to avoid a re-download.
+On 1.2773.0 those files left the daemon unstartable across app restarts
+and reboots; only wiping `~/.config/Claude/vm_bundles/claudevm.bundle/`
+recovered it. Patch 6b adds both files to the delete list. The next start
+downloads them again, which is acceptable because auto-reinstall only
+runs after startup has already failed.
 
-`FUNC._svcLaunched` was set on the first successful spawn and never
-cleared, so when the daemon died mid-session the retry loop saw the
-guard already set and skipped the re-fork. The client looped forever
-on `connect ENOENT`.
+`~/.config/Claude/claude-code-vm/` is deliberately not deleted: it holds
+the CLI binary, is unrelated to the daemon, and has its own version check.
 
-### Fix (rate-limited respawn)
+## Lifecycle Log
 
-Timestamp-based cooldown replaces the boolean:
-
-```javascript
-process.platform==="linux" &&
-(!FUNC._lastSpawn || Date.now() - FUNC._lastSpawn > 1e4) &&
-(FUNC._lastSpawn = Date.now(), /* fork daemon */)
-```
-
-10 s is short enough that the retry loop (which sleeps on the order of
-seconds between iterations) recovers promptly after a crash, and long
-enough that a crash-looping daemon can't turn into a fork bomb.
-
-### Secondary cause (preserved images block recovery)
-
-The app's `_ue()` / `deleteVMBundle()` function deletes a whitelist of
-reinstall files on auto-reinstall. Upstream deliberately preserves
-`sessiondata.img` and `rootfs.img.zst` to avoid re-download.
-
-On 1.2773.0 those preserved files put the daemon into an unstartable
-state that persists across app restart and OS reboot. The client's
-symptom is `connect ENOENT` (daemon never got far enough to create the
-socket) rather than `ECONNREFUSED` (daemon started, crashed, socket
-stayed). RayCharlizard (2026-04-16) confirmed that manually wiping
-`~/.config/Claude/vm_bundles/claudevm.bundle/` is required to recover,
-even after rolling back the AppImage to a known-good version.
-
-### Fix (extend delete list — Patch 6b)
-
-`scripts/patches/cowork.sh` now matches the `const NAME=["rootfs.img",...]` array at
-module level and appends `"sessiondata.img"` and `"rootfs.img.zst"` if
-they're not already present. The auto-reinstall path now wipes these
-too. Trade-off: the next successful startup re-downloads/re-extracts
-these files. Acceptable because auto-reinstall only runs after startup
-has already failed — biasing toward recovery over re-download
-avoidance is correct.
-
-Not included in the delete list: `~/.config/Claude/claude-code-vm/`.
-That's CLI-binary storage (`2.1.x/claude`), unrelated to the VM
-daemon, and has its own version-check logic at `this.vmStorageDir`
-inside the app. Wiping it would just force a slow re-download of the
-CLI on every auto-reinstall.
-
-## Silent Death — Now Logged
-
-Before the fix the daemon was forked with `stdio:"ignore"`, and its
-internal `log()` function was gated by `COWORK_VM_DEBUG=1`, so a crash
-left no trace anywhere.
-
-Two changes together make crashes visible:
-
-1. **Patch 6 (client side)** redirects the forked daemon's stdout +
-   stderr to `~/.config/Claude/logs/cowork_vm_daemon.log`. Any
-   Node-level crash dump (uncaught exception pre-handler, native
-   assertion, etc.) now lands in that file.
-2. **`cowork-vm-service.js` (daemon side)** adds `logLifecycle()` —
-   an always-on writer that bypasses `DEBUG` for startup, SIGTERM,
-   SIGINT, `uncaughtException`, `unhandledRejection`, and `exit`
-   events. It also proactively `mkdirSync`'s the log directory so the
-   first write doesn't get swallowed if the daemon is the first thing
-   writing under `~/.config/Claude/logs/`.
-
-Interpreting the log after a failure:
+`logLifecycle()` always writes startup, listening, SIGTERM, SIGINT,
+`uncaughtException`, `unhandledRejection` and `exit`, regardless of the
+debug flags. Node-level crash dumps reach the same file through the
+redirected stdio.
 
 | Last line | Diagnosis |
 |-----------|-----------|
@@ -119,19 +68,6 @@ Interpreting the log after a failure:
 | `lifecycle uncaughtException ...` | JS-level crash, stack is in the log entry |
 | `lifecycle SIGTERM received` + `lifecycle exit code=0` | Clean app-initiated shutdown |
 | No `startup` entry at all | `fork()` didn't complete; check launcher.log for `[cowork-autolaunch]` errors |
-
-## Key Files
-
-- [`scripts/patches/cowork.sh`](../../scripts/patches/cowork.sh)
-  inside `patch_cowork_linux()` — Patch 6 (auto-launch + stdio pipe +
-  rate limiter) and Patch 6b (reinstall array extension). Search for
-  `# Patch 6` anchors; line numbers drift between upstream releases.
-- [`scripts/cowork-vm-service.js`](../../scripts/cowork-vm-service.js)
-  lines ~49-86 — log infrastructure, including `logLifecycle()`.
-- [`scripts/cowork-vm-service.js`](../../scripts/cowork-vm-service.js)
-  lines ~2399-2440 — signal handlers and entry point.
-- [`scripts/launcher-common.sh`](../../scripts/launcher-common.sh) — `--doctor` checks.
-- [`docs/cowork-linux-handover.md`](../cowork-linux-handover.md) — architecture reference.
 
 ## Diagnostic Commands
 
@@ -160,148 +96,82 @@ tail -f ~/.cache/claude-desktop-suse/launcher.log
 find /tmp -path '*claude*cowork-vm-service*' 2>/dev/null
 ```
 
-## Testing Notes
+`COWORK_VM_DEBUG=1` or `CLAUDE_LINUX_DEBUG=1` turns on verbose logging.
+`claude-desktop --doctor` reports the backend it expects the daemon to
+choose.
 
-- **Host-direct** (`COWORK_VM_BACKEND=host`): no isolation, direct
-  execution. Matches the `--doctor` "host-direct (no isolation, via
-  override)" line. This is what issue #408 was reported against.
-- **Bwrap** (`COWORK_VM_BACKEND=bwrap`): Bubblewrap sandbox; requires
-  `bwrap` installed.
-- **KVM** (`COWORK_VM_BACKEND=kvm`): full VM; requires QEMU, KVM,
-  rootfs image.
-- **Debug** (`COWORK_VM_DEBUG=1` or `CLAUDE_LINUX_DEBUG=1`): verbose
-  logging via the existing `log()` path. `logLifecycle()` is always
-  on regardless of this flag.
-- **Force-cooldown test**: kill the daemon, relaunch a Cowork session
-  within 10 s — the guard should block that single retry. Wait 10 s
-  and retry: should succeed. Confirms the cooldown boundary.
+## RPC Surface
 
-## RPC Surface and Concurrent Dispatch (2026-11)
-
-The Windows client calls several RPCs that older SUSE daemons did not
-register. They are now in the `METHODS` table in
-[`scripts/cowork-vm-service.js`](../../scripts/cowork-vm-service.js):
+The handlers are in the `METHODS` table in
+[`scripts/cowork-vm-service.js`](../../scripts/cowork-vm-service.js).
+Disk and memory RPCs:
 
 | RPC | Host / bwrap | KVM |
 |-----|--------------|-----|
-| `sendGuestResponse` | logs and returns `{}` (no guest) | `handler not registered: sendGuestResponse (unsupported on KVM backend: guest wire protocol unverified)` |
-| `getSessionsDiskInfo` | `statfsSync(os.homedir())`, `sessions: []` | `handler not registered: getSessionsDiskInfo (unsupported on KVM backend: guest wire protocol unverified)` |
-| `deleteSessionDirs` | `{deleted: [], errors: {}}` | `handler not registered: deleteSessionDirs (unsupported on KVM backend: guest wire protocol unverified)` |
-| `pruneSessionCaches` | empty result, `freedBytes: 0` | `handler not registered: pruneSessionCaches (unsupported on KVM backend: guest wire protocol unverified)` |
+| `sendGuestResponse` | logs and returns `{}` (no guest) | unsupported |
+| `getSessionsDiskInfo` | `statfsSync(os.homedir())`, `sessions: []` | unsupported |
+| `deleteSessionDirs` | `{deleted: [], errors: {}}` | unsupported |
+| `pruneSessionCaches` | empty result, `freedBytes: 0` | unsupported |
 | `getNetworkDrives` | `{drives: []}` | `{drives: []}` |
 | `getMemoryInfo` | `os.totalmem()` / `os.freemem()`, plus `/proc/meminfo` `MemAvailable` as `availableBytes` | same |
 
-`runEdrExtension` is intentionally not registered. It throws
-`handler not registered: runEdrExtension`; the client treats both that
-message and `unknown method: <name>` as its `unsupported` outcome.
-`refreshGuestProxy` is likewise left unregistered on purpose. The
-dispatcher's unknown-method error must stay lowercase
-(`unknown method: <name>`): the client compares
-`error.message === "unknown method: refreshGuestProxy"` exactly.
+The KVM "unsupported" replies are
+`handler not registered: <method> (unsupported on KVM backend: guest wire protocol unverified)`.
+The client classifies them as `unsupported` because of the prefix, so do
+not drop it when editing the message; no test checks it. The suffix keeps
+the reason visible in logs.
 
-The four KVM disk methods are registered handlers that deliberately
-reject with the `handler not registered:` prefix so the Windows client
-classifies them as `unsupported`, not as a hard failure. The trailing
-`(unsupported on KVM backend: guest wire protocol unverified)` keeps the
-reason visible in logs. Do not drop the prefix when
-editing the message; `tests/cowork-rpc-dispatch.bats` asserts both the
-exact text and the client-side prefix classification.
+`runEdrExtension`, `refreshGuestProxy` and `getHostMemory` are
+intentionally not registered and get `unknown method: <name>`. That text
+must stay lowercase: the client compares
+`error.message === "unknown method: refreshGuestProxy"` exactly.
 
 ### Guest reverse requests are disabled
 
-An earlier revision inferred a guest→host request frame from the host→
-guest request path, re-emitted `type: "request"` frames as events, and
-answered them through `sendGuestResponse`. No guest image or independent
-capture ever confirmed that shape, so the daemon no longer forwards it:
-`type: "request"` frames are logged as unhandled, `sendGuestResponse`
-returns the explicit unsupported error above on KVM, and no pending-id
-set exists. The verified host/bwrap behaviour is unchanged. Enable this
-again only with a captured guest protocol, and add a test that fails on
-the unverified shape.
+The daemon does not forward `type: "request"` frames from the guest; it
+logs them as unhandled. No guest image or independent capture has
+confirmed that protocol. Enable it only with a captured guest protocol,
+and add a test that fails on the unverified shape.
 
-### VM lifecycle serialization
+## VM Lifecycle Serialization
 
 `VMManager.startVM` and `VMManager.stopVM` share a FIFO
 (`_enqueueVMLifecycle`). Without it, two pipelined `startVM` calls both
-passed the `this.running` check, each created an overlay and session
-directory, and the second overwrote `sessionDir`, leaking the first and
-starting two QEMU processes. `isRunning`/`isGuestConnected` do not enter
-the queue, so status reads stay responsive while a start or stop runs.
+pass the `this.running` check and start two QEMU processes, leaking one
+session directory. Status reads do not enter the queue.
 
-A start is abortable rather than merely queued. `KvmBackend` gives
-`startVM` a per-start token (`_beginStartup`), and both QMP negotiation
-and guest readiness observe it: `_connectQmp` retries on a closed socket
-and stops at `qmpConnectTimeout` even when a peer accepts but never sends
-`"return"`, while `_waitForGuest` clears its poll/deadline timers and
-resolves when the token is cancelled. `VMManager.stopVM` cancels queued
-and active starts (`VM stop requested`), calls `backend.requestStop()`,
-then enqueues the stop. The stop reaches the backend only after the
-aborted start settles, so it still cannot overlap a half-created VM; the
-start RPC fails instead of pinning the queue forever.
+A start is abortable, not merely queued. `KvmBackend` gives each start a
+token (`_beginStartup`); every startup step checks it after each wait and
+before each resource it creates, and a cancelled or failed `startVM` runs
+`forceCleanup()`. `VMManager.stopVM` cancels queued and active starts
+(`VM stop requested`), calls `backend.requestStop()`, then enqueues the
+stop, which runs after the aborted start has settled.
+
+A synchronous `qemu-img` conversion cannot be interrupted by the token.
+Its own timeout bounds it (300 s, 60 s for `smol-bin`), it also blocks the
+shutdown timer, and the check after the conversion still prevents QEMU
+from being spawned.
+
+`KvmBackend.stopVM` sends ACPI power-down over QMP and moves on as soon
+as QEMU exits. After 10 s it sends QMP `quit`, and 3 s later SIGKILL.
 
 Shutdown is not a queued stop. `VMManager.beginShutdown` rejects queued
-and active starts, sets a latch that rejects every later start, aborts the
-current startup, and drains the queue. `shutdown()` calls the backend's
-`stopVM` directly (or reuses an already-running stop) and waits at most
-`shutdownTimeout` (30s). The server sets its shutdown guard, calls
-`server.close()` before waiting, and only then exits, so a start cannot
-slip in after the final stop. When that deadline expires, `shutdown()`
-calls `backend.forceCleanup()` before returning: it SIGKILLs the owned
-QEMU, kills virtiofsd/socat, closes the QMP/guest connections and bridge
-server, and removes the session directory, so `process.exit(0)` never
-leaves a half-started VM behind. `_sendQmpCommand` keeps the socket it
-wrote to and rejects with `QMP connection closed` when that socket
-closes, so a concurrent `stopVM` waiting on `system_powerdown` settles
-instead of its 10s timer dereferencing a `_qmpClient` that cleanup has
-already cleared.
+and active starts and latches rejection of later ones. `shutdown()` calls
+the backend's `stopVM` directly (or reuses a running stop) and waits at
+most `shutdownTimeout` (30 s); on expiry it calls
+`backend.forceCleanup()`, so `process.exit(0)` never leaves a half-started
+VM behind.
 
-Every startup step checks the token: after each wait (virtiofsd socket,
-QMP, guest) and before each resource it creates (overlay, virtiofsd,
-session disk, smol-bin conversion, QEMU). The virtiofsd socket poll uses a
-cancellation-aware delay, and a cancelled `startVM` runs `forceCleanup()`
-in its catch path. The trade-off: a start that is blocked in a
-synchronous `qemu-img` conversion is not interruptible by the token; its
-own 300s timeout bounds it, it also blocks the shutdown timer, and the
-post-conversion check still prevents QEMU from being spawned afterwards.
+## Concurrent Dispatch
 
-### Why dispatch is concurrent
+The frame loop parses all complete frames synchronously and calls
+`handleRequest` per frame, writing each reply when it resolves. Awaiting
+each request in turn would let a `startVM` waiting on QMP block
+`isRunning` on the same socket. The client matches replies by `id`, and
+each frame is written in one `writeMessage` call, so out-of-order
+completion is safe.
 
-The old frame loop awaited `handleRequest` inside `socket.on('data')`, so
-a `startVM` that waited on QMP blocked `isRunning` and every other request
-on the same socket. The loop now parses all complete frames synchronously
-and calls `handleRequest` per frame, writing each reply when it resolves.
-The client matches replies by `id`, so out-of-order completion is safe;
-the daemon still writes each frame in one `writeMessage` call, so partial
-frames never interleave.
-
-`tests/cowork-rpc-dispatch.bats` covers the shapes above per backend, the
-exact error strings, split/batched frames, request-id echo, disabled
-guest forwarding, and concurrency. The concurrency case runs the KVM
-backend with fake `qemu-img`/`qemu-system-x86_64` PATH entries: `startVM`
-parks in the QMP wait while `isRunning` must answer first, with a bounded
-timeout and no fixed sleeps. The lifecycle case drives `VMManager` with
-gated fake `startVM`/`stopVM` promises and one event-loop turn instead of
-sleeps: a second start must not reach the backend until the first
-settles, and a stop aborts the pending start before it runs, while
-`isRunning` still answers. The QMP case uses local Unix sockets that
-never answer, close immediately, or hang until cancellation; each call
-must settle inside a bounded `withDeadline`. It also negotiates normally
-and requires `system_powerdown`/`quit` to reach the same socket, which is
-then destroyed. The KVM-cancel case requests a stop while a fake
-virtiofsd socket is still pending and asserts that no session disk,
-smol-bin conversion or QEMU follows, and that virtiofsd and the session
-directory are reclaimed. The force-cleanup case checks the same reclaim
-for a running VM. The guest-wait case cancels
-a real bridge listen and requires the wait promise to resolve. The
-shutdown case gates a start, a queued start, a stop and a second
-shutdown: it asserts the stop runs before the queued start, queued and
-new starts reject `Shutting down`, the queue never runs the start after
-the final stop, an active stop is reused (one `stop` call), and a stop
-that never settles still returns within `shutdownTimeout` after one
-`forceCleanup()`. Mutation checks confirm the lifecycle test fails when
-dispatch is not serialized, an unguarded start would show up as `start:b`
-after `stop` in the shutdown test, re-clearing `_qmpClient` after a
-successful negotiation fails the QMP case, dropping the post-wait token
-checks spawns QEMU in the KVM-cancel case, and removing the deadline
-`forceCleanup()` fails the shutdown case.
-
+`tests/cowork-rpc-dispatch.bats` starts the real daemon and covers the
+RPC replies, framing, disabled guest forwarding, concurrency (the KVM
+backend with fake `qemu-img` / `qemu-system-x86_64`), the KVM guest
+bridge and the lifecycle queue.

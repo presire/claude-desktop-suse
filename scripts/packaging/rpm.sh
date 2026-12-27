@@ -9,7 +9,7 @@
 # 生成物はファイル名を統一するため作業ディレクトリ直下へ移し替える
 #
 # 使い方 : rpm.sh <version> <architecture> <work_dir> <app_staging_dir>
-#          <package_name> <maintainer> <description> [install_prefix]
+#          <package_name> <description> [install_prefix]
 # 終了コード : 0 = RPMを生成できた、1 = 引数不正または生成の失敗
 #
 
@@ -19,9 +19,8 @@ architecture="$2"
 work_dir="$3"           # 作業ディレクトリの最上位 (例 : ./build)
 app_staging_dir="$4"    # アプリ一式を用意したディレクトリ
 package_name="$5"
-# 6番目のmaintainerはspecでは使わないが、引数の並びを揃えるため受け取る
-description="$7"
-install_prefix="${8:-/usr/lib}"
+description="$6"
+install_prefix="${7:-/usr/lib}"
 
 # 版番号は生成するランチャーの--versionの即時応答とrpmのVersionの
 # 両方に入るため、不正な値はパッケージを作る前に弾いて上流で止める
@@ -310,7 +309,6 @@ echo 'RPM spec file created'
 # RPMパッケージを組み立てる
 echo 'Building RPM package...'
 
-
 rpmbuild_log="$work_dir/rpmbuild.log"
 rpmbuild --define "_topdir $rpmbuild_dir" \
 	--define "_rpmdir $work_dir" \
@@ -325,7 +323,7 @@ if grep -qF 'File listed twice' "$rpmbuild_log"; then
 	echo 'rpmbuild emitted "File listed twice" — %files has overlapping listings' >&2
 	grep -F 'File listed twice' "$rpmbuild_log" >&2
 	exit 1
-	fi
+fi
 
 # 生成されたRPMはサブディレクトリに入るため、探して移す
 rpm_file=$(find "$work_dir" -name "${package_name}-${rpm_version}*.rpm" -type f | head -n 1)

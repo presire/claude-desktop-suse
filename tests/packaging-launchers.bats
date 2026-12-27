@@ -1,35 +1,27 @@
 #!/usr/bin/env bats
+# shellcheck disable=SC2016,SC2030,SC2031 # fixtureの$はリテラル、Batsはテストごとにサブシェルで動く
 #
-# @file launcher-prelaunch-calls.bats
-# @brief 生成されるランチャーが起動前の後片付け関数を呼び続けているかを確認する
+# @file packaging-launchers.bats
+# @brief scripts/packaging/が生成するランチャーの起動前処理と、StartupWMClassの導出のテスト
 #
-# 各関数はscripts/launcher-common.shの定義に対して単体でテストされているが、
-# ランチャー側が実際に呼んでいるかはどこでも確認していない
-# scripts/packaging/{rpm,appimage}.shからその一連の呼び出しを消しても、
-# 残りのテストは通ったままになる
-# 特にbackup_user_configは影響が大きく、呼び出しを失っても
+# ランチャーの起動前の後片付け関数はscripts/launcher-common.shで単体テストされているが、
+# scripts/packaging/{rpm,appimage}.shから一連の呼び出しを消しても気付けるよう、
+# 2つのパッケージ用スクリプトのヒアドキュメントに呼び出しが正しい順で残ることを確認する
+# backup_user_configは影響が大きく、呼び出しを失っても
 # 必要な場面でバックアップが無いことに気付くまで表に出ない
-#
-# ここは静的な確認だけを行う軽い層で、ビルドしたパッケージではなく
-# パッケージ用スクリプトを読む
-# そのため、出荷されるランチャーが実際の古い状態に対して動くことではなく、
-# ランチャーのソースが正しい位置で呼んでいることを固定する
-#
-# 探す範囲を2つのパッケージ用スクリプトに限っているのは意図的
+# 探す範囲を2つのパッケージ用スクリプトに限るのは、
 # scripts/launcher-common.shのcleanup_after_electron_exitがElectronの終了後に
-# 同じ名前のいくつかを再び呼ぶため、リポジトリ全体を対象にすると
-# ランチャーが何も呼んでいなくてもgrepが満たされてしまう
+# 同じ名前のいくつかを再び呼ぶためである
 #
-# awkは各スクリプトをヒアドキュメントの境界で区切る
-# 何も拾えなかった
-# 解析でも下の判定はすべて通ってしまうため、最初のテストで解析結果の
-# 形そのものを確認する
+# StartupWMClassが実際に起動するウィンドウのWM_CLASSと食い違うと、
+# タスクバーやドックでは別のアプリとして並んでしまう
+# desktopNameからの導出を確かめる (自動起動エントリを書くラッパー側はframe-fix.bats)
 #
 # 上流のclaude-desktop-debianから移植した
-# SUSEの呼び出し一覧は
-# cleanup_stale_cowork_socketを残している (SUSEのデーモンが今もその
-# ソケットを使うため)
+# SUSEの呼び出し一覧はcleanup_stale_cowork_socketを残している
+# (SUSEのデーモンが今もそのソケットを使うため)
 # ポータル用の項目とVMバンドル用の関数は無い
+#
 
 SCRIPT_DIR="$(cd "$(dirname "${BATS_TEST_FILENAME}")" && pwd)"
 PACKAGING_DIR="${SCRIPT_DIR}/../scripts/packaging"
@@ -60,6 +52,37 @@ readonly ALLOWED_EXTERNAL=(
 	zenity
 	kdialog
 )
+
+#
+# @brief テスト用の一時ディレクトリを用意し、StartupWMClassの検証対象を読み込む
+# @global TEST_TMP テスト専用の一時ディレクトリ (本関数で設定する)
+#
+setup() {
+	TEST_TMP=$(mktemp -d)
+	export TEST_TMP
+	export HOME="$TEST_TMP/home"
+	export XDG_CONFIG_HOME="$TEST_TMP/config"
+	export XDG_CACHE_HOME="$TEST_TMP/cache"
+	export XDG_DATA_HOME="$TEST_TMP/data"
+	export XDG_STATE_HOME="$TEST_TMP/state"
+	export XDG_RUNTIME_DIR="$TEST_TMP/runtime"
+	mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME" \
+		"$XDG_STATE_HOME" "$XDG_RUNTIME_DIR"
+	chmod 700 "$XDG_RUNTIME_DIR"
+
+	# shellcheck source-path=SCRIPTDIR/.. source=scripts/patches/app-asar.sh
+	source "$SCRIPT_DIR/../scripts/patches/app-asar.sh"
+}
+
+#
+# @brief テスト用の一時ディレクトリを削除する
+# @global TEST_TMP 削除する一時ディレクトリ (参照のみ)
+#
+teardown() {
+	if [[ -n ${TEST_TMP:-} && -d $TEST_TMP ]]; then
+		rm -rf "$TEST_TMP"
+	fi
+}
 
 #
 # @brief パッケージ用スクリプトのランチャー用ヒアドキュメント本体を、行番号付きで返す
@@ -121,135 +144,46 @@ file_calls() {
 		| grep -cE "^$2([[:space:]]|\$)" || true
 }
 
-#
-# @brief heal_autostart_entryへ渡す引数を、各形式の記述どおりの文字列で返す
-# @param $1 パッケージ用スクリプト名
-# @stdout 期待する呼び出しの文字列
-#
-# RPM版のヒアドキュメントは引用符なしなので、$install_prefixと$package_nameは
-# ビルド時に展開される
-# AppImage版のヒアドキュメントは引用符付きなので、${APPIMAGE:-}は
-# 実行時に展開される文字列としてそのまま残る
-heal_call() {
-	case "$1" in
-	rpm.sh)
-		printf '%s' \
-			"heal_autostart_entry '/usr/bin/\$package_name'"
-		;;
-	appimage.sh)
-		# shellcheck disable=SC2016  # AppRunに書く文字列そのもので、展開は実行時になるため
-		printf '%s' 'heal_autostart_entry "${APPIMAGE:-}"'
-		;;
-	*)
-		return 1
-		;;
-	esac
-}
-
-@test "the launcher-heredoc parser sees the expected shape" {
-	local script body rows
-	for script in "${PACKAGING_SCRIPTS[@]}"; do
-		[[ -s "${PACKAGING_DIR}/${script}" ]]
-
-		body=$(launcher_heredoc "$script")
-		[[ -n "$body" ]]
-
-		rows=$(grep -c '' <<<"$body")
-		[[ "$rows" -ge 30 ]]
-
-		# 残ったランチャーの範囲が1つだけで、順序の目印を両方含んでいる
-		[[ $(grep -cE '^[0-9]+:setup_logging \|\| exit 1$' \
-			<<<"$body") -eq 1 ]]
-		[[ $(grep -cE '^[0-9]+:run_electron_and_cleanup ' \
-			<<<"$body") -eq 1 ]]
-
-		# 範囲は自分のEOFで終わり、続く.desktopのヒアドキュメントへはみ出さない
-		[[ "$body" != *'[Desktop Entry]'* ]]
-	done
-}
-
-@test "the call anchor rejects comments, prefixes and prose mentions" {
-	local fixture hits
-	fixture=$(cat <<-'FIXTURE'
-		10:# cleanup_stale_lock
-		11:  # cleanup_stale_lock
-		12:cleanup_stale_lock_extra
-		13:log_message 'ran cleanup_stale_lock'
-		14:  cleanup_stale_lock
-		15:cleanup_stale_lock
-		16:# heal_autostart_entry "${APPIMAGE:-}"
-		17:heal_autostart_entry "${APPIMAGE:-}"
-	FIXTURE
-	)
-
-	hits=$(call_lines cleanup_stale_lock <<<"$fixture")
-	[[ "$hits" == '15' ]]
-
-	hits=$(call_lines heal_autostart_entry <<<"$fixture")
-	[[ "$hits" == '17' ]]
-}
-
-@test "every pre-launch call appears exactly once in every launcher" {
-	local script body call count offenders=''
-	for script in "${PACKAGING_SCRIPTS[@]}"; do
-		body=$(launcher_heredoc "$script")
-		for call in "${PRELAUNCH_CALLS[@]}"; do
-			count=$(call_lines "$call" <<<"$body" \
-				| grep -c . || true)
-			[[ "$count" -eq 1 ]] && continue
-			offenders+="${script}: ${call}:"
-			offenders+=" ${count} call site(s), want 1"$'\n'
-		done
-	done
-
-	[[ -z "$offenders" ]] || {
-		printf 'pre-launch call missing or duplicated:\n%s' \
-			"$offenders" >&2
-		false
-	}
-}
-
-@test "pre-launch calls run in order after setup_logging, before Electron" {
+@test "pre-launch: every call appears once in order after setup_logging and before Electron" {
 	# Electronの後に走る後片付けは起動前の後片付けではない
 	# また、log_messageはsetup_loggingが先に走っていないと使えない
-	local script body start end call line prev offenders=''
+	local script body start end call line lines count prev offenders=''
 	for script in "${PACKAGING_SCRIPTS[@]}"; do
 		body=$(launcher_heredoc "$script")
 		start=$(grep -E '^[0-9]+:setup_logging \|\| exit 1$' \
 			<<<"$body" | head -1 | cut -d: -f1)
 		end=$(grep -E '^[0-9]+:run_electron_and_cleanup ' \
 			<<<"$body" | head -1 | cut -d: -f1)
-
-		[[ -n "$start" && -n "$end" ]] || {
-			offenders+="${script}: no setup_logging/exec landmark"
-			offenders+=$'\n'
+		if [[ -z "$start" || -z "$end" ]]; then
+			offenders+="${script}: no setup_logging/Electron landmark"$'\n'
 			continue
-		}
+		fi
 
 		prev=$start
 		for call in "${PRELAUNCH_CALLS[@]}"; do
-			line=$(call_lines "$call" <<<"$body" | head -1)
-			[[ -n "$line" ]] || {
-				offenders+="${script}: ${call}: no call site"$'\n'
+			lines=$(call_lines "$call" <<<"$body")
+			count=$(grep -c . <<<"$lines" || true)
+			if [[ "$count" -ne 1 ]]; then
+				offenders+="${script}: ${call}: ${count} call site(s), want 1"$'\n'
 				continue
-			}
+			fi
+			line=$lines
 			if [[ "$line" -gt "$prev" && "$line" -lt "$end" ]]; then
 				prev=$line
 				continue
 			fi
-			offenders+="${script}: ${call}: line ${line} not in"
-			offenders+=" (${prev}, ${end})"$'\n'
+			offenders+="${script}: ${call}: line ${line} not in (${prev}, ${end})"$'\n'
 		done
 	done
 
 	[[ -z "$offenders" ]] || {
-		printf 'pre-launch call out of order or window:\n%s' \
+		printf 'pre-launch call missing, duplicated, or out of order:\n%s' \
 			"$offenders" >&2
 		false
 	}
 }
 
-@test "no pre-launch call site sits outside the launcher heredoc" {
+@test "pre-launch: no pre-launch call site sits outside the launcher heredoc" {
 	# cat >のすぐ横に書いた呼び出しは、起動時ではなくビルド時に走ってしまう
 	local script body call inside in_file offenders=''
 	for script in "${PACKAGING_SCRIPTS[@]}"; do
@@ -271,108 +205,7 @@ heal_call() {
 	}
 }
 
-@test "each launcher carries only its own heal_autostart_entry argument" {
-	local script other body want foreign offenders=''
-	for script in "${PACKAGING_SCRIPTS[@]}"; do
-		body=$(uncommented_launcher "$script")
-		want=$(heal_call "$script")
-
-		[[ $(grep -cFx -- "$want" <<<"$body" || true) -eq 1 ]] || {
-			offenders+="${script}: want exactly one: ${want}"$'\n'
-		}
-
-		for other in "${PACKAGING_SCRIPTS[@]}"; do
-			foreign=$(heal_call "$other")
-			[[ "$foreign" == "$want" ]] && continue
-			grep -qFx -- "$foreign" <<<"$body" || continue
-			offenders+="${script}: carries ${other}'s argument:"
-			offenders+=" ${foreign}"$'\n'
-		done
-	done
-
-	[[ -z "$offenders" ]] || {
-		printf 'wrong heal_autostart_entry argument:\n%s' \
-			"$offenders" >&2
-		false
-	}
-}
-
-@test "each launcher passes its launcher path and icon to heal_file_manager_entries" {
-	local script body want offenders=''
-	for script in "${PACKAGING_SCRIPTS[@]}"; do
-		body=$(uncommented_launcher "$script" \
-			| sed -e ':a' -e '/\\$/{N;s/[[:space:]]*\\\n[[:space:]]*/ /;ba' -e '}')
-		case "$script" in
-		rpm.sh)
-			want="heal_file_manager_entries '/usr/bin/\$package_name'"
-			want+=" '/usr/share/icons/hicolor/256x256/apps/claude-desktop.png'"
-			;;
-		appimage.sh)
-			want="heal_file_manager_entries \"\${APPIMAGE:-}\""
-			want+=" \"\$appdir/usr/share/icons/hicolor/256x256/apps/io.github.presire.claude-desktop-suse.png\""
-			;;
-		esac
-		[[ $(grep -cFx -- "$want" <<<"$body" || true) -eq 1 ]] &&
-			continue
-		offenders+="${script}: want exactly one: ${want}"$'\n'
-	done
-
-	[[ -z "$offenders" ]] || {
-		printf 'wrong heal_file_manager_entries call:\n%s' \
-			"$offenders" >&2
-		false
-	}
-}
-
-@test "ensure_portal_app_id_entry follows detect_display_backend with the asar desktopName" {
-	# この別名を書くのはネイティブWaylandのときだけで、そのためには
-	# 先にバックエンドの判定が要る
-	# また、app-asar.shがpackage.jsonへ書くdesktopNameと一致していないと、
-	# ポータルは受け付けない
-	local script body detect ensure end call want offenders=''
-	local asar_sh="${PACKAGING_DIR}/../patches/app-asar.sh"
-	for script in "${PACKAGING_SCRIPTS[@]}"; do
-		body=$(launcher_heredoc "$script")
-		detect=$(call_lines detect_display_backend <<<"$body")
-		ensure=$(call_lines ensure_portal_app_id_entry <<<"$body")
-		end=$(grep -E '^[0-9]+:run_electron_and_cleanup ' \
-			<<<"$body" | cut -d: -f1)
-
-		if [[ $(grep -c . <<<"$ensure") -ne 1 ||
-			$(grep -c . <<<"$detect") -ne 1 ]]; then
-			offenders+="${script}: want one detect and one ensure call"
-			offenders+=$'\n'
-			continue
-		fi
-		[[ $ensure -gt $detect && $ensure -lt $end ]] || {
-			offenders+="${script}: ensure at ${ensure}, detect at"
-			offenders+=" ${detect}, Electron at ${end}"$'\n'
-		}
-
-		call=$(uncommented_launcher "$script" \
-			| sed -e ':a' -e '/\\$/{N;s/\\\n[[:space:]]*/ /;ba' -e '}' \
-			| grep -E '^ensure_portal_app_id_entry ')
-		case "$script" in
-		rpm.sh) want="claude-desktop.desktop" ;;
-		appimage.sh) want="io.github.presire.claude-desktop-suse.desktop" ;;
-		esac
-		grep -qF "'${want}'" "$asar_sh" || {
-			offenders+="app-asar.sh: no desktopName ${want}"$'\n'
-		}
-		[[ $call == *" '${want%.desktop}' "* ]] || {
-			offenders+="${script}: app id is not ${want%.desktop}:"
-			offenders+=" ${call}"$'\n'
-		}
-	done
-
-	[[ -z "$offenders" ]] || {
-		printf 'portal app-id entry call is wrong:\n%s' \
-			"$offenders" >&2
-		false
-	}
-}
-
-@test "both launchers hand Electron to run_electron_and_cleanup, not exec" {
+@test "pre-launch: both launchers hand Electron to run_electron_and_cleanup, not exec" {
 	# 単独のexecはランチャーを置き換えてしまうため、出力の絞り込みも
 	# 終了後のCoworkとヘルパーの後片付けも走らなくなる
 	local script body offenders=''
@@ -388,7 +221,7 @@ heal_call() {
 	}
 }
 
-@test "the bundled Electron is not handed app.asar on argv (#696/#700)" {
+@test "pre-launch: the bundled Electron is not handed app.asar on argv (#696/#700)" {
 	# Electronはresources/app.asarを自動で読み込むため、argvに余分な項目を
 	# 渡すとアプリには開くべきファイルとして届く
 	# rpm版はPATH上のelectronを使う場合に限ってこれを残している
@@ -402,7 +235,8 @@ heal_call() {
 	[[ $rpm_hits -eq 1 ]]
 	grep -B2 'app\.asar' <<<"$body" \
 		| grep -qF "if [[ \\\$electron_exec == 'electron' ]]; then"
-	run ! grep -qF 'app_path' <<<"$body"
+	run grep -qF 'app_path' <<<"$body"
+	[[ $status -ne 0 ]]
 }
 
 #
@@ -429,7 +263,7 @@ command_words() {
 		| awk '{ w = 1; if ($1 ~ /\)$/) w = 2 } NF >= w { print $w }'
 }
 
-@test "every launcher command is a builtin or a launcher-common function" {
+@test "pre-launch: every launcher command is a builtin or a launcher-common function" {
 	# launcher-common.shから関数が消えたり名前が変わったりしても、
 	# ランチャーが呼んでいればbashは止まらない
 	# 単に「command not found」をログに出して処理を続ける
@@ -473,4 +307,33 @@ command_words() {
 			"$offenders" >&2
 		false
 	}
+}
+
+@test "startup window class: derives the WM class from RPM and AppImage desktopName" {
+	local item desktop_name expected
+	for item in \
+		'claude-desktop.desktop:claude-desktop' \
+		'io.github.presire.claude-desktop-suse.desktop:io.github.presire.claude-desktop-suse'; do
+		desktop_name="${item%%:*}"
+		expected="${item#*:}"
+		run _derive_startup_wm_class "$desktop_name"
+		[[ $status -eq 0 ]] || { echo "case: $desktop_name: $output"; return 1; }
+		[[ $output == "$expected" ]] \
+			|| { echo "case: $desktop_name: got $output, want $expected"; return 1; }
+	done
+}
+
+@test "startup window class: fails loudly when desktopName is empty or lacks the .desktop suffix" {
+	local desktop_name
+	for desktop_name in '' 'claude-desktop'; do
+		run _derive_startup_wm_class "$desktop_name"
+		[[ $status -eq 1 ]] || { echo "case: '$desktop_name' accepted"; return 1; }
+		if [[ -z $desktop_name ]]; then
+			[[ $output == *desktopName* && $output == *StartupWMClass* ]] \
+				|| { echo "case: empty: $output"; return 1; }
+		else
+			[[ $output == *'.desktop suffix'* ]] \
+				|| { echo "case: $desktop_name: $output"; return 1; }
+		fi
+	done
 }

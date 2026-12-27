@@ -1,13 +1,6 @@
 'use strict';
 
-// Build-only parser. Resolve from the build work directory, or the repository
-// for standalone patch tests; never fall back to a different parser version.
-const acorn = require(require.resolve('acorn', {
-	paths: [process.env.PATCH_WORK_DIR || __dirname, __dirname],
-}));
-if (acorn.version !== '8.19.0') {
-	throw new Error('file-manager patch requires acorn@8.19.0');
-}
+const acorn = require('./acorn.cjs');
 
 function analyze(code) {
 	const comments = [];
@@ -79,4 +72,4 @@ function menuAt(analysis, before) {
 	return candidates.length === 1 ? candidates[0] : null;
 }
 
-module.exports = { acorn, analyze, menuAt, stringValue };
+module.exports = { analyze, menuAt, stringValue };

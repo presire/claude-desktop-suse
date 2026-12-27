@@ -1,12 +1,12 @@
 #!/usr/bin/env bats
 # shellcheck disable=SC2016 # JavaScriptは文字列リテラルとして渡す
 #
-# @file cowork-oauth-token.bats
-# @brief cowork-vm-service.jsがOAuthトークンを子プロセスへ渡すことを確認する
+# @file cowork-secrets.bats
+# @brief cowork-vm-service.jsがOAuthトークン等の秘密値を扱う経路を確認する
 #
 # クライアントはspawnの{oauthToken}とaddApprovedOauthTokenの{token}で
 # トークンを送る。bwrapとhostの両バックエンドで子の環境に入り、
-# argvとログには残らないことを検証する。
+# argvには残らないこと、デーモンのログにはどの秘密値も残らないことを検証する。
 #
 
 SCRIPT_DIR="$(cd "$(dirname "${BATS_TEST_FILENAME}")" && pwd)"  # このテストファイルがあるディレクトリ
@@ -80,92 +80,49 @@ teardown() {
 	fi
 }
 
-@test "spawn: oauthToken param reaches the child env but not argv" {
-	run node -e "${NODE_PREAMBLE}
-run(() => forEachBackend(async (backend, kind) => {
-    const got = await spawnWith(backend, { oauthToken: 'SECRETPARAM' });
-    assert(got.env[KEY] === 'SECRETPARAM', kind + ': env token');
-    assert(!JSON.stringify(got.argv).includes('SECRETPARAM'),
-        kind + ': token in argv');
-}));
-"
-	[[ $status -eq 0 ]]
-}
-
-@test "spawn: token from addApprovedOauthToken is used, a spawn oauthToken wins" {
-	run node -e "${NODE_PREAMBLE}
-run(() => forEachBackend(async (backend, kind) => {
-    await backend.addApprovedOauthToken({ token: 'SECRETAPPROVED' });
-    let got = await spawnWith(backend, {});
-    assert(got.env[KEY] === 'SECRETAPPROVED', kind + ': approved token');
-    assert(!JSON.stringify(got.argv).includes('SECRETAPPROVED'),
-        kind + ': token in argv');
-    got = await spawnWith(backend, { oauthToken: 'SECRETPARAM' });
-    assert(got.env[KEY] === 'SECRETPARAM', kind + ': param wins');
-}));
-"
-	[[ $status -eq 0 ]]
-}
-
-@test "spawn: an app env token, even empty, is not overwritten" {
-	run node -e "${NODE_PREAMBLE}
-run(() => forEachBackend(async (backend, kind) => {
-    await backend.addApprovedOauthToken({ token: 'SECRETAPPROVED' });
-    for (const appToken of ['from-app-env', '']) {
-        const got = await spawnWith(backend, {
-            env: { [KEY]: appToken }, oauthToken: 'SECRETPARAM',
-        });
-        assert(got.env[KEY] === appToken,
-            kind + ': app env overwritten: ' + JSON.stringify(got.env[KEY]));
-    }
-    const got = await spawnWith(backend, { env: {}, oauthToken: 'SECRETPARAM' });
-    assert(got.env[KEY] === 'SECRETPARAM', kind + ': env without the key');
-}));
-"
-	[[ $status -eq 0 ]]
-}
-
-@test "spawn: a fresh token replaces the one the daemon inherited at startup" {
+@test "spawn: the freshest OAuth token reaches the child env but never argv" {
 	CLAUDE_CODE_OAUTH_TOKEN=stale-daemon-token run node -e "${NODE_PREAMBLE}
 run(() => forEachBackend(async (backend, kind) => {
     let got = await spawnWith(backend, {});
     assert(got.env[KEY] === 'stale-daemon-token', kind + ': fallback kept');
     got = await spawnWith(backend, { oauthToken: 'SECRETPARAM' });
     assert(got.env[KEY] === 'SECRETPARAM', kind + ': stale token won');
-}));
-"
-	[[ $status -eq 0 ]]
-}
+    assert(!JSON.stringify(got.argv).includes('SECRETPARAM'),
+        kind + ': param in argv');
 
-@test "spawn: no token means no key, and stopVM forgets the approved one" {
-	run node -e "${NODE_PREAMBLE}
-run(() => forEachBackend(async (backend, kind) => {
-    let got = await spawnWith(backend, {});
+    // 以降はデーモンが起動時に引き継いだトークンが無い状態を確認する
+    const inherited = process.env[KEY];
+    delete process.env[KEY];
+    got = await spawnWith(backend, {});
     assert(!(KEY in got.env), kind + ': key without any token');
     await backend.addApprovedOauthToken({});
     got = await spawnWith(backend, { oauthToken: '' });
     assert(!(KEY in got.env), kind + ': key from empty token');
+
     await backend.addApprovedOauthToken({ token: 'SECRETAPPROVED' });
     got = await spawnWith(backend, {});
     assert(got.env[KEY] === 'SECRETAPPROVED', kind + ': approved token');
+    assert(!JSON.stringify(got.argv).includes('SECRETAPPROVED'),
+        kind + ': approved token in argv');
+    got = await spawnWith(backend, { oauthToken: 'SECRETPARAM' });
+    assert(got.env[KEY] === 'SECRETPARAM', kind + ': param wins');
+    // アプリがenvで指定した値は、空文字でも上書きしない
+    for (const appToken of ['from-app-env', '']) {
+        got = await spawnWith(backend, {
+            env: { [KEY]: appToken }, oauthToken: 'SECRETPARAM',
+        });
+        assert(got.env[KEY] === appToken,
+            kind + ': app env overwritten: ' + JSON.stringify(got.env[KEY]));
+    }
+    got = await spawnWith(backend, { env: {}, oauthToken: 'SECRETPARAM' });
+    assert(got.env[KEY] === 'SECRETPARAM', kind + ': env without the key');
     await backend.stopVM();
     got = await spawnWith(backend, {});
     assert(!(KEY in got.env), kind + ': token survived stopVM');
+    process.env[KEY] = inherited;
 }));
 "
-	[[ $status -eq 0 ]]
-}
-
-@test "spawn: a token containing NUL is ignored, so no error message echoes it" {
-	run node -e "${NODE_PREAMBLE}
-run(() => forEachBackend(async (backend, kind) => {
-    await backend.addApprovedOauthToken({ token: 'SECRETAPPROVED' });
-    await backend.addApprovedOauthToken({ token: 'SECRET\u0000X' });
-    const got = await spawnWith(backend, { oauthToken: 'SECRET\u0000X' });
-    assert(got.env[KEY] === 'SECRETAPPROVED', kind + ': NUL token passed on');
-}));
-"
-	[[ $status -eq 0 ]]
+	[[ $status -eq 0 ]] || { echo "$output"; false; }
 }
 
 @test "handleRequest: the child gets the token and the debug log never does" {
@@ -183,28 +140,19 @@ const { handleRequest } = require(process.env.SERVICE_PATH);
             ...extra,
         } }, null);
     }
+    // NULを含む値はspawnを失敗させ、エラー文にも値を出さない
+    const bad = await handleRequest({ method: "spawn", params: { id: "nul",
+        name: "s1", command: "/bin/true", args: [],
+        env: { CLAUDE_CODE_OAUTH_TOKEN: "SECRET\u0000X" } } }, null)
+        .then((r) => JSON.stringify(r), (e) => "rejected " + e.message);
+    console.log(bad);
 })().catch((e) => { console.error(e); process.exit(1); });
 '
 	[[ $status -eq 0 ]]
+	[[ $output == *'CLAUDE_CODE_OAUTH_TOKEN'*'contains a NUL byte'* ]]
 	[[ $output != *SECRET* ]]
 	[[ $(< "$TEST_TMP/approved") == 'sk-ant-oat01-SECRETAPPROVED' ]]
 	[[ $(< "$TEST_TMP/param") == 'sk-ant-oat01-SECRETPARAM' ]]
-	run cat "$DAEMON_LOG"
-	[[ $output == *'Request: spawn'* ]]
-	[[ $output != *SECRET* ]]
-}
-
-@test "handleRequest: an env value with NUL fails the spawn without echoing it" {
-	COWORK_VM_DEBUG=1 COWORK_VM_BACKEND=host run node -e '
-const { handleRequest } = require(process.env.SERVICE_PATH);
-handleRequest({ method: "spawn", params: { id: "p", name: "s1",
-    command: "/bin/true", args: [],
-    env: { CLAUDE_CODE_OAUTH_TOKEN: "SECRET\u0000X" } } }, null)
-    .then((r) => console.log(JSON.stringify(r)),
-        (e) => console.log("rejected", e.message));
-'
-	[[ $output == *'CLAUDE_CODE_OAUTH_TOKEN'*'contains a NUL byte'* ]]
-	[[ $output != *SECRET* ]]
 	run cat "$DAEMON_LOG"
 	[[ $output == *'Request: spawn'* ]]
 	[[ $output != *SECRET* ]]
@@ -235,5 +183,37 @@ run(async () => {
 	[[ $output != *SECRET* ]]
 	run cat "$DAEMON_LOG"
 	[[ $output == *'forwarding to guest'* ]]
+	[[ $output != *SECRET* ]]
+}
+
+@test "handleRequest: the debug log redacts secrets at any depth and keeps the rest" {
+	export COWORK_VM_DEBUG=1
+	run node -e '
+const { handleRequest } = require(process.env.SERVICE_PATH);
+(async () => {
+    for (const request of [
+        { method: "spawn", params: { id: "proc-1", name: "visible-name",
+            command: "/bin/true", oauthToken: "SECRETOAUTH",
+            env: { ANTHROPIC_API_KEY: "SECRETENV" } } },
+        { method: "configure", params: {
+            auth: { accessToken: "SECRETACCESS", apiKey: "SECRETAPIKEY" },
+            list: [{ password: "SECRETPASS" }], keep: "visible-value" } },
+        { method: "configure", params: { memoryMB: 2048,
+            env: { HTTPS_PROXY: "http://user:SECRETPROXY@proxy.example:3128" } } },
+    ]) {
+        await handleRequest(request, null);
+    }
+})().catch((e) => { console.error(e); process.exit(1); });
+'
+	[[ $status -eq 0 ]] || { echo "$output"; false; }
+	# 起動側はstdoutもログファイルへ向けるので、同じ行を出力しない
+	[[ -z $output ]] || { echo "$output"; false; }
+	run cat "$DAEMON_LOG"
+	[[ $output == *'Request: spawn'* ]]
+	[[ $output == *visible-name* ]]
+	[[ $output == *visible-value* ]]
+	[[ $output == *'[env: redacted]'* ]]
+	# 適用した設定を記録する行にも、envの値は出ない
+	[[ $output == *'Configured:'*2048* ]]
 	[[ $output != *SECRET* ]]
 }

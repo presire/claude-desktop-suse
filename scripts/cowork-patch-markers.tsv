@@ -16,21 +16,15 @@
 #              build positive and per-marker negative fixtures.
 #
 # Marker set tracks the cowork patch suite in scripts/patches/cowork.sh.
-# Re-derived for the yukonSilver VM architecture (Claude Desktop
-# 1.13576+): the platform gate moved to startVM's feature-flag check
-# and the vmClient module load moved behind the isMsix detector, so
-# Patch 1 + Patch 2 fingerprints changed and Patch 12 (sharedCwdPath
-# threading) was retired in favor of the daemon's mountMap fallback.
-vm-supported-linux-gate	process\.platform!=="linux"&&(?:\([\w$]+==null\?void 0:[\w$]+\.status\)|[\w$]+\.status)!=="supported"	process.platform!=="linux"&&r.status!=="supported"
-vm-supported-linux-evaluator	if\(process\.platform==="linux"\)return\{status:"supported"\};(?:const|let) [\w$]+=(?:"win32"|process\.platform)	if(process.platform==="linux")return{status:"supported"};let e=process.platform
-vm-download-blocked-linux	(?:process\.platform==="linux"\|\|\([\w$]+==null\?void 0:[\w$]+\.status\)!=="supported"\)\?!1:(?:(?!\bfunction\b).){0,600}?|process\.platform!=="linux"&&[\w$]+\(\)\.status==="supported"&&\((?:(?!\bfunction\b).){0,600}?|process\.platform==="linux"\|\|[\w$]+\(\)\.status!=="supported"\)return!1;[^{}]{0,240}?)\[downloadVM\] (?:Download already in progress|The download)	process.platform==="linux"||kU().status!=="supported")return!1;if(p)return R.info("[downloadVM] Download already in progress"),p;
-warm-download-blocked-linux	if\(process\.platform==="linux"\|\|(?:![\w$]+\|\|)?[\w$]+\.status!=="supported"\)\{	if(process.platform==="linux"||t.status!=="supported"){
+vm-supported-linux-gate	process\.platform!=="linux"&&[\w$]+\.status!=="supported"	process.platform!=="linux"&&r.status!=="supported"
+vm-supported-linux-evaluator	if\(process\.platform==="linux"\)return\{status:"supported"\};(?:const|let) [\w$]+=process\.platform	if(process.platform==="linux")return{status:"supported"};let e=process.platform
+vm-download-blocked-linux	process\.platform==="linux"\|\|[\w$]+\(\)\.status!=="supported"\)return!1;[^{}]{0,240}?\[downloadVM\] The download	process.platform==="linux"||kU().status!=="supported")return!1;let i=vzr("[downloadVM] The download",r)
+warm-download-blocked-linux	if\(process\.platform==="linux"\|\|[\w$]+\.status!=="supported"\)\{	if(process.platform==="linux"||t.status!=="supported"){
 vmclient-linux-gate	\([\w$]+\(\)\|\|process\.platform==="linux"\)\?	(Rl()||process.platform==="linux")?
 unix-socket-path	process\.platform==="linux"\?\(process\.env\.XDG_RUNTIME_DIR\|\|"/tmp"\)\+"/cowork-vm-service\.sock"	process.platform==="linux"?(process.env.XDG_RUNTIME_DIR||"/tmp")+"/cowork-vm-service.sock"
-linux-bundle-manifest	(?:linux:\{x64:\[\],arm64:\[\]\}|case"linux":return"unix")	case"linux":return"unix"
-getdownloadstatus-suppression	getDownloadStatus\(\)\{(?:return process\.platform==="linux"\?|if\(process\.platform==="linux"\)return )[\w$]+\.NotDownloaded	getDownloadStatus(){return process.platform==="linux"?Z.NotDownloaded
-econnrefused-on-linux	process\.platform==="linux"&&(?:[\w$]+\.code|\([\w$]+ instanceof Error&&"code"in [\w$]+\?[\w$]+\.code:void 0\))==="ECONNREFUSED"	process.platform==="linux"&&(e instanceof Error&&"code"in e?e.code:void 0)==="ECONNREFUSED"
-cowork-daemon-pid	global\.__coworkDaemonPid	global.__coworkDaemonPid=_c.pid
+getdownloadstatus-suppression	getDownloadStatus\(\)\{if\(process\.platform==="linux"\)return [\w$]+\.NotDownloaded	getDownloadStatus(){if(process.platform==="linux")return Z.NotDownloaded
+econnrefused-on-linux	process\.platform==="linux"&&\([\w$]+ instanceof Error&&"code"in [\w$]+\?[\w$]+\.code:void 0\)==="ECONNREFUSED"	process.platform==="linux"&&(e instanceof Error&&"code"in e?e.code:void 0)==="ECONNREFUSED"
+cowork-daemon-handle	global\.__coworkDaemon=	global.__coworkDaemon=_c
 cowork-linux-daemon-shutdown	cowork-linux-daemon-shutdown	name:"cowork-linux-daemon-shutdown"
 smol-bin-linux-copy	Copying smol-bin\.\$\{[\w$]+\}\.vhdx to bundle \(Linux\)	Copying smol-bin.${e}.vhdx to bundle (Linux)
 asar-adddir-filter	(?:for\s*\(\s*let\s+[\w$]+\s+of\s+[\w$]+\.filter\(\s*[\w$]+\s*=>\s*!\s*[\w$]+\.endsWith\(\s*"\.asar"\s*\)\s*\)\s*\)\s*|[\w$]+\.filter\(\s*[\w$]+\s*=>\s*!\s*[\w$]+\.endsWith\(\s*"\.asar"\s*\)\s*\)\.forEach\(\s*[\w$]+\s*=>\s*)[\w$]+\.push\(\s*(?:[\w$]+\(\s*)?"--add-dir"	for(let t of e.filter(_d=>!_d.endsWith(".asar")))w.push(Y7("--add-dir",t))

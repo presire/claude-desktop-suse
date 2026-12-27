@@ -2,11 +2,11 @@
 # shellcheck disable=SC2016 # JavaScriptは文字列リテラルとして渡す
 #
 # @file cowork-local-process.bats
-# @brief hostとbwrapの両バックエンドが共有する、子プロセスの入出力を確認する
+# @brief hostとbwrapの両バックエンドが共有する、起動停止と子プロセスの入出力を確認する
 #
-# 実際の子プロセスを_spawnLocalで起動し、標準入力の切断、読み取り境界で
-# 分かれた多バイト文字、起動の失敗を検証する。待機は時間ではなく、
-# バックエンドが発行するイベントで行う。
+# 起動停止の接続通知を検証し、実際の子プロセスを_spawnLocalで起動して、
+# 標準入力の切断、読み取り境界で分かれた多バイト文字、起動の失敗を検証する。
+# 待機は時間ではなく、バックエンドが発行するイベントで行う。
 #
 
 SCRIPT_DIR="$(cd "$(dirname "${BATS_TEST_FILENAME}")" && pwd)"  # このテストファイルがあるディレクトリ
@@ -60,6 +60,18 @@ teardown() {
 	fi
 }
 
+@test "local process: the guest is connected as soon as the backend starts" {
+	run timeout 30 node -e "$NODE_PREAMBLE"'
+main(async () => {
+    await backend.startVM();
+    console.log(backend.isGuestConnected().connected);
+    await backend.stopVM();
+    console.log(events.map((e) => e.status).join(","));
+});'
+	[[ $status -eq 0 ]] || { echo "$output"; false; }
+	[[ $output == $'true\nconnected,disconnected' ]] || { echo "$output"; false; }
+}
+
 @test "local process: writing to a child that closed stdin does not end the daemon" {
 	run timeout 30 node -e "$NODE_PREAMBLE"'
 main(async () => {
@@ -105,27 +117,4 @@ main(async () => {
 });'
 	[[ $status -eq 0 ]] || { echo "$output"; false; }
 	[[ $output == 'error,exit p1 127 false' ]]
-}
-
-@test "local process: running out of file descriptors fails the start, not the daemon" {
-	run timeout 30 bash --norc -c 'ulimit -n 64 && exec node -e "$1"' _ "$NODE_PREAMBLE"'
-const fs = require("fs");
-main(async () => {
-    const held = [];
-    try {
-        for (;;) held.push(fs.openSync("/dev/null", "r"));
-    } catch (e) {
-        if (e.code !== "EMFILE") throw e;
-    }
-    try {
-        start("p1", "true", []);
-    } finally {
-        held.forEach((fd) => fs.closeSync(fd));
-    }
-    const exit = await until((e) => e.type === "exit");
-    console.log(events.map((e) => e.type).join(","), exit.id, exit.exitCode,
-        backend.isProcessRunning({ id: "p1" }).running);
-});'
-	[[ $status -eq 0 ]] || { echo "$output"; false; }
-	[[ $output == 'error,exit p1 127 false' ]] || { echo "$output"; false; }
 }

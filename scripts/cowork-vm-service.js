@@ -30,7 +30,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
-const { spawn: spawnProcess, execSync, execFileSync } = require('child_process');
+const { spawn: spawnProcess, execFileSync } = require('child_process');
 
 // ============================================================
 // Configuration
@@ -46,8 +46,8 @@ const LOG_PREFIX = '[cowork-vm-service]';
 // to force a specific backend instead of auto-detection.
 const BACKEND_OVERRIDE = process.env.COWORK_VM_BACKEND || null;
 
-// The daemon is forked with stdio:'ignore', so console output goes nowhere.
-// Write logs to a file so they're accessible for debugging.
+// ログはこのファイルに書く。起動側はstdoutとstderrも同じファイルへ向ける
+// (開けない場合は捨てる) ので、console.*には重ねて出さない
 const LOG_FILE = path.join(
     process.env.HOME || '/tmp',
     '.config', 'Claude', 'logs', 'cowork_vm_daemon.log'
@@ -88,12 +88,10 @@ function logLifecycle(event, detail) {
 function log(...args) {
     if (!DEBUG) return;
     writeLog('debug', args);
-    console.log(LOG_PREFIX, ...args);
 }
 
 function logError(...args) {
     writeLog('error', args);
-    console.error(LOG_PREFIX, ...args);
 }
 
 // ============================================================
@@ -284,35 +282,28 @@ function isUnderHome(p) {
 // is created. A dangling symlink is followed via its link text, so the
 // check judges where the path will land once its target appears.
 // 40 is the kernel's own hop limit, so a loop still terminates.
-// Injectable variant of resolveExistingPrefix for spawn-time
-// revalidation helpers and tests. resolveExistingPrefix() below
-// delegates to it with the real fs.
-function resolveExistingPrefixWithFs(p, fsApi, depth = 0) {
-    const api = fsApi || fs;
+// fsApi is injectable for spawn-time revalidation and tests.
+function resolveExistingPrefix(p, fsApi = fs, depth = 0) {
     try {
-        return api.realpathSync(p);
+        return fsApi.realpathSync(p);
     } catch (_) {
         if (depth < 40) {
             try {
-                const target = api.readlinkSync(p);
-                return resolveExistingPrefixWithFs(
-                    path.resolve(path.dirname(p), target), api, depth + 1);
+                const target = fsApi.readlinkSync(p);
+                return resolveExistingPrefix(
+                    path.resolve(path.dirname(p), target), fsApi, depth + 1);
             } catch (_) { /* not a symlink */ }
         }
         const parent = path.dirname(p);
         if (parent === p) return p;
-        return path.join(resolveExistingPrefixWithFs(parent, api, depth),
+        return path.join(resolveExistingPrefix(parent, fsApi, depth),
             path.basename(p));
     }
 }
 
-function resolveExistingPrefix(p, depth = 0) {
-    return resolveExistingPrefixWithFs(p, fs, depth);
-}
-
 /**
  * Validate an app-sent session mount subpath before a session binds it.
- * Shared by both mount routes: spawn-time additionalMounts (buildMountMap)
+ * Shared by both mount routes: spawn-time additionalMounts (buildMountRecords)
  * and runtime mountPath(). It takes the app-sent subpath, so a ".."
  * segment in it is caught before path.join() normalizes it away.
  *
@@ -335,17 +326,10 @@ function validateSessionMount(subpath) {
         return { valid: false, reason: 'subpath must not contain ".." segments' };
     }
     const asRoot = resolveAppSubpath(subpath);
-    for (const forbidden of FORBIDDEN_MOUNT_PATHS) {
-        if (asRoot === forbidden ||
-            (forbidden !== '/' && asRoot.startsWith(forbidden + '/'))) {
-            return { valid: false, reason: `forbidden path: ${asRoot}` };
-        }
-    }
     const hostPath = resolveExistingPrefix(asRoot);
-    for (const forbidden of FORBIDDEN_MOUNT_PATHS) {
-        if (hostPath === forbidden ||
-            (forbidden !== '/' && hostPath.startsWith(forbidden + '/'))) {
-            return { valid: false, reason: `forbidden path: ${hostPath}` };
+    for (const p of [asRoot, hostPath]) {
+        if (checkForbiddenMountPath(p)) {
+            return { valid: false, reason: `forbidden path: ${p}` };
         }
     }
     if (isUnderHome(hostPath)) {
@@ -390,11 +374,11 @@ function buildMountRecords(additionalMounts, mountBinds, mountOptions) {
             if (!info || !info.path) continue;
             const check = validateSessionMount(info.path);
             if (!check.valid) {
-                log(`buildMountMap: rejecting "${name}": ${check.reason}`);
+                log(`buildMountRecords: rejecting "${name}": ${check.reason}`);
                 continue;
             }
             if (check.offHome) {
-                log(`buildMountMap: accepting off-home mount "${name}": ${check.hostPath}`);
+                log(`buildMountRecords: accepting off-home mount "${name}": ${check.hostPath}`);
             }
             records[name] = { hostPath: check.hostPath, mode: info.mode, hide: info.hide };
         }
@@ -402,10 +386,9 @@ function buildMountRecords(additionalMounts, mountBinds, mountOptions) {
     return records;
 }
 
-function buildMountMap(additionalMounts, mountBinds) {
-    const records = buildMountRecords(additionalMounts, mountBinds, null);
+function hostPathMap(mountRecords) {
     const map = {};
-    for (const [name, rec] of Object.entries(records)) {
+    for (const [name, rec] of Object.entries(mountRecords)) {
         map[name] = rec.hostPath;
     }
     return map;
@@ -472,7 +455,6 @@ function buildSpawnEnv(appEnv, mountMap) {
             }
         }
     }
-
 
     // Translate CLAUDE_COWORK_MEMORY_PATH_OVERRIDE from guest path to
     // host path. The Electron app sets this to /sessions/{id}/mnt/.auto-memory
@@ -668,15 +650,9 @@ function resolvePluginRoot(pluginPath, mountBase) {
  * paths using mountMap, falls back to homedir if translation fails
  * or the directory does not exist.
  */
-function resolveWorkDir(cwd, sharedCwdPath, mountMap) {
+function resolveWorkDir(cwd, mountMap) {
     let workDir = cwd || os.homedir();
-    if (sharedCwdPath) {
-        const check = validateSessionMount(sharedCwdPath);
-        if (!check.valid) {
-            log(`resolveWorkDir: sharedCwdPath rejected: ${check.reason}`);
-        }
-        workDir = check.valid ? check.hostPath : os.homedir();
-    } else if (cwd && cwd.startsWith('/sessions/')) {
+    if (cwd && cwd.startsWith('/sessions/')) {
         const translated = translateGuestPath(cwd, mountMap || {});
         if (translated) {
             log(`resolveWorkDir: translated "${cwd}" -> "${translated}"`);
@@ -788,11 +764,6 @@ function isExecutableFile(p) {
  *   2. PATH (via `which`)
  *   3. Known install locations
  *
- * Override _COWORK_VFSD_PATHS (colon-separated) replaces the built-in
- * fallback list. Shared with doctor.sh so doctor's diagnosis and the
- * daemon's actual probe stay in lock-step. Internal test hook —
- * underscore prefix signals "not a user knob".
- *
  * Returns the absolute path to the binary, or null on miss.
  */
 function findVirtiofsd() {
@@ -808,15 +779,11 @@ function findVirtiofsd() {
         if (onPath && isExecutableFile(onPath)) return onPath;
     } catch (_) { /* fall through to fallback-path probe */ }
 
-    const fallbackEnv = process.env._COWORK_VFSD_PATHS;
-    const fallbacks = fallbackEnv
-        ? fallbackEnv.split(':').filter(Boolean)
-        : [
-            '/usr/libexec/virtiofsd',   // deb/rpm
-            '/usr/lib/qemu/virtiofsd',  // legacy Debian
-            '/usr/lib/virtiofsd',       // Arch/CachyOS/Manjaro
-        ];
-    for (const p of fallbacks) {
+    for (const p of [
+        '/usr/libexec/virtiofsd',   // deb/rpm
+        '/usr/lib/qemu/virtiofsd',  // legacy Debian
+        '/usr/lib/virtiofsd',       // Arch/CachyOS/Manjaro
+    ]) {
         if (isExecutableFile(p)) return p;
     }
     return null;
@@ -828,6 +795,18 @@ function findVirtiofsd() {
 
 const FORBIDDEN_MOUNT_PATHS = new Set(['/', '/proc', '/dev', '/sys']);
 
+function checkForbiddenMountPath(p) {
+    if (FORBIDDEN_MOUNT_PATHS.has(p)) {
+        return `Path is forbidden: ${p}`;
+    }
+    for (const forbidden of FORBIDDEN_MOUNT_PATHS) {
+        if (forbidden !== '/' && p.startsWith(forbidden + '/')) {
+            return `Path is under forbidden path: ${forbidden}`;
+        }
+    }
+    return null;
+}
+
 function validateMountPath(mountPath, opts) {
     opts = opts || {};
     if (!mountPath || !path.isAbsolute(mountPath)) {
@@ -836,19 +815,7 @@ function validateMountPath(mountPath, opts) {
 
     const normalized = path.resolve(mountPath);
 
-    function checkForbidden(p) {
-        if (FORBIDDEN_MOUNT_PATHS.has(p)) {
-            return `Path is forbidden: ${p}`;
-        }
-        for (const forbidden of FORBIDDEN_MOUNT_PATHS) {
-            if (forbidden !== '/' && p.startsWith(forbidden + '/')) {
-                return `Path is under forbidden path: ${forbidden}`;
-            }
-        }
-        return null;
-    }
-
-    const normalizedErr = checkForbidden(normalized);
+    const normalizedErr = checkForbiddenMountPath(normalized);
     if (normalizedErr) {
         return { valid: false, reason: normalizedErr };
     }
@@ -863,24 +830,14 @@ function validateMountPath(mountPath, opts) {
     const resolved = resolveExistingPrefix(normalized);
 
     if (resolved !== normalized) {
-        const resolvedErr = checkForbidden(resolved);
+        const resolvedErr = checkForbiddenMountPath(resolved);
         if (resolvedErr) {
             return { valid: false, reason: `Symlink resolves to forbidden path: ${resolved}` };
         }
     }
 
-    if (opts.readWrite) {
-        // Compare against both the configured $HOME and its fully-resolved
-        // form (/home -> /var/home on immutable distros such as openSUSE
-        // MicroOS/Aeon).
-        const home = os.homedir();
-        let realHome = home;
-        try { realHome = fs.realpathSync(home); } catch (_) {}
-        const check = resolved !== normalized ? resolved : normalized;
-        const underHome = (h) => check === h || check.startsWith(h + '/');
-        if (!underHome(home) && !underHome(realHome)) {
-            return { valid: false, reason: 'Read-write mounts must be under $HOME' };
-        }
+    if (opts.readWrite && !isUnderHome(resolved)) {
+        return { valid: false, reason: 'Read-write mounts must be under $HOME' };
     }
 
     return { valid: true };
@@ -974,10 +931,8 @@ const CRITICAL_MOUNTS = new Set(['/', '/dev', '/proc']);
  * Build the default bwrap args for a session: an empty tmpfs root with
  * only the necessary system paths bound in read-only. User config is
  * merged on top by mergeBwrapArgs.
- *
- * fsApi (existsSync, readlinkSync) is injectable for tests.
  */
-function buildDefaultBwrapArgs(fsApi = fs) {
+function buildDefaultBwrapArgs() {
     const args = [
         '--tmpfs', '/',
         '--ro-bind', '/usr', '/usr',
@@ -993,22 +948,12 @@ function buildDefaultBwrapArgs(fsApi = fs) {
     // /usr. On others they are real directories needing separate mounts.
     for (const dir of ['/bin', '/lib', '/lib64', '/sbin']) {
         try {
-            const target = fsApi.readlinkSync(dir);
+            const target = fs.readlinkSync(dir);
             args.push('--symlink', target, dir);
         } catch (_) {
-            if (fsApi.existsSync(dir)) {
+            if (fs.existsSync(dir)) {
                 args.push('--ro-bind', dir, dir);
             }
-        }
-    }
-
-    // On NixOS every binary lives in /nix/store, and inside a
-    // buildFHSEnv /usr/bin/* points there while most /etc entries point
-    // into /.host-etc. Without these the sandbox's /usr/bin/bash is a
-    // dangling link. Read-only, and only when present.
-    for (const dir of ['/nix', '/.host-etc']) {
-        if (fsApi.existsSync(dir)) {
-            args.push('--ro-bind', dir, dir);
         }
     }
 
@@ -1158,18 +1103,6 @@ function buildHideArgs(hostRoot, guestRoot, hide, fsApi = fs) {
     return { ok: true, args, hidden };
 }
 
-function checkForbiddenMountPath(p) {
-    if (FORBIDDEN_MOUNT_PATHS.has(p)) {
-        return `Path is forbidden: ${p}`;
-    }
-    for (const forbidden of FORBIDDEN_MOUNT_PATHS) {
-        if (forbidden !== '/' && p.startsWith(forbidden + '/')) {
-            return `Path is under forbidden path: ${forbidden}`;
-        }
-    }
-    return null;
-}
-
 function revalidateHostMount(hostPath, fsApi) {
     const api = fsApi || fs;
     if (typeof hostPath !== 'string' || !hostPath || !path.isAbsolute(hostPath)) {
@@ -1180,12 +1113,7 @@ function revalidateHostMount(hostPath, fsApi) {
     if (normErr) {
         return { valid: false, reason: normErr };
     }
-    let real;
-    try {
-        real = resolveExistingPrefixWithFs(normalized, api);
-    } catch (e) {
-        return { valid: false, reason: `mount root unresolvable: ${e.message}` };
-    }
+    const real = resolveExistingPrefix(normalized, api);
     if (real !== normalized) {
         const realErr = checkForbiddenMountPath(real);
         if (realErr) {
@@ -1242,39 +1170,21 @@ function openMountFd(realPath, fsApi) {
     return { ok: true, fd, isDir };
 }
 
-function detectBindFdSupport(helpText) {
-    return typeof helpText === 'string' && helpText.includes('--bind-fd');
-}
-
 let _bindFdSupportCache = null;
 
-function bwrapSupportsBindFd(execFn) {
-    if (_bindFdSupportCache !== null) {
-        return _bindFdSupportCache;
-    }
-    const run = execFn || ((bin, args, opts) => execFileSync(bin, args, opts));
-    const tryParse = (out) => detectBindFdSupport(
-        typeof out === 'string' ? out : String(out || '')
-    );
-    try {
-        const out = run('bwrap', ['--help'],
-            { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-        _bindFdSupportCache = tryParse(out);
-        return _bindFdSupportCache;
-    } catch (e) {
-        const extra = (e && e.stdout ? String(e.stdout) : '') +
-            (e && e.stderr ? String(e.stderr) : '');
-        if (extra) {
-            _bindFdSupportCache = tryParse(extra);
-            return _bindFdSupportCache;
+function bwrapSupportsBindFd() {
+    if (_bindFdSupportCache === null) {
+        let help;
+        try {
+            help = execFileSync('bwrap', ['--help'],
+                { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+        } catch (e) {
+            // --helpが非0で終了しても、出力があれば判定できる
+            help = `${e.stdout || ''}${e.stderr || ''}`;
         }
-        _bindFdSupportCache = false;
-        return false;
+        _bindFdSupportCache = help.includes('--bind-fd');
     }
-}
-
-function _resetBwrapBindFdCache() {
-    _bindFdSupportCache = null;
+    return _bindFdSupportCache;
 }
 
 function _setBwrapBindFdCache(value) {
@@ -1310,6 +1220,8 @@ function buildSessionMountArgs(mountRecords, sessionMnt, opts) {
             logFn(`BwrapBackend spawn: not mounting ${mountName}: ${hidden.reason}`);
             continue;
         }
+        let bindFlag = bindType;
+        let source = realPath;
         if (supportsFd) {
             const opened = openMountFd(realPath, fsApi);
             if (!opened.ok) {
@@ -1317,19 +1229,21 @@ function buildSessionMountArgs(mountRecords, sessionMnt, opts) {
                 continue;
             }
             const childFd = nextFd++;
-            const fdFlag = bindType === '--ro-bind' ? '--ro-bind-fd' : '--bind-fd';
-            args.push(fdFlag, String(childFd), guestPath, ...hidden.args);
+            bindFlag = bindType === '--ro-bind' ? '--ro-bind-fd' : '--bind-fd';
+            source = String(childFd);
             fdList.push({ childFd, hostFd: opened.fd });
-            boundMounts[mountName] = realPath;
-            logFn(`BwrapBackend spawn: mount ${mountName}: ${realPath} -> ${guestPath} (${rec.mode || 'rw'}, ${hidden.hidden.length} hidden)`);
-        } else {
-            args.push(bindType, realPath, guestPath, ...hidden.args);
-            boundMounts[mountName] = realPath;
-            logFn(`BwrapBackend spawn: mount ${mountName}: ${realPath} -> ${guestPath} (${rec.mode || 'rw'}, ${hidden.hidden.length} hidden)`);
         }
+        args.push(bindFlag, source, guestPath, ...hidden.args);
+        boundMounts[mountName] = realPath;
+        logFn(`BwrapBackend spawn: mount ${mountName}: ${realPath} -> ${guestPath} (${rec.mode || 'rw'}, ${hidden.hidden.length} hidden)`);
     }
     return { args, fdList, boundMounts };
 }
+
+// buildDefaultBwrapArgsが使用するflagと、その引数の数
+const DEFAULT_FLAG_ARITY = {
+    '--tmpfs': 1, '--dev': 1, '--proc': 1, '--ro-bind': 2, '--symlink': 2,
+};
 
 function mergeBwrapArgs(defaultArgs, config) {
     const result = [];
@@ -1337,161 +1251,69 @@ function mergeBwrapArgs(defaultArgs, config) {
         config.disabledDefaultBinds.filter(p => !CRITICAL_MOUNTS.has(p))
     );
 
-    const TWO_ARG_FLAGS = new Set([
-        '--tmpfs', '--dev', '--proc', '--dir',
-        '--remount-ro', '--file', '--unsetenv',
-        '--chdir', '--size', '--perms',
-    ]);
-    const THREE_ARG_FLAGS = new Set([
-        '--ro-bind', '--bind', '--symlink',
-        '--ro-bind-try', '--bind-try',
-        '--dev-bind', '--dev-bind-try',
-        '--chmod', '--setenv',
-    ]);
-
+    // 各flagの最後の引数がsandbox内のパスになる
     let i = 0;
     while (i < defaultArgs.length) {
-        const flag = defaultArgs[i];
-
-        if (THREE_ARG_FLAGS.has(flag) && i + 2 < defaultArgs.length) {
-            const dest = defaultArgs[i + 2];
-            if (disabled.has(dest)) {
-                i += 3;
-                continue;
-            }
-            result.push(defaultArgs[i], defaultArgs[i + 1], defaultArgs[i + 2]);
-            i += 3;
-        } else if (TWO_ARG_FLAGS.has(flag) && i + 1 < defaultArgs.length) {
-            const dest = defaultArgs[i + 1];
-            if (disabled.has(dest)) {
-                i += 2;
-                continue;
-            }
-            result.push(defaultArgs[i], defaultArgs[i + 1]);
-            i += 2;
-        } else {
-            result.push(defaultArgs[i]);
-            i++;
-        }
+        const end = i + 1 + (DEFAULT_FLAG_ARITY[defaultArgs[i]] || 0);
+        const entry = defaultArgs.slice(i, end);
+        if (!disabled.has(entry.at(-1))) result.push(...entry);
+        i = end;
     }
 
     // Pre-create each destination's parent inside the empty tmpfs root.
     // --dir on the parent (not the destination itself) creates all missing
     // intermediate directories without colliding with single-file binds.
-    for (const m of config.additionalROBinds) {
-        const src = typeof m === 'string' ? m : m.src;
-        const dst = typeof m === 'string' ? m : m.dst;
-        result.push('--dir', path.dirname(dst));
-        result.push('--ro-bind', src, dst);
-    }
-    for (const m of config.additionalBinds) {
-        const src = typeof m === 'string' ? m : m.src;
-        const dst = typeof m === 'string' ? m : m.dst;
-        result.push('--dir', path.dirname(dst));
-        result.push('--bind', src, dst);
+    for (const [flag, mounts] of [
+        ['--ro-bind', config.additionalROBinds],
+        ['--bind', config.additionalBinds],
+    ]) {
+        for (const m of mounts) {
+            const src = typeof m === 'string' ? m : m.src;
+            const dst = typeof m === 'string' ? m : m.dst;
+            result.push('--dir', path.dirname(dst), flag, src, dst);
+        }
     }
 
     return result;
 }
 
-// ============================================================
-// Backend Base Class
-// ============================================================
-
 /**
- * Base class documenting the interface all backends must implement.
- * Each backend receives an emitEvent callback for broadcasting events
- * (stdout, stderr, exit, error, networkStatus, etc.) to subscribers.
+ * @brief セッションに接続されたフォルダのファイルを読む
+ *
+ * セッションは接続フォルダにシンボリックリンクを作れるので、パスの文字列では
+ * 判定せず、開いたファイルの実際の場所で判定する。開いた後に判定するため、
+ * 判定と読み取りの間に差し替えられることもない。
+ *
+ * @param {string} filePath ホストの絶対パス
+ * @param {object} mounts 接続名からhostPathとhideへの対応
+ * @param {number} [maxBytes] アプリが受け取れる上限
+ * @returns {string} base64にした内容 (アプリはbase64として復号する)
  */
-class BackendBase {
-    constructor(emitEvent) {
-        /** @type {function} Callback to broadcast events to subscribers */
-        this.emitEvent = emitEvent;
-    }
-
-    /** One-time initialization with VM config */
-    async init(config) {
-        throw new Error('Not implemented: init');
-    }
-
-    /** Start the VM/sandbox/nothing */
-    async startVM(params) {
-        throw new Error('Not implemented: startVM');
-    }
-
-    /** Stop everything */
-    async stopVM() {
-        throw new Error('Not implemented: stopVM');
-    }
-
-    /** Return { running: bool } */
-    isRunning() {
-        throw new Error('Not implemented: isRunning');
-    }
-
-    /** Return { connected: bool } */
-    isGuestConnected() {
-        throw new Error('Not implemented: isGuestConnected');
-    }
-
-    /** Spawn a process */
-    async spawn(params) {
-        throw new Error('Not implemented: spawn');
-    }
-
-    /** Kill a process */
-    async kill(params) {
-        throw new Error('Not implemented: kill');
-    }
-
-    /** Write to process stdin */
-    async writeStdin(params) {
-        throw new Error('Not implemented: writeStdin');
-    }
-
-    /** Check if process is running, return { running: bool } */
-    isProcessRunning(params) {
-        throw new Error('Not implemented: isProcessRunning');
-    }
-
-    /** Handle mount requests */
-    async mountPath(params) {
-        throw new Error('Not implemented: mountPath');
-    }
-
-    /** Read a file */
-    async readFile(params) {
-        throw new Error('Not implemented: readFile');
-    }
-
-    /** Handle SDK installation */
-    async installSdk(params) {
-        throw new Error('Not implemented: installSdk');
-    }
-
-    /** Handle OAuth */
-    async addApprovedOauthToken(params) {
-        throw new Error('Not implemented: addApprovedOauthToken');
-    }
-
-    /** Deliver a response to a guest-originated reverse request */
-    async sendGuestResponse(params) {
-        throw new Error('Not implemented: sendGuestResponse');
-    }
-
-    /** Report session disk usage */
-    async getSessionsDiskInfo(params) {
-        throw new Error('Not implemented: getSessionsDiskInfo');
-    }
-
-    /** Delete session directories */
-    async deleteSessionDirs(params) {
-        throw new Error('Not implemented: deleteSessionDirs');
-    }
-
-    /** Prune session caches */
-    async pruneSessionCaches(params) {
-        throw new Error('Not implemented: pruneSessionCaches');
+function readSessionFile(filePath, mounts, maxBytes) {
+    const C = fs.constants;
+    // O_NONBLOCKは、FIFOを開いてデーモンが止まるのを防ぐ
+    const fd = fs.openSync(filePath, C.O_RDONLY | C.O_NONBLOCK);
+    try {
+        const real = fs.readlinkSync(`/proc/self/fd/${fd}`);
+        const readable = Object.values(mounts).some(({ hostPath, hide }) => {
+            if (!real.startsWith(hostPath + path.sep)) return false;
+            // sandboxから隠しているパスは、ここでも読ませない
+            const { ok, hidden } = buildHideArgs(hostPath, '', hide);
+            const rel = path.relative(hostPath, real);
+            return ok && !hidden.some(
+                (h) => rel === h || rel.startsWith(h + path.sep));
+        });
+        if (!readable) {
+            throw new Error('Access denied: not in a folder connected to this session');
+        }
+        const st = fs.fstatSync(fd);
+        if (!st.isFile()) throw new Error('Not a regular file');
+        if (st.size > maxBytes) {
+            throw new Error(`File too large: ${st.size} bytes (limit ${maxBytes})`);
+        }
+        return fs.readFileSync(fd).toString('base64');
+    } finally {
+        fs.closeSync(fd);
     }
 }
 
@@ -1502,29 +1324,64 @@ class BackendBase {
 /**
  * Common base for backends that run processes locally (Host and Bwrap).
  * Provides shared implementations of process management, file I/O,
- * SDK installation, and lifecycle methods. Subclasses override
- * startVM(), stopVM(), spawn(), and mountPath() as needed.
+ * SDK installation, and lifecycle methods. Subclasses implement
+ * spawn(), and BwrapBackend also remembers mounts for the next spawn.
+ *
+ * emitEvent broadcasts events (stdout, stderr, exit, error,
+ * networkStatus, etc.) to subscribers.
  */
-class LocalBackend extends BackendBase {
-    constructor(emitEvent, backendName) {
-        super(emitEvent);
+class LocalBackend {
+    constructor(emitEvent, backendName, killSignal) {
+        this.emitEvent = emitEvent;
         this.backendName = backendName;
-        this.config = { memoryMB: 8192, cpuCount: 4 };
+        this.killSignal = killSignal; // stopVMで子プロセスへ送る
         this.running = false;
         this.guestConnected = false;
         this.sdkBinaryPath = null;
         this.processes = new Map();
         this.approvedOauthToken = null;
+        // readFileで読めるフォルダ。アプリはreadFileではセッション名、
+        // mountPathではspawnのidを送るので、同じ対応を両方から引けるようにする
+        this.sessionMounts = new Map();
     }
 
-    async init(config) {
-        if (config.memoryMB !== undefined) {
-            this.config.memoryMB = config.memoryMB;
+    // hostとbwrapには、適用する設定がない
+    async init() {}
+
+    async startVM() {
+        if (this.running) {
+            log(`${this.backendName}: already running`);
+            return {};
         }
-        if (config.cpuCount !== undefined) {
-            this.config.cpuCount = config.cpuCount;
+
+        // 起動するVMはないので、直ちに接続済みにする
+        this.running = true;
+        this.guestConnected = true;
+        this.emitEvent({ type: 'networkStatus', status: 'connected' });
+        log(`${this.backendName}: started`);
+        return {};
+    }
+
+    async stopVM() {
+        log(`${this.backendName}: stopVM`);
+        this._killAllProcesses(this.killSignal);
+        this._setDisconnected();
+        return {};
+    }
+
+    async mountPath(params) {
+        const { subpath, mountName } = params;
+        log(`${this.backendName} mountPath: ${mountName} -> ${subpath}`);
+        const check = validateSessionMount(subpath);
+        if (!check.valid) {
+            // throwした内容はアプリに{ success: false, error }で返る
+            throw new Error(`mountPath rejected: ${check.reason}`);
         }
-        log(`${this.backendName} configured:`, this.config);
+        if (check.offHome) {
+            log(`${this.backendName} mountPath: accepting off-home mount "${mountName || subpath}": ${check.hostPath}`);
+        }
+        this._updateSessionMount(params, check.hostPath);
+        return { guestPath: check.hostPath };
     }
 
     isRunning() {
@@ -1598,6 +1455,7 @@ class LocalBackend extends BackendBase {
         proc.on('exit', (exitCode, signal) => {
             log(`${this.backendName}: process ${id} exited: code=${exitCode}, signal=${signal}`);
             this.processes.delete(id);
+            this.sessionMounts.delete(id);
             this.emitEvent({ type: 'exit', id, exitCode, signal });
         });
 
@@ -1624,27 +1482,28 @@ class LocalBackend extends BackendBase {
     }
 
     /**
-     * Resolve command and prepare environment/args for spawning.
+     * Resolve the command and the session mounts for a spawn.
      * Returns null and emits error events if command not found.
-     * Builds a mount map to translate VM guest paths in args, env, and cwd.
      */
     _prepareSpawn(params) {
-        const { id, name, command, args, cwd, env,
-            sharedCwdPath, additionalMounts } = params;
+        const { id, name, command, additionalMounts } = params;
 
         log(`${this.backendName} spawn: id=${id}, name=${name}, command=${command}`);
 
-        const mountMap = buildMountMap(
-            additionalMounts, this.mountBinds
+        // Validated mount records: spawn-time entries win, rejected ones
+        // never contribute their mode or hide (Finding #1).
+        const mountRecords = buildMountRecords(
+            additionalMounts, this.mountBinds, this.mountOptions
         );
-        // Store for readFile() — last spawn wins (single-session in practice)
-        this.lastMountMap = mountMap;
+        const mountMap = hostPathMap(mountRecords);
+        const mounts = this.sessionMounts.get(name) || {};
+        Object.assign(mounts, mountRecords);
+        this.sessionMounts.set(name, mounts).set(id, mounts);
 
         if (Object.keys(mountMap).length > 0) {
             log(`${this.backendName} spawn: mountMap=${JSON.stringify(mountMap)}`);
         }
 
-        const workDir = resolveWorkDir(cwd, sharedCwdPath, mountMap);
         const resolved = resolveCommand(command, this.sdkBinaryPath);
 
         if (resolved.error) {
@@ -1662,12 +1521,22 @@ class LocalBackend extends BackendBase {
             id,
             name,
             actualCommand: resolved.command,
-            cleanArgs: cleanSpawnArgs(args || [], mountMap),
-            mergedEnv: this._applyOauthToken(
-                buildSpawnEnv(env, mountMap), params),
-            workDir,
+            mountRecords,
             mountMap,
         };
+    }
+
+    /**
+     * @brief 実行中のセッションに接続されたフォルダを、readFileの対象に反映する
+     * @param {object} params mountPathの引数 (modeが'off'なら接続の解除)
+     * @param {string} hostPath 検証済みのホストのパス
+     */
+    _updateSessionMount({ processId, subpath, mountName, mode, hide }, hostPath) {
+        const mounts = this.sessionMounts.get(processId);
+        if (!mounts) return;
+        const key = mountName || subpath;
+        if (mode === 'off') delete mounts[key];
+        else mounts[key] = { hostPath, mode, hide };
     }
 
     _killAllProcesses(killSignal) {
@@ -1686,6 +1555,7 @@ class LocalBackend extends BackendBase {
         this.guestConnected = false;
         // クライアントはspawnのたびに承認し直すので、停止後は持ち越さない
         this.approvedOauthToken = null;
+        this.sessionMounts.clear();
         this.emitEvent({ type: 'networkStatus', status: 'disconnected' });
     }
 
@@ -1716,32 +1586,20 @@ class LocalBackend extends BackendBase {
     }
 
     async readFile(params) {
-        const { filePath } = params;
+        const { processId, filePath, maxBytes } = params;
         log(`${this.backendName} readFile: ${filePath}`);
 
+        const mounts = this.sessionMounts.get(processId) || {};
         let resolved;
         if (filePath && filePath.startsWith('/sessions/')) {
-            resolved = translateGuestPath(
-                filePath, this.lastMountMap || {}
-            );
+            resolved = translateGuestPath(filePath, hostPathMap(mounts));
             if (!resolved) {
-                return { error: `Cannot translate guest path: ${filePath}` };
+                throw new Error(`Cannot translate guest path: ${filePath}`);
             }
-            log(`${this.backendName} readFile: translated ${filePath} -> ${resolved}`);
         } else {
             resolved = path.resolve(filePath);
         }
-
-        const home = os.homedir();
-        if (!resolved.startsWith(home + path.sep) && resolved !== home) {
-            return { error: 'Access denied: path outside home directory' };
-        }
-        try {
-            const content = fs.readFileSync(resolved, 'utf8');
-            return { content };
-        } catch (e) {
-            return { error: e.message };
-        }
+        return { content: readSessionFile(resolved, mounts, maxBytes) };
     }
 
     async installSdk(params) {
@@ -1805,59 +1663,25 @@ class LocalBackend extends BackendBase {
 
 class HostBackend extends LocalBackend {
     constructor(emitEvent) {
-        super(emitEvent, 'HostBackend');
-    }
-
-    async startVM(params) {
-        if (this.running) {
-            log('HostBackend: already running');
-            return {};
-        }
-
-        this.running = true;
-
-        // Simulate async guest connection
-        setTimeout(() => {
-            this.guestConnected = true;
-            this.emitEvent({
-                type: 'networkStatus',
-                status: 'connected',
-            });
-            log('HostBackend: guest connected');
-        }, 500);
-
-        return {};
-    }
-
-    async stopVM() {
-        log('HostBackend: stopVM');
-        this._killAllProcesses('SIGTERM');
-        this._setDisconnected();
-        return {};
+        super(emitEvent, 'HostBackend', 'SIGTERM');
     }
 
     async spawn(params) {
         const prepared = this._prepareSpawn(params);
         if (!prepared) return {};
 
-        const { id, actualCommand, cleanArgs, mergedEnv, workDir } = prepared;
+        // Translate VM guest paths in args, env, and cwd to host paths.
+        const { id, actualCommand, mountMap } = prepared;
+        const args = cleanSpawnArgs(params.args || [], mountMap);
+        const env = this._applyOauthToken(
+            buildSpawnEnv(params.env, mountMap), params);
+        const workDir = resolveWorkDir(params.cwd, mountMap);
 
-        log(`HostBackend spawn: command=${actualCommand}, args=${JSON.stringify(cleanArgs)}`);
+        log(`HostBackend spawn: command=${actualCommand}, args=${JSON.stringify(args)}`);
         log(`HostBackend spawn: cwd=${workDir}`);
 
-        this._spawnLocal(id, actualCommand, cleanArgs, workDir, mergedEnv);
+        this._spawnLocal(id, actualCommand, args, workDir, env);
         return {};
-    }
-
-    async mountPath(params) {
-        const { subpath } = params;
-        log(`HostBackend mountPath: ${subpath}`);
-        const check = validateSessionMount(subpath);
-        if (!check.valid) {
-            // throwした内容はアプリに{ success: false, error }で返る
-            throw new Error(`mountPath rejected: ${check.reason}`);
-        }
-        return { guestPath: check.hostPath };
     }
 }
 
@@ -1867,7 +1691,7 @@ class HostBackend extends LocalBackend {
 
 class BwrapBackend extends LocalBackend {
     constructor(emitEvent) {
-        super(emitEvent, 'BwrapBackend');
+        super(emitEvent, 'BwrapBackend', 'SIGKILL');
         this.mountBinds = new Map(); // mountName -> hostPath
         // mountName -> { mode, hide } as sent with mountPath()
         this.mountOptions = new Map();
@@ -1883,39 +1707,17 @@ class BwrapBackend extends LocalBackend {
         }
     }
 
-    async startVM(params) {
-        if (this.running) {
-            log('BwrapBackend: already running');
-            return {};
-        }
-
-        // bwrap is process-level sandboxing; no VM to start
-        this.running = true;
-        this.guestConnected = true;
-        this.emitEvent({
-            type: 'networkStatus',
-            status: 'connected',
-        });
-        log('BwrapBackend: started (sandbox ready)');
-        return {};
-    }
-
     async stopVM() {
-        log('BwrapBackend: stopVM');
-        this._killAllProcesses('SIGKILL');
         this.mountBinds.clear();
         this.mountOptions.clear();
-        this._setDisconnected();
-        return {};
+        return super.stopVM();
     }
 
     async spawn(params) {
         const prepared = this._prepareSpawn(params);
         if (!prepared) return {};
 
-        const { id, name, actualCommand } = prepared;
-        const { additionalMounts } = params;
-        const mountMap = this.lastMountMap || {};
+        const { id, name, actualCommand, mountRecords } = prepared;
 
         // Guest paths (/sessions/...) exist inside our bwrap sandbox,
         // so pass args and env through as-is (no guest->host translation).
@@ -1968,11 +1770,6 @@ class BwrapBackend extends LocalBackend {
         bwrapArgs.push('--dir', `/sessions/${name}`);
         bwrapArgs.push('--dir', sessionMnt);
 
-        // Validated mount records: spawn-time entries win, rejected ones
-        // never contribute their mode or hide (Finding #1).
-        const mountRecords = buildMountRecords(
-            additionalMounts, this.mountBinds, this.mountOptions
-        );
         for (const [mountName, rec] of Object.entries(mountRecords)) {
             try {
                 const st = fs.lstatSync(rec.hostPath);
@@ -2045,24 +1842,21 @@ class BwrapBackend extends LocalBackend {
     }
 
     async mountPath(params) {
-        const { subpath, mountName, mode, hide } = params;
-        log(`BwrapBackend mountPath: ${mountName} -> ${subpath}`);
-        const check = validateSessionMount(subpath);
-        if (!check.valid) {
-            // Thrown errors reach the app as { success: false, error }.
-            throw new Error(`mountPath rejected: ${check.reason}`);
-        }
-        const { hostPath } = check;
-        if (check.offHome) {
-            log(`BwrapBackend mountPath: accepting off-home mount "${mountName || subpath}": ${hostPath}`);
-        }
+        const result = await super.mountPath(params);
         // Store for --bind on next spawn, with the mode and protected
         // subpaths the app sent, so the bind is not left read-write and
         // unfiltered.
+        const { subpath, mountName, mode, hide } = params;
         const key = mountName || subpath;
-        this.mountBinds.set(key, hostPath);
-        this.mountOptions.set(key, { mode, hide });
-        return { guestPath: hostPath };
+        if (mode === 'off') {
+            // 接続の解除。次のspawnでbindしない
+            this.mountBinds.delete(key);
+            this.mountOptions.delete(key);
+        } else {
+            this.mountBinds.set(key, result.guestPath);
+            this.mountOptions.set(key, { mode, hide });
+        }
+        return result;
     }
 }
 
@@ -2121,9 +1915,29 @@ function guestShareSubpath(subpath) {
     return { subpath: path.relative('/', check.hostPath) };
 }
 
-class KvmBackend extends BackendBase {
+/**
+ * @brief アプリが配布するVHDXを、QEMUで使用するqcow2に変換する
+ * @param {string} vhdxPath 変換元
+ * @param {string} qcow2Path 変換先
+ * @param {string} label エラー文に出す対象の名前
+ * @param {number} [timeout] 上限 (ミリ秒)
+ */
+function convertVhdx(vhdxPath, qcow2Path, label, timeout = 300000) {
+    log(`KvmBackend: converting ${vhdxPath} to qcow2...`);
+    try {
+        execFileSync('qemu-img', [
+            'convert', '-f', 'vhdx', '-O', 'qcow2', vhdxPath, qcow2Path
+        ], { stdio: 'pipe', timeout });
+    } catch (e) {
+        logError(`KvmBackend: ${label} conversion failed:`, e.message);
+        throw new Error(`${label} conversion failed: ${e.message}`);
+    }
+    log(`KvmBackend: ${label} conversion complete`);
+}
+
+class KvmBackend {
     constructor(emitEvent) {
-        super(emitEvent);
+        this.emitEvent = emitEvent;
         this.config = { memoryMB: 8192, cpuCount: 4 };
         this.running = false;
         this.guestConnected = false;
@@ -2136,7 +1950,6 @@ class KvmBackend extends BackendBase {
         this.guestCid = null;
         this.guestReady = false;
         this.guestStarted = false; // startVMが完了したか
-        this._qmpAvailable = true;
         this._qmpClient = null;
         this.processes = new Map(); // id -> bridge connection state
         // Bounded so a QEMU that never answers QMP, or a guest that never
@@ -2147,7 +1960,6 @@ class KvmBackend extends BackendBase {
         this.qmpInitialDelay = 500;
         this.qmpRetryDelay = 500;
         this.guestWaitTimeout = 90000;
-        this.guestPollInterval = 1000;
         this.guestReadyInterval = 250;
         this._startupAbort = null;
     }
@@ -2187,7 +1999,7 @@ class KvmBackend extends BackendBase {
     }
 
     _throwIfStartupCancelled(startup) {
-        if (startup && startup.cancelled) {
+        if (startup.cancelled) {
             throw new Error('VM startup cancelled');
         }
     }
@@ -2206,7 +2018,7 @@ class KvmBackend extends BackendBase {
                 resolve();
             };
             const timer = setTimeout(finish, ms);
-            off = startup ? startup.onCancel(finish) : () => {};
+            off = startup.onCancel(finish);
         });
     }
 
@@ -2227,17 +2039,7 @@ class KvmBackend extends BackendBase {
         const vhdxPath = path.join(VM_BASE_DIR, 'rootfs.vhdx');
         const qcow2Path = path.join(VM_BASE_DIR, 'rootfs.qcow2');
         if (fs.existsSync(vhdxPath) && !fs.existsSync(qcow2Path)) {
-            log('KvmBackend: converting VHDX to qcow2...');
-            try {
-                execFileSync('qemu-img', [
-                    'convert', '-f', 'vhdx', '-O', 'qcow2',
-                    vhdxPath, qcow2Path
-                ], { stdio: 'pipe', timeout: 300000 });
-                log('KvmBackend: VHDX conversion complete');
-            } catch (e) {
-                logError('KvmBackend: VHDX conversion failed:', e.message);
-                throw new Error(`VHDX conversion failed: ${e.message}`);
-            }
+            convertVhdx(vhdxPath, qcow2Path, 'VHDX');
         }
 
         log('KvmBackend configured:', this.config);
@@ -2284,13 +2086,8 @@ class KvmBackend extends BackendBase {
     }
 
     async _startVMWithToken(params, startup) {
-        if (this.running) {
-            log('KvmBackend: already running');
-            return {};
-        }
         this._throwIfStartupCancelled(startup);
 
-        this.bundlePath = params.bundlePath || VM_BASE_DIR;
         const memoryGB = params.memoryGB ||
             Math.ceil(this.config.memoryMB / 1024);
         const cpuCount = this.config.cpuCount;
@@ -2304,24 +2101,12 @@ class KvmBackend extends BackendBase {
         // to bundlePath (~/.config/Claude/vm_bundles/claudevm.bundle/).
         // Convert VHDX to qcow2 if needed (the app downloads VHDX
         // format using the win32 manifest entries).
-        const bundleDir = this.bundlePath;
+        const bundleDir = params.bundlePath || VM_BASE_DIR;
         const vhdxPath = path.join(bundleDir, 'rootfs.vhdx');
         const qcow2Path = path.join(bundleDir, 'rootfs.qcow2');
         this._throwIfStartupCancelled(startup);
         if (fs.existsSync(vhdxPath) && !fs.existsSync(qcow2Path)) {
-            log('KvmBackend: converting rootfs.vhdx to qcow2...');
-            try {
-                execFileSync('qemu-img', [
-                    'convert', '-f', 'vhdx', '-O', 'qcow2',
-                    vhdxPath, qcow2Path
-                ], { stdio: 'pipe', timeout: 300000 });
-                log('KvmBackend: rootfs conversion complete');
-            } catch (e) {
-                logError('KvmBackend: rootfs conversion failed:',
-                    e.message);
-                throw new Error(
-                    `rootfs conversion failed: ${e.message}`);
-            }
+            convertVhdx(vhdxPath, qcow2Path, 'rootfs');
         }
 
         this._throwIfStartupCancelled(startup);
@@ -2438,16 +2223,9 @@ class KvmBackend extends BackendBase {
         const smolQcow2 = path.join(bundleDir, 'smol-bin.qcow2');
         this._throwIfStartupCancelled(startup);
         if (fs.existsSync(smolVhdx) && !fs.existsSync(smolQcow2)) {
-            log('KvmBackend: converting smol-bin.vhdx to qcow2...');
             try {
-                execFileSync('qemu-img', [
-                    'convert', '-f', 'vhdx', '-O', 'qcow2',
-                    smolVhdx, smolQcow2
-                ], { stdio: 'pipe', timeout: 60000 });
-                log('KvmBackend: smol-bin conversion complete');
-            } catch (e) {
-                logError('KvmBackend: smol-bin conversion failed:', e.message);
-            }
+                convertVhdx(smolVhdx, smolQcow2, 'smol-bin', 60000);
+            } catch (_) { /* 下で理由を返す */ }
         }
         const smolBinPath = findSmolBin();
         if (!smolBinPath) {
@@ -2516,9 +2294,7 @@ class KvmBackend extends BackendBase {
 
         // Connect to QMP monitor and send capabilities
         await this._connectQmp(startup);
-        if (startup.cancelled) {
-            throw new Error('VM startup cancelled');
-        }
+        this._throwIfStartupCancelled(startup);
 
         // Wait for guest sdk-daemon to connect via vsock bridge
         // (_waitForGuest starts both the bridge server and socat listener)
@@ -2625,11 +2401,7 @@ class KvmBackend extends BackendBase {
         }
     }
 
-    _connectQmp(startup) {
-        const token = startup || {
-            cancelled: false,
-            onCancel: () => () => {},
-        };
+    _connectQmp(token) {
         const timeout = this.qmpConnectTimeout;
         const start = Date.now();
 
@@ -2647,7 +2419,6 @@ class KvmBackend extends BackendBase {
                 clearTimeout(deadlineTimer);
                 offCancel();
                 if (!ok) {
-                    this._qmpAvailable = false;
                     if (current) {
                         const client = current;
                         current = null;
@@ -2699,7 +2470,6 @@ class KvmBackend extends BackendBase {
                         }
                         current = null;
                         this._qmpClient = client;
-                        this._qmpAvailable = true;
                         finish(true);
                     }
                 });
@@ -2870,11 +2640,7 @@ class KvmBackend extends BackendBase {
         for (const cb of pending.values()) cb({ error: { message } });
     }
 
-    async _waitForGuest(startup) {
-        const token = startup || {
-            cancelled: false,
-            onCancel: () => () => {},
-        };
+    async _waitForGuest(token) {
         if (token.cancelled) return;
 
         // Start the bridge Unix socket server, then start socat to listen on
@@ -2884,36 +2650,21 @@ class KvmBackend extends BackendBase {
 
         return new Promise((resolve) => {
             let settled = false;
-            let pollTimer = null;
-            let deadlineTimer = null;
             let offCancel = () => {};
 
             const finish = () => {
                 if (settled) return;
                 settled = true;
-                clearTimeout(pollTimer);
                 clearTimeout(deadlineTimer);
                 offCancel();
                 resolve();
             };
 
-            const checkGuest = () => {
-                if (settled) return;
-                if (this.guestConnected) {
-                    finish();
-                    return;
-                }
-                pollTimer = setTimeout(checkGuest, this.guestPollInterval);
-            };
-
-            bridgeReady.then(finish, finish);
-            pollTimer = setTimeout(checkGuest, this.guestPollInterval);
-            deadlineTimer = setTimeout(() => {
-                if (!settled) {
-                    logError('KvmBackend: guest readiness timeout');
-                }
+            const deadlineTimer = setTimeout(() => {
+                logError('KvmBackend: guest readiness timeout');
                 finish();
             }, this.guestWaitTimeout);
+            bridgeReady.then(finish);
             offCancel = token.onCancel(finish);
         });
     }
@@ -3028,6 +2779,27 @@ class KvmBackend extends BackendBase {
         });
     }
 
+    // シグナルで終了した場合、exitCodeはnullのままになる
+    _isQemuRunning() {
+        const qemu = this.qemuProcess;
+        return !!qemu && qemu.exitCode === null && qemu.signalCode === null;
+    }
+
+    // QEMUが終了するか、ms経過するまで待機する
+    _waitForQemuExit(ms) {
+        if (!this._isQemuRunning()) return Promise.resolve();
+        const qemu = this.qemuProcess;
+        return new Promise((resolve) => {
+            const finish = () => {
+                clearTimeout(timer);
+                qemu.removeListener('exit', finish);
+                resolve();
+            };
+            const timer = setTimeout(finish, ms);
+            qemu.once('exit', finish);
+        });
+    }
+
     async stopVM() {
         log('KvmBackend: stopVM');
         this.requestStop();
@@ -3040,24 +2812,15 @@ class KvmBackend extends BackendBase {
             log('KvmBackend: ACPI shutdown failed:', e.message);
         }
 
-        // 2. Wait 10s, then force quit via QMP
-        await new Promise((resolve) => {
-            const checkExit = () => {
-                if (!this.qemuProcess || this.qemuProcess.exitCode !== null) {
-                    resolve();
-                    return;
-                }
-                // Force quit after waiting
-                this._sendQmpCommand('quit').catch(() => {});
-                setTimeout(() => {
-                    resolve();
-                }, 3000);
-            };
-            setTimeout(checkExit, 10000);
-        });
+        // 2. Wait up to 10s for QEMU to exit, then force quit via QMP
+        await this._waitForQemuExit(10000);
+        if (this._isQemuRunning()) {
+            this._sendQmpCommand('quit').catch(() => {});
+            await this._waitForQemuExit(3000);
+        }
 
         // 3. SIGKILL if still running
-        if (this.qemuProcess && this.qemuProcess.exitCode === null) {
+        if (this._isQemuRunning()) {
             try {
                 this.qemuProcess.kill('SIGKILL');
                 log('KvmBackend: QEMU force killed');
@@ -3227,33 +2990,9 @@ class KvmBackend extends BackendBase {
     }
 
     async readFile(params) {
-        const { filePath } = params;
-        log(`KvmBackend readFile: ${filePath}`);
-
-        // ゲストが拒否したパスをホスト側で読み直さない
-        if (this.guestConnected) {
-            try {
-                return await this._forwardToGuest({
-                    method: 'readFile', params
-                });
-            } catch (e) {
-                log(`KvmBackend: guest readFile failed: ${e.message}`);
-                return { error: e.message };
-            }
-        }
-
-        // Fallback: read from host
-        const resolved = path.resolve(filePath);
-        const home = os.homedir();
-        if (!resolved.startsWith(home + path.sep) && resolved !== home) {
-            return { error: 'Access denied: path outside home directory' };
-        }
-        try {
-            const content = fs.readFileSync(resolved, 'utf8');
-            return { content };
-        } catch (e) {
-            return { error: e.message };
-        }
+        log(`KvmBackend readFile: ${params.filePath}`);
+        // ゲストが拒否した時や未接続の時に、ホスト側で読み直さない
+        return this._forwardToGuest({ method: 'readFile', params });
     }
 
     async installSdk(params) {
@@ -3318,35 +3057,6 @@ class KvmBackend extends BackendBase {
 // Backend Detection
 // ============================================================
 
-// Classify a failed `bwrap --ro-bind / / true` probe. Returns
-// { kind: 'userns' | 'unknown', stderr: string }.
-//
-// Ubuntu 24.04+ ships `apparmor_restrict_unprivileged_userns=1` by
-// default, which blocks bwrap from creating the user namespace it
-// needs. The probe then fails with EPERM or an AppArmor denial in
-// dmesg; bwrap's own stderr is usually "Creating new user namespace:
-// Operation not permitted" or similar. Matching these patterns lets
-// the daemon and the `--doctor` check emit a specific, actionable
-// diagnosis instead of a generic "bwrap not available" that masks
-// the real problem (issue #351).
-function classifyBwrapProbeError(e) {
-    const stderr = (e && e.stderr ? e.stderr.toString() : '')
-        + (e && e.stdout ? e.stdout.toString() : '');
-    const haystack = (e && e.message ? e.message : '') + '\n' + stderr;
-    const usernsPatterns = [
-        /user[ _-]?namespace/i,
-        /apparmor/i,
-        /operation not permitted/i,
-        /setting up (uid|gid) map/i,
-        /CLONE_NEW(USER|NS)/i,
-        /CAP_SYS_ADMIN/i,
-    ];
-    const kind = usernsPatterns.some((re) => re.test(haystack))
-        ? 'userns'
-        : 'unknown';
-    return { kind, stderr: stderr.trim() };
-}
-
 function detectBackend(emitEvent) {
     const override = BACKEND_OVERRIDE;
     if (override) {
@@ -3390,19 +3100,8 @@ function detectBackend(emitEvent) {
             } catch (_) { /* KVM not available, no hint needed */ }
             return new BwrapBackend(emitEvent);
         } catch (e) {
-            const { kind, stderr } = classifyBwrapProbeError(e);
-            if (kind === 'userns') {
-                logError(
-                    'bwrap is installed but cannot create a user '
-                    + 'namespace. This is common on Ubuntu 24.04+ where '
-                    + 'AppArmor blocks unprivileged user namespaces by '
-                    + 'default (apparmor_restrict_unprivileged_userns=1). '
-                    + 'See the "Cowork on AppArmor-blocked Systems" section '
-                    + 'in docs/TROUBLESHOOTING.md for the AppArmor profile '
-                    + 'fix.');
-            } else {
-                logError(`bwrap probe failed: ${e.message || '(no message)'}`);
-            }
+            logError(`bwrap probe failed: ${e.message || '(no message)'}`);
+            const stderr = e.stderr ? e.stderr.toString().trim() : '';
             if (stderr) {
                 logError(`bwrap stderr: ${stderr.slice(0, 500)}`);
             }
@@ -3466,7 +3165,6 @@ class VMManager {
                 resolveDone = resolvePromise;
             });
             const run = () => {
-                entry.started = true;
                 this._vmLifecycleActive = entry;
                 let result;
                 try {
@@ -3491,7 +3189,6 @@ class VMManager {
                 kind,
                 run,
                 done,
-                started: false,
                 cancelled: false,
                 cancel(error) {
                     if (entry.cancelled) return;
@@ -3506,7 +3203,6 @@ class VMManager {
             this._vmLifecycleBusy = true;
             run();
         });
-        entry.promise = promise;
         return promise;
     }
 
@@ -3609,12 +3305,7 @@ class VMManager {
         return {};
     }
 
-    // --- VM Lifecycle (delegate to backend) ---
-
-    async createVM(params) {
-        log(`createVM: bundle=${params.bundlePath}`);
-        return {};
-    }
+    // --- VM Lifecycle (serialized) ---
 
     async startVM(params) {
         return this._enqueueVMLifecycle(
@@ -3630,75 +3321,7 @@ class VMManager {
         return this._enqueueVMLifecycle('stop', () => this.backend.stopVM());
     }
 
-    isRunning() {
-        return this.backend.isRunning();
-    }
-
-    isGuestConnected() {
-        return this.backend.isGuestConnected();
-    }
-
-    // --- Process Management (delegate to backend) ---
-
-    async spawn(params) {
-        return this.backend.spawn(params);
-    }
-
-    async kill(params) {
-        return this.backend.kill(params);
-    }
-
-    async writeStdin(params) {
-        return this.backend.writeStdin(params);
-    }
-
-    isProcessRunning(params) {
-        return this.backend.isProcessRunning(params);
-    }
-
-    // --- File System (delegate to backend) ---
-
-    async mountPath(params) {
-        return this.backend.mountPath(params);
-    }
-
-    async readFile(params) {
-        return this.backend.readFile(params);
-    }
-
-    // --- SDK Management (delegate to backend) ---
-
-    async installSdk(params) {
-        return this.backend.installSdk(params);
-    }
-
-    // --- OAuth (delegate to backend) ---
-
-    async addApprovedOauthToken(params) {
-        return this.backend.addApprovedOauthToken(params);
-    }
-
-    // --- Guest requests, session disk, memory ---
-
-    async sendGuestResponse(params) {
-        return this.backend.sendGuestResponse(params);
-    }
-
-    async getSessionsDiskInfo(params) {
-        return this.backend.getSessionsDiskInfo(params);
-    }
-
-    async deleteSessionDirs(params) {
-        return this.backend.deleteSessionDirs(params);
-    }
-
-    async pruneSessionCaches(params) {
-        return this.backend.pruneSessionCaches(params);
-    }
-
-    getNetworkDrives() {
-        return { drives: [] };
-    }
+    // --- Memory ---
 
     getMemoryInfo() {
         let availableBytes = os.freemem();
@@ -3716,14 +3339,6 @@ class VMManager {
             freeBytes: os.freemem(),
             availableBytes,
         };
-    }
-
-    // --- Debug Logging ---
-
-    setDebugLogging(params) {
-        const { enabled } = params;
-        log(`setDebugLogging: ${enabled}`);
-        return {};
     }
 
     // --- Events (managed by VMManager, not backend) ---
@@ -3754,31 +3369,29 @@ class VMManager {
 
 const vm = new VMManager();
 
+// VMManagerが扱うもの以外は、backendを直接呼ぶ
 const METHODS = {
     configure: (params) => vm.configure(params),
-    createVM: (params) => vm.createVM(params),
     startVM: (params) => vm.startVM(params),
     stopVM: () => vm.stopVM(),
-    isRunning: () => vm.isRunning(),
-    isGuestConnected: () => vm.isGuestConnected(),
-    spawn: (params) => vm.spawn(params),
-    kill: (params) => vm.kill(params),
-    writeStdin: (params) => vm.writeStdin(params),
-    isProcessRunning: (params) => vm.isProcessRunning(params),
-    mountPath: (params) => vm.mountPath(params),
-    readFile: (params) => vm.readFile(params),
-    installSdk: (params) => vm.installSdk(params),
-    addApprovedOauthToken: (params) => vm.addApprovedOauthToken(params),
-    sendGuestResponse: (params) => vm.sendGuestResponse(params),
-    getSessionsDiskInfo: (params) => vm.getSessionsDiskInfo(params),
-    deleteSessionDirs: (params) => vm.deleteSessionDirs(params),
-    pruneSessionCaches: (params) => vm.pruneSessionCaches(params),
-    getNetworkDrives: () => vm.getNetworkDrives(),
+    isRunning: () => vm.backend.isRunning(),
+    isGuestConnected: () => vm.backend.isGuestConnected(),
+    spawn: (params) => vm.backend.spawn(params),
+    kill: (params) => vm.backend.kill(params),
+    writeStdin: (params) => vm.backend.writeStdin(params),
+    isProcessRunning: (params) => vm.backend.isProcessRunning(params),
+    mountPath: (params) => vm.backend.mountPath(params),
+    readFile: (params) => vm.backend.readFile(params),
+    installSdk: (params) => vm.backend.installSdk(params),
+    addApprovedOauthToken: (params) => vm.backend.addApprovedOauthToken(params),
+    sendGuestResponse: (params) => vm.backend.sendGuestResponse(params),
+    getSessionsDiskInfo: (params) => vm.backend.getSessionsDiskInfo(params),
+    deleteSessionDirs: (params) => vm.backend.deleteSessionDirs(params),
+    pruneSessionCaches: (params) => vm.backend.pruneSessionCaches(params),
+    getNetworkDrives: () => ({ drives: [] }),
     getMemoryInfo: () => vm.getMemoryInfo(),
-    runEdrExtension: () => {
-        throw new Error('handler not registered: runEdrExtension');
-    },
-    setDebugLogging: (params) => vm.setDebugLogging(params),
+    // 要求の内容はhandleRequestが記録するので、何もしない
+    setDebugLogging: () => ({}),
     subscribeEvents: (params, socket) => vm.subscribeEvents(socket),
 };
 
@@ -3933,7 +3546,6 @@ function startServer() {
         } catch (e) {
             // Non-fatal
         }
-        log(`Listening on ${SOCKET_PATH}`);
         console.log(`${LOG_PREFIX} Service started on ${SOCKET_PATH}`);
         logLifecycle('listening', SOCKET_PATH);
     });
@@ -3963,12 +3575,10 @@ function startServer() {
     });
     process.on('uncaughtException', (err) => {
         logLifecycle('uncaughtException', err);
-        logError('Uncaught exception:', err);
         shutdown();
     });
     process.on('unhandledRejection', (reason) => {
         logLifecycle('unhandledRejection', reason);
-        logError('Unhandled rejection:', reason);
     });
     process.on('exit', (code) => {
         logLifecycle('exit', `code=${code}`);
@@ -3979,49 +3589,27 @@ function startServer() {
 // Entry Point
 // ============================================================
 
-// Always clean up stale socket and start. The app's retry wrapper has a
-// 10s spawn cooldown (_lastSpawn) preventing duplicate daemon launches,
-// so a simple synchronous cleanup avoids the race condition where an
-// async connection test delays startup while the app is already retrying.
+// startServer() always removes a stale socket first. The app's retry
+// wrapper has a 10s spawn cooldown (_lastSpawn) preventing duplicate
+// daemon launches, so a simple synchronous cleanup avoids the race
+// condition where an async connection test delays startup while the app
+// is already retrying.
 if (require.main === module) {
     logLifecycle('startup', `pid=${process.pid} sock=${SOCKET_PATH}`);
-    cleanupSocket();
     startServer();
 }
 
 module.exports = {
-    FORBIDDEN_MOUNT_PATHS,
-    CRITICAL_MOUNTS,
     validateMountPath,
     loadBwrapMountsConfig,
-    buildDefaultBwrapArgs,
     mergeBwrapArgs,
-    classifyBwrapProbeError,
-    detectBackend,
-    resolveAppSubpath,
-    resolveHomeSubpath,
     translateGuestPath,
-    resolvePluginRoot,
-    splitToolList,
-    translateEmbeddedGuestPaths,
     cleanSpawnArgs,
-    findPrimaryMount,
     resolveWorkDir,
-    filterEnv,
-    buildBaseSpawnEnv,
-    isUnderHome,
-    resolveExistingPrefix,
-    resolveExistingPrefixWithFs,
     validateSessionMount,
-    parseMountMode,
     buildHideArgs,
-    buildMountMap,
     buildMountRecords,
-    revalidateHostMount,
     openMountFd,
-    detectBindFdSupport,
-    bwrapSupportsBindFd,
-    _resetBwrapBindFdCache,
     _setBwrapBindFdCache,
     buildSessionMountArgs,
     buildSpawnEnv,
@@ -4029,6 +3617,5 @@ module.exports = {
     BwrapBackend,
     KvmBackend,
     VMManager,
-    redactSecrets,
     handleRequest,
 };

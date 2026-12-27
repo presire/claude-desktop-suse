@@ -3,13 +3,12 @@
 # @brief パッチ処理で共通に使う関数と、パッチが効いたかの検証をまとめる
 #
 # メインプロセスのチャンク解決、検知用の仕掛け (tripwire)、
-# minify済み変数名の動的な抽出、複数のパッチが前提にする修正を提供する
+# パッチの効果判定を提供する
 # 実行するスクリプトではなく、パッチのスクリプトからsourceして使う
 #
 # 読み込み元 : build.sh (patches/app-asar.sh経由)、scripts/verify-patches.sh
 # 参照するグローバル変数 : project_root (ビルド時のみ)
-# 変更するグローバル変数 : electron_var、electron_var_re、patch_noop_declared、
-#                          _ANCHOR_Q、_PATCH_EFFECT_ALLOWLIST
+# 変更するグローバル変数 : patch_noop_declared、_ANCHOR_Q、_PATCH_EFFECT_ALLOWLIST
 #
 
 #
@@ -102,29 +101,9 @@ _resolve_main_js() {
 		return 0
 	fi
 
-	# チャンクが1つだけの形は、分割が始まった最初のリリースの構成
-	# index.jsと本体チャンク1つだけという並びになる
-	if (( ${#safe_chunks[@]} == 1 )); then
-		local chunk_path="$build_dir/${safe_chunks[0]}"
-		if [[ ! -f $chunk_path ]]; then
-			echo "_resolve_main_js: referenced chunk not" \
-				"found: $chunk_path" >&2
-			return 1
-		fi
-		if [[ ! -s $chunk_path ]]; then
-			echo "_resolve_main_js: zero-byte chunk:" \
-				"$chunk_path" >&2
-			return 1
-		fi
-
-		printf '%s\n' "$chunk_path"
-		return 0
-	fi
-
-	# Claude 1.44121.4で、起動用の小さなチャンクがもう1つ増えた
-	# (本体チャンクより先に読み込まれる)
-	# 内容を見る前に、参照先が全て実在し0バイトでないことを確認する
-	# そのうえでmenuBarEnabled設定を持つチャンクを本体とみなして選ぶ
+	# 参照先が全て実在し0バイトでないことを確認する
+	# 複数ある場合は起動用の小さなチャンクが本体より先に読み込まれるため、
+	# menuBarEnabled設定を持つチャンクを本体とみなして選ぶ
 	# ハッシュ、requireの順序、相対的なファイルサイズに依存しない選び方になる
 	local -a main_chunks=()
 	local chunk_name chunk_path
@@ -140,7 +119,7 @@ _resolve_main_js() {
 				"$chunk_path" >&2
 			return 1
 		fi
-		if LC_ALL=C grep -aqE \
+		if (( ${#safe_chunks[@]} == 1 )) || LC_ALL=C grep -aqE \
 			'menuBarEnabled:[[:space:]]*' "$chunk_path"; then
 			main_chunks+=("$chunk_path")
 		fi
@@ -293,6 +272,39 @@ _check_org_plugins_tripwire() {
 }
 
 #
+# @brief Claude Codeの検知用の仕掛け (tripwire) として、getHostPlatformが
+#        Linuxでlinux-arm64/linux-x64を返す分岐が残っているかを確認する
+# @param $1 メインプロセスのJavaScriptのパス
+# @stderr 見つからない場合の診断メッセージ
+# @return 0 = 見つかった、1 = 見つからない
+# @note 上流がこの分岐を外すと、Linux向けに同梱されたClaude Codeの
+#       バイナリを選べなくなるため、ビルドを止めて見直させる
+#
+_check_claude_code_tripwire() {
+	local main_js_path="${1:-}"
+
+	if [[ -z $main_js_path || ! -f $main_js_path ]]; then
+		echo '_check_claude_code_tripwire: main JS path is required' \
+			'and must exist' >&2
+		return 1
+	fi
+
+	local re='getHostPlatform\s*\(\s*\)\s*\{[^{}]*?'
+	re+="if\\s*\\(\\s*process\\s*\\.\\s*platform\\s*===\\s*${_ANCHOR_Q}linux${_ANCHOR_Q}\\s*\\)"
+	re+="\\s*return\\s+[\$\\w]+\\s*===\\s*${_ANCHOR_Q}arm64${_ANCHOR_Q}\\s*"
+	re+="\\?\\s*${_ANCHOR_Q}linux-arm64${_ANCHOR_Q}\\s*:\\s*${_ANCHOR_Q}linux-x64${_ANCHOR_Q}"
+	if ! LC_ALL=C grep -azqP -- "$re" "$main_js_path"; then
+		echo 'Tripwire (CC-1): the Linux branch of getHostPlatform' \
+			'(linux-arm64/linux-x64) is gone from the bundle —' \
+			'upstream may have removed or reshaped it. The bundled' \
+			'Claude Code binary would not be selected on Linux.' \
+			'Re-evaluate before shipping.' >&2
+		return 1
+	fi
+	return 0
+}
+
+#
 # @brief パッチ段階の前後で.vite/build配下のJavaScriptを比べ、
 #        変更または追加されたファイルがすべて構文として正しいかを確かめる
 # @param $1 snapshot = パッチ前のダイジェストを記録する、check = 検査する
@@ -303,7 +315,7 @@ _check_org_plugins_tripwire() {
 # @return 0 = 成功、1 = 解析できないファイルがある、2 = 引数や環境の誤り
 # @note 1つのチャンクに壊れたJavaScriptを差し込むと、Electronがそのチャンクを
 #       読み込むまで誰も気付かないため、ビルドの時点で止める
-#       判定にはfile-manager-source.cjsと同じacorn@8.19.0を使う
+#       判定にはacorn.cjsで読み込むacorn@8.19.0を使用する
 #
 _check_patched_js() {
 	local mode="${1:-}"
@@ -318,100 +330,12 @@ _check_patched_js() {
 		'app.asar.contents/.vite/build' "$state"
 }
 
-#
-# @brief minify済みバンドルからelectronモジュールの変数名を取り出す
-# @global main_js (参照のみ)
-# @global electron_var 取り出した変数名 (本関数で設定する)
-# @global electron_var_re sed/PCREで使えるよう$をエスケープした名前
-#                         (本関数で設定する)
-# @note 取り出せない場合は、project_rootに戻ってから終了コード1で終了する
-#
-extract_electron_variable() {
-	echo 'Extracting electron module variable name...'
-
-	electron_var=$(grep -oP '[$\w]+(?=\s*=\s*require\("electron"\))' \
-		"$main_js" | head -1)
-	if [[ -z $electron_var ]]; then
-		electron_var=$(grep -oP '(?<=new )[$\w]+(?=\.Tray\b)' \
-			"$main_js" | head -1)
-	fi
-	if [[ -z $electron_var ]]; then
-		echo 'Failed to extract electron variable name' >&2
-		cd "$project_root" || exit 1
-		exit 1
-	fi
-	electron_var_re="${electron_var//\$/\\$}"
-	echo "  Found electron variable: $electron_var"
-	_declare_patch_noop
-	echo '##############################################################'
-}
-
-#
-# @brief nativeThemeを誤った変数から参照している箇所をelectron変数に直す
-# @global main_js (参照のみ)
-# @global electron_var (参照のみ)
-# @global electron_var_re (参照のみ)
-# @note 直す箇所が無い場合は、何も変更しない処理として記録する
-#
-fix_native_theme_references() {
-	echo 'Fixing incorrect nativeTheme variable references...'
-
-	local wrong_refs
-	mapfile -t wrong_refs < <(
-		grep -oP '[$\w]+(?=\.nativeTheme)' "$main_js" \
-			| sort -u \
-			| grep -Fxv "$electron_var" || true
-	)
-
-	if (( ${#wrong_refs[@]} == 0 )); then
-		echo '  All nativeTheme references are correct'
-		_declare_patch_noop
-		echo '##############################################################'
-		return
-	fi
-
-	local ref ref_re
-	for ref in "${wrong_refs[@]}"; do
-		echo "  Replacing: $ref.nativeTheme -> $electron_var.nativeTheme"
-		ref_re="${ref//\$/\\$}"
-		sed -i -E \
-			"s/${ref_re}\.nativeTheme/${electron_var_re}.nativeTheme/g" \
-			"$main_js"
-	done
-	echo '##############################################################'
-}
-
 # minify済みのJavaScriptのアンカーに使うクォートの集合
 # 上流がminifierを入れ替え (Debian #820)、ほぼ全ての文字列リテラルを
 # バッククォートのテンプレートとして出力し直した
 # そのため半角二重引用符だけで書いたアンカーは、新しいバンドルに一致しない
 # アンカーの区切りは必ず_ANCHOR_Qで表す
 _ANCHOR_Q='[`"'"'"']'
-
-#
-# @brief アンカーがファイル内で一致する件数を数える
-# @param $1 対象のファイル
-# @param $2 検索するPCRE
-# @stdout 一致件数 (ファイルが無い、または読めない場合は0)
-# @return 常に0
-#
-_count_anchor_matches() {
-	local file="${1:-}"
-	local pattern="${2:-}"
-	local count
-
-	if [[ -z $file || -z $pattern || ! -f $file ]]; then
-		printf '0\n'
-		return 0
-	fi
-	count=$(grep -oP -- "$pattern" "$file" 2>/dev/null | wc -l)
-	count=$(printf '%s' "$count" | tr -d '[:space:]')
-	if [[ -z $count ]]; then
-		count=0
-	fi
-	printf '%s\n' "$count"
-	return 0
-}
 
 #
 # @brief アンカーがファイル内の1箇所だけに一致することを確認する
@@ -430,9 +354,12 @@ _assert_single_anchor_match() {
 	local file="${1:-}"
 	local pattern="${2:-}"
 	local label="${3:-anchor}"
-	local count
+	local count=0
 
-	count=$(_count_anchor_matches "$file" "$pattern")
+	if [[ -n $file && -n $pattern && -f $file ]]; then
+		count=$(grep -oP -- "$pattern" "$file" 2>/dev/null | wc -l)
+		count=${count//[[:space:]]/}
+	fi
 	if [[ $count -eq 1 ]]; then
 		return 0
 	fi
@@ -513,14 +440,7 @@ _check_patch_stage_idempotent() {
 # -gを付けるのは、Batsがsetup()からこのファイルをsourceするため
 # 単なるdeclareでは関数内のローカル配列になってしまう
 declare -gA _PATCH_EFFECT_ALLOWLIST=(
-	[extract_electron_variable]='records the minified electron identifier in globals only; writes no file'
-	[fix_native_theme_references]='20.3155.1 emits only the correct nativeTheme owner, so there is nothing to rewrite'
-	[patch_tray_menu_handler]='20.3155.1 already updates the Tray in place, making the DBus mutex and delay obsolete'
-	[patch_tray_inplace_update]='20.3155.1 already has the in-place setImage path this fast path would inject'
-	[patch_menu_bar_default]='20.3155.1 already defaults menuBarEnabled:!0 in its defaults map'
-	[patch_linux_claude_code]='20.3155.1 already maps linux-x64/linux-arm64 to the bundled Claude Code binary'
-	[patch_virtiofsd_probe]='the Windows-derived 20.3155.1 bundle contains no virtiofsd probe to un-gate'
-	[patch_config_write_merge]='20.3155.1 refuses degraded-load writes and re-merges on-disk mcpServers, so the legacy merge would revive servers deleted in Settings'
+	[patch_config_write_merge]='only checks that upstream still refuses degraded-load writes and re-merges on-disk mcpServers; writes no file'
 	[patch_pe_sidecar_linux_guard]='the Windows-derived 20.3155.1 bundle may ship without the GitHub builtin MCP sidecar, leaving no .exe spawn to guard'
 )
 

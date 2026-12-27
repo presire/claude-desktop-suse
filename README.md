@@ -26,13 +26,11 @@ This is a fork of [aaddrick/claude-desktop-debian](https://github.com/aaddrick/c
 | Core | Run on startup | Provides XDG Autostart integration for the "Run on startup" settings toggle. |
 | Core | In-place upgrade detection | When `zypper up` replaces `app.asar` while the app is running, Claude Desktop shows a "click to restart" notification.<br>This prevents v(N+1) HTML from running against v(N) IPC. |
 | Core | KDE Plasma Wayland launcher grouping | Sets `pkg.desktopName` inside the packaged `app.asar`, so KDE Plasma groups Claude Desktop windows under the installed `.desktop` file.<br>This fixes ungrouped taskbar entries on Wayland. |
-| Core | Tray icon theme switching | Uses a trailing-edge rebuild mutex and an in-place icon and context-menu update fast-path on `nativeTheme` changes.<br>This avoids the startup dark-icon latch and the KDE Plasma duplicate-SNI race when the theme changes. |
+| Core | Tray icon | Picks the tray glyph that matches dark or light panels (`CLAUDE_TRAY_USE_DARK_ICON` overrides it) and keeps the tray menu working on Linux. |
 | Core | MCP support | Full Model Context Protocol integration.<br>Servers deleted in Settings stay deleted, and `mcpServers` survive a failed config load.<br>Edit `~/.config/Claude/claude_desktop_config.json` by hand only while the app is closed. |
-| Core | Cowork mode | Pluggable isolation backends (bubblewrap or host) with auto-detection, daemon auto-respawn with cooldown, and a `{src, dst}` mount form for distinct host and sandbox paths.<br>Re-derived against the upstream "yukonSilver" VM refactor (Claude Desktop 1.13576+). |
-| Core | Diagnostics | Built-in health check via `claude-desktop --doctor`, covering the display server, sandbox permissions, MCP config, stale locks, IBus/GTK input-method routing, Cowork backend readiness, keyring and password-store detection, the AppArmor user-namespace profile, `NAME_MAX` for encrypted home directories, and recent Electron crash history. |
+| Core | Cowork mode | Pluggable isolation backends (bubblewrap, KVM, or host) with auto-detection, daemon auto-respawn with cooldown, and a `{src, dst}` mount form for distinct host and sandbox paths.<br>Re-derived against the upstream "yukonSilver" VM refactor (Claude Desktop 1.13576+). |
+| Core | Diagnostics | Built-in health check via `claude-desktop --doctor`, covering the display server, sandbox permissions, MCP config, stale locks, IBus/GTK input-method routing, Cowork backend readiness, password-store detection, file-manager entries, disk space, and recent Electron crash history. |
 | System integration | Global hotkey | `[Ctrl] + [Alt] + [Space]` works on X11 and on Wayland through XWayland.<br>The native Wayland route uses the XDG GlobalShortcuts portal. (`CLAUDE_USE_WAYLAND=1`) |
-| System integration | System tray | Provides tray integration with close-to-tray persistence. |
-| System integration | Desktop environment integration | Integrates Claude Desktop with the desktop environment. |
 | System integration | Quick Window patches | Applies Quick Window blur and visibility patches on KDE only, which avoids GNOME regressions. |
 | System integration | Keyring detection | Auto-detects the keyring (`--password-store`) for kwallet6 and gnome-libsecret. This fixes session persistence on KDE Plasma and other desktops where Electron's `safeStorage` was unavailable. |
 | System integration | GPU crash auto-recovery | If a previous launch died with a Chromium GPU FATAL, the next launch automatically uses safe GPU flags. Override with `CLAUDE_DISABLE_GPU=0`. |
@@ -42,7 +40,7 @@ This is a fork of [aaddrick/claude-desktop-debian](https://github.com/aaddrick/c
 | System integration | Log management | De-duplicates Electron output in `launcher.log` and caps it per session with `ELECTRON_LOG_CAP_BYTES` (default 20[MiB]). |
 | System integration | AppImage runtime | Builds the AppImage on the static type2 runtime with pinned, SHA-256-verified build tools.<br>`libfuse2` is not required. |
 | System integration | Electron baseline | Built on Electron 45, the major shipped in the Windows package. On native Wayland, the AppImage writes a hidden desktop entry so xdg-desktop-portal 1.20 or later accepts its app id for the GlobalShortcuts portal. |
-| Window behavior | Window chrome parity | Adds an F11 fullscreen toggle and an Alt-keyup-only menu bar trigger, so `[Alt] + [Shift]` and `[Alt] + [F4]` no longer toggle the menu bar by accident.<br>Also restores GNOME/X11 About-window rendering after upstream's `titleBarStyle` migration and suppresses X11 sloppy-focus raise-on-hover. |
+| Window behavior | Window chrome parity | Triggers the menu bar only on Alt keyup, so `[Alt] + [Shift]` and `[Alt] + [F4]` no longer toggle it by accident.<br>Also restores GNOME/X11 About-window rendering after upstream's `titleBarStyle` migration and suppresses X11 sloppy-focus raise-on-hover. |
 
 ### Screenshots
 
@@ -64,21 +62,18 @@ This is a fork of [aaddrick/claude-desktop-debian](https://github.com/aaddrick/c
 
 ### Building from Source
 
-See [docs/BUILDING.md](docs/BUILDING.md) for detailed build instructions, technical details, and manual update procedures.  
+See [docs/BUILDING.md](docs/BUILDING.md) for detailed build instructions and technical details.  
 
 #### Prerequisites
 
-Install the required packages before building:  
+Install Git before building:  
 
 ```bash
-sudo zypper install git gcc-c++ make
+sudo zypper install git
 ```
 
-> [!WARNING]  
-> The build checks for `python3` as a build tool by default; on SUSE, missing dependencies are installed via `zypper`.  
-> Python is not used to compile `node-pty`: terminal support is staged from a prebuilt Linux binary.  
-> If no suitable native binary is available for the target architecture, the build fails instead of producing a package without terminal support.  
-> See [docs/BUILDING.md](docs/BUILDING.md) for details.  
+Nothing is compiled: terminal support comes from a prebuilt `node-pty` Linux binary,  
+and the build fails when none is available for the target architecture.  
 
 #### Build and Install
 
@@ -100,7 +95,7 @@ cd claude-desktop-suse
 sudo zypper install ./claude-desktop-VERSION-ARCHITECTURE.rpm
 ```
 
-The build script automatically installs remaining dependencies (`p7zip`, `wget`, `icoutils`, `ImageMagick`, `rpm-build`) via zypper.  
+The build script automatically installs remaining dependencies (`p7zip`, `wget`, `icoutils`, `ImageMagick`, `unzip`, `rpm-build`) via zypper.  
 See [Node.js and asar](docs/BUILDING.md#nodejs-and-asar) for the Node.js requirement and how the build provides it.  
 
 ### Using Pre-built Releases
@@ -176,7 +171,7 @@ For additional troubleshooting, uninstallation instructions, and log locations, 
 
 ### Tested Distributions
 
-- openSUSE Leap 156+  
+- openSUSE Leap 16+  
 - openSUSE Tumbleweed  
 - SUSE Linux Enterprise 16+  
 

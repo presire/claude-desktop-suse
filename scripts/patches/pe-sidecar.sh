@@ -76,32 +76,20 @@ if (candidates.length > 1) {
 }
 
 const target = candidates[0];
-// 19.39161.7までは関数名の代入、20.3155.1からは無名関数の直接代入
-const exportRe = /exports\s*\.\s*connectGithubBuiltinMcp\s*=\s*(?:([\w$]+)\s*;|async\s+function\s*\([^)]*\)\s*\{\s*)/g;
+const exportRe = /exports\s*\.\s*connectGithubBuiltinMcp\s*=\s*async\s+function\s*\([^)]*\)\s*\{\s*/g;
 const exportsFound = [...target.text.matchAll(exportRe)];
 if (exportsFound.length !== 1) {
     console.error('ERROR: GitHub builtin MCP export (connectGithubBuiltinMcp) is ' +
         (exportsFound.length === 0 ? 'missing' : 'ambiguous (' + exportsFound.length + ' sites)'));
     process.exit(1);
 }
-const fnName = exportsFound[0][1];
-
 const guard = 'if(process.platform==="linux"&&!(process.env["CLAUDE_DESKTOP_GITHUB_MCP_BINARY"]' +
     '&&!require("electron").app.isPackaged))' +
     'throw new Error("[github-mcp] the bundled GitHub MCP server is a Windows executable ' +
     'and cannot run on Linux; disable the GitHub MCP server, or set ' +
     'CLAUDE_DESKTOP_GITHUB_MCP_BINARY to a Linux binary in an unpackaged build");';
 
-const heads = fnName === undefined ? exportsFound : [...target.text.matchAll(new RegExp(
-    '(async\\s+function\\s+' + fnName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') +
-    '\\s*\\([^)]*\\)\\s*\\{\\s*)', 'g'))];
-if (heads.length !== 1) {
-    console.error('ERROR: GitHub builtin MCP connect function (' + fnName + ') is ' +
-        (heads.length === 0 ? 'missing' : 'ambiguous (' + heads.length + ' sites)'));
-    process.exit(1);
-}
-
-const bodyStart = heads[0].index + heads[0][0].length;
+const bodyStart = exportsFound[0].index + exportsFound[0][0].length;
 const body = target.text.slice(bodyStart, bodyStart + guard.length + 20);
 if (body.startsWith(guard)) {
     console.log('  GitHub builtin MCP Linux guard already present');

@@ -21,20 +21,17 @@ claude_nupkg_sha256=''         # 実際に照合するSHA-256 (固定値か上�
 version=''                     # ビルドするClaude Desktopのバージョン
 release_tag=''                 # パッケージの版を分けるためのリリースタグ (例 : v1.3.2+claude1.1.799)
 build_format=''                # 出力形式 (rpm または appimage)
-cleanup_action='yes'           # [--cleanup]または[--no-cleanup]の指定内容
+cleanup_action='yes'           # [--clean]の指定内容 (yes または no)
 perform_cleanup=false          # 中間ファイルを消すかどうかの判定結果
-test_flags_mode=false          # [--test]で引数の解釈だけを確かめるモードか
-local_exe_path=''              # [--local-exe]で渡されたnupkgのパス
+test_flags_mode=false          # [--test-flags]で引数の解釈だけを確かめるモードか
+local_exe_path=''              # [--exe]で渡されたインストーラのパス
 source_dir=''                  # scriptsとassetsを読むリポジトリのルート
-node_pty_dir=''                # ビルド済みnode-ptyの置き場所 (npm installを省略する)
 original_user=''               # build.shを起動したユーザー名 (nvmとNodeの場所を調べるのに使う)
 original_home=''               # そのユーザーのHOME (同上)
 project_root=''                # 成果物を置くリポジトリのルート
 work_dir=''                    # ビルド途中のファイルを置く作業ディレクトリ
 app_staging_dir=''             # パッケージに詰める前のアプリのツリー
 chosen_electron_module_path='' # 採用したElectronモジュールのパス
-electron_var=''                # 展開先のElectronが使う変数の名前
-electron_var_re=''             # その変数を探すための正規表現
 asar_exec=''                   # asarコマンドの実行方法
 claude_extract_dir=''          # nupkgを展開したディレクトリ
 electron_resources_dest=''     # Electronのresourcesを置く先
@@ -44,7 +41,6 @@ install_prefix='/usr/lib'      # インストール先の接頭辞
 
 # パッケージのメタデータ (定数)
 readonly PACKAGE_NAME='claude-desktop'
-readonly MAINTAINER='Claude Desktop Linux Maintainers'
 readonly DESCRIPTION='Claude Desktop for Linux'
 # pgrepでコマンドラインを照合するための--classの値 (#779)
 # Chromiumがウィンドウに付けるクラス (下のSTARTUP_WM_CLASS) とは別物である
@@ -70,12 +66,6 @@ source "$script_dir/scripts/setup/download.sh"
 source "$script_dir/scripts/staging/electron.sh"
 # shellcheck source=scripts/staging/icons.sh
 source "$script_dir/scripts/staging/icons.sh"
-# shellcheck source=scripts/staging/locales.sh
-source "$script_dir/scripts/staging/locales.sh"
-# shellcheck source=scripts/staging/ssh-helpers.sh
-source "$script_dir/scripts/staging/ssh-helpers.sh"
-# shellcheck source=scripts/staging/cowork-resources.sh
-source "$script_dir/scripts/staging/cowork-resources.sh"
 # shellcheck source=scripts/patches/_common.sh
 source "$script_dir/scripts/patches/_common.sh"
 # shellcheck source=scripts/patches/app-asar.sh
@@ -86,20 +76,14 @@ source "$script_dir/scripts/patches/file-manager-entries.sh"
 source "$script_dir/scripts/patches/tray.sh"
 # shellcheck source=scripts/patches/quick-window.sh
 source "$script_dir/scripts/patches/quick-window.sh"
-# shellcheck source=scripts/patches/claude-code.sh
-source "$script_dir/scripts/patches/claude-code.sh"
 # shellcheck source=scripts/patches/cowork.sh
 source "$script_dir/scripts/patches/cowork.sh"
 # shellcheck source=scripts/patches/wco-shim.sh
 source "$script_dir/scripts/patches/wco-shim.sh"
 # shellcheck source=scripts/patches/config.sh
 source "$script_dir/scripts/patches/config.sh"
-# shellcheck source=scripts/patches/terminal-da-reply.sh
-source "$script_dir/scripts/patches/terminal-da-reply.sh"
 # shellcheck source=scripts/patches/exit-accelerator.sh
 source "$script_dir/scripts/patches/exit-accelerator.sh"
-# shellcheck source=scripts/patches/virtiofsd-probe.sh
-source "$script_dir/scripts/patches/virtiofsd-probe.sh"
 # shellcheck source=scripts/patches/updater.sh
 source "$script_dir/scripts/patches/updater.sh"
 # shellcheck source=scripts/patches/pe-sidecar.sh
@@ -114,7 +98,7 @@ source "$script_dir/scripts/patches/pe-sidecar.sh"
 #
 # @brief 選ばれた出力形式のパッケージ作成スクリプトを呼び、成果物をカレントに移す
 # @global build_format、architecture、version、work_dir、app_staging_dir (参照のみ)
-# @global STARTUP_WM_CLASS、PACKAGE_NAME、MAINTAINER、DESCRIPTION、install_prefix (参照のみ)
+# @global STARTUP_WM_CLASS、PACKAGE_NAME、DESCRIPTION、install_prefix、script_dir (参照のみ)
 # @global final_output_path (本関数で設定する)
 # @note 成果物は後片付けの前にカレントディレクトリへ移し、作業ディレクトリごと消えても残す
 #       見つからなかった場合は"Not Found"を入れ、次の手順で誤った案内を出さない
@@ -138,10 +122,9 @@ run_packaging() {
 		rpm)
 			# RPMはspecを解釈させるため、パッケージ作成スクリプトに任せる
 			echo "Calling RPM packaging script for $architecture..."
-			chmod +x "scripts/packaging/rpm.sh" || exit 1
-			if ! "scripts/packaging/rpm.sh" \
+			if ! bash "$script_dir/scripts/packaging/rpm.sh" \
 				"$version" "$architecture" "$work_dir" "$app_staging_dir" \
-				"$PACKAGE_NAME" "$MAINTAINER" "$DESCRIPTION" "$install_prefix"; then
+				"$PACKAGE_NAME" "$DESCRIPTION" "$install_prefix"; then
 				echo 'RPM packaging script failed.' >&2
 				exit 1
 			fi
@@ -161,8 +144,7 @@ run_packaging() {
 		appimage)
 			# AppImageはappimagetoolに任せ、出来た.desktopも一緒に残す
 			echo "Calling AppImage packaging script for $architecture..."
-			chmod +x "scripts/packaging/appimage.sh" || exit 1
-			if ! "scripts/packaging/appimage.sh" \
+			if ! bash "$script_dir/scripts/packaging/appimage.sh" \
 				"$version" "$architecture" "$work_dir" "$app_staging_dir" \
 				"$PACKAGE_NAME"; then
 				echo 'AppImage packaging script failed.' >&2
@@ -209,7 +191,7 @@ EOF
 #
 # @brief 中間ファイルを消す (消す指定がある場合だけ)
 # @global perform_cleanup、work_dir (参照のみ)
-# @note 消すかどうかは[--cleanup]と[--no-cleanup]の指定で決まる
+# @note 消すかどうかは[--clean]の指定で決まる
 #       消さない場合も、作業ディレクトリの場所だけは伝える
 #
 cleanup_build() {
@@ -260,13 +242,6 @@ print_next_steps() {
 				echo -e '      - Open Gear Lever'
 				echo -e "      - Drag and drop \033[1;36m$final_output_path\033[0m into Gear Lever"
 				echo -e "      - Click 'Integrate' to add it to your app menu"
-				# 更新情報を埋め込めるのは、リリース用にビルドした場合だけである
-				if [[ ${GITHUB_ACTIONS:-} == 'true' ]]; then
-					echo -e '\n   This AppImage includes embedded update information!'
-				else
-					echo -e '\n   This locally-built AppImage does not include update information.'
-					echo -e '   For automatic updates, download release versions: https://github.com/presire/claude-desktop-suse/releases'
-				fi
 			else
 				echo -e 'AppImage file not found. Cannot provide usage instructions.'
 			fi
@@ -284,7 +259,7 @@ print_next_steps() {
 # @brief 引数を解釈してから、取得、パッチ、ステージング、パッケージ作成を順に実行する
 # @param $@ コマンドライン引数
 # @note 段階ごとにコメントで区切ってある
-#       [--test]が指定された場合は、決まった設定だけを表示してビルドせずに終わる
+#       [--test-flags]が指定された場合は、決まった設定だけを表示してビルドせずに終わる
 #
 main() {
 	# 段階1: 準備
@@ -322,9 +297,7 @@ main() {
 	finalize_app_asar
 	stage_electron
 	process_icons
-	copy_ssh_helpers
-	copy_cowork_resources
-	copy_locale_files
+	copy_ion_dist
 
 	cd "$project_root" || exit 1 # 成果物をカレントに置くため、リポジトリのルートへ戻る
 

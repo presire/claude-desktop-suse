@@ -26,13 +26,11 @@
 | スタートアップ起動 | [起動時に実行]設定トグルをXDG自動起動に連携する。 |
 | インプレースアップグレード検知 | 起動中に`zypper up`が`app.asar`を置き換えた場合、[クリックして再起動]通知を表示する。<br>新旧バージョンの画面と本体が混在して誤動作するのを防ぐ。 |
 | KDE Plasma Waylandランチャーグルーピング | パッケージされた`app.asar`内にpkg.desktopNameを設定し、KDE PlasmaがClaude Desktopのウィンドウをインストール済みの.desktopファイルと同じグループにまとめる。(Waylandのタスクバーで分離表示される問題を修正) |
-| トレイアイコンのテーマ切替 | nativeThemeの更新時に、トレーリングエッジ方式の再構築ミューテックスと、アイコンおよびコンテキストメニューをインプレースで更新する高速パスを使う。<br>起動時にダークテーマ用アイコンが黒いまま固着する問題と、KDE Plasmaの重複SNI登録レースを回避する。 |
+| トレイアイコン | パネルの明暗に合うトレイアイコンを選び (`CLAUDE_TRAY_USE_DARK_ICON`で上書き可能)、Linuxでトレイメニューが使用できる状態を保つ。 |
 | MCP (Model Context Protocol) サポート | MCPを完全に統合する。<br>設定画面で削除したサーバは削除されたまま保持され、設定の読み込みに失敗してもmcpServersは失われない。<br>`claude_desktop_config.json`を手動で編集する場合は、アプリケーションを終了してから行う。<br><br>設定ファイルの場所: `~/.config/Claude/claude_desktop_config.json` |
-| Coworkモード | プラガブルな分離バックエンド (bubblewrap / host)と自動検出、クールダウン付きのデーモン自動再起動、ホストとサンドボックスで異なるパスをマウントする{src, dst}形式に対応する。<br><br>Claude Desktop 1.13576以降のCowork VM関連コードの変更に合わせて、Linux向けパッチを作成し直している。 |
-| 診断機能 | `claude-desktop --doctor`による包括的なヘルスチェックを実行する。<br>ディスプレイサーバ、サンドボックス権限、MCP設定、残留ロック、IBus/GTK入力メソッド経路、Coworkバックエンドの状態、キーリング / パスワードストア検出、AppArmorのユーザ名前空間プロファイル、暗号化ホームのNAME_MAX、直近のElectronクラッシュ履歴を確認する。 |
+| Coworkモード | プラガブルな分離バックエンド (bubblewrap / KVM / host) と自動検出、クールダウン付きのデーモン自動再起動、ホストとサンドボックスで異なるパスをマウントする{src, dst}形式に対応する。<br><br>Claude Desktop 1.13576以降のCowork VM関連コードの変更に合わせて、Linux向けパッチを作成し直している。 |
+| 診断機能 | `claude-desktop --doctor`によるヘルスチェックを実行する。<br>ディスプレイサーバ、サンドボックス権限、MCP設定、残留ロック、IBus/GTK入力メソッド経路、Coworkバックエンドの状態、パスワードストア検出、ファイルマネージャー項目、ディスク空き容量、直近のElectronクラッシュ履歴を確認する。 |
 | グローバルホットキー | `[Ctrl] + [Alt] + [Space]`で呼び出せる。<br>X11およびWayland (XWayland経由) で動作し、ネイティブWaylandではXDG GlobalShortcutsポータルを使用する。(`CLAUDE_USE_WAYLAND=1`) |
-| システムトレイ統合 | ウィンドウを閉じても、トレイに常駐する。 |
-| デスクトップ環境統合 | デスクトップ環境との統合を提供する。 |
 | Quick Windowのフォーカス喪失 / 表示状態パッチ | KDE限定で適用し、GNOMEでの回帰を回避する。 |
 | キーリング自動検出 | --password-storeによりkwallet6 / gnome-libsecretを検出する。<br>ElectronのsafeStorageが利用できなかったKDE Plasma等のデスクトップで、セッション永続化を修正する。 |
 | GPUクラッシュ自動復旧 | 前回起動がChromium GPU FATALで終了していた場合、次回起動時に安全なGPUフラグを自動適用する。(`CLAUDE_DISABLE_GPU=0`で上書き可能) |
@@ -42,7 +40,7 @@
 | ログの重複排除と上限 | `launcher.log`へのElectron出力を重複圧縮して、1セッションあたりの上限を設定する。(ELECTRON_LOG_CAP_BYTES、デフォルト20[MiB]) |
 | AppImageのランタイム | 静的リンクのtype2ランタイムと、SHA-256で固定したビルドツールで生成する。<br>libfuse2パッケージは不要。 |
 | Electron 45ベース | Windowsパッケージに同梱されるものと同じElectron 45でビルドする。<br>ネイティブWaylandでは、AppImageが非表示のデスクトップエントリを書き、xdg-desktop-portal 1.20以降でもGlobalShortcutsポータルのアプリID登録が通るようにする。 |
-| ウィンドウ周りの互換性 | `[F11]`キーでフルスクリーンを切り替える。<br>メニューバーは、`[Alt]`キーを離した時のみ反応するため、`[Alt] + [Shift]`や`[Alt] + [F4]`で誤って切り替わらない。<br>上流のtitleBarStyle移行後もGNOME/X11でAboutウィンドウを描画できる。<br>X11のスロッピーフォーカス環境では、マウスを重ねただけでウィンドウが前面に出る動作を抑制する。 |
+| ウィンドウ周りの互換性 | メニューバーは`[Alt]`キーを離した時のみ反応するため、`[Alt] + [Shift]`や`[Alt] + [F4]`で誤って切り替わらない。<br>上流のtitleBarStyle移行後もGNOME/X11でAboutウィンドウを描画できる。<br>X11のスロッピーフォーカス環境では、マウスを重ねただけでウィンドウが前面に出る動作を抑制する。 |
 
 ### スクリーンショット
 
@@ -62,24 +60,18 @@
 
 ### ソースコードからのビルド
 
-詳細なビルド手順、技術的な詳細、手動アップデート方法については、[docs/BUILDING_JP.md](docs/BUILDING_JP.md)を参照してください。  
+詳細なビルド手順と技術的な詳細については、[docs/BUILDING_JP.md](docs/BUILDING_JP.md)を参照してください。  
 
 #### 前提条件
 
-ビルド前に必要なパッケージをインストールしてください:  
+ビルド前にGitをインストールしてください:  
 
 ```bash
-sudo zypper install git gcc-c++ make
+sudo zypper install git
 ```
 
-> [!WARNING]  
-> ビルドでは既定でビルドツールとして`python3`の有無を確認して、SUSEでは不足している依存関係を`zypper`で自動インストールします。  
-> 
-> `node-pty`のコンパイルにPythonは使用しません。  
-> ターミナル機能はプリビルドのLinuxバイナリから配置します。  
-> 
-> 対象アーキテクチャに適したネイティブバイナリがない場合、ターミナル機能なしのパッケージを作成せず、ビルドは失敗します。  
-> 詳細は、[docs/BUILDING_JP.md](docs/BUILDING_JP.md)を参照してください。  
+コンパイルは行いません。ターミナル機能はプリビルドの`node-pty` Linuxバイナリから配置します。  
+対象アーキテクチャ向けのバイナリがない場合、ビルドは失敗します。  
 
 #### ビルドとインストール
 
@@ -101,8 +93,8 @@ cd claude-desktop-suse
 sudo zypper install ./claude-desktop-VERSION-ARCHITECTURE.rpm
 ```
 
-ビルドスクリプトが残りの依存関係 (p7zip, wget, icoutils, ImageMagick, rpm-build) を`zypper`経由で自動インストールします。  
-Node.jsの要件とビルド時の用意方法については、[Node.jsとasar](docs/BUILDING.md#nodejs-and-asar)を参照してください。  
+ビルドスクリプトが残りの依存関係 (p7zip、wget、icoutils、ImageMagick、unzip、rpm-build) を`zypper`経由で自動インストールします。  
+Node.jsの要件とビルド時の用意方法については、[Node.jsとasar](docs/BUILDING_JP.md#nodejsとasar)を参照してください。  
 
 ### ビルド済みリリースの利用
 

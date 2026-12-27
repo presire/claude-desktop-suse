@@ -1,10 +1,4 @@
 name: Artifact Tests
-run-name: |
-  Artifact tests: ${{
-    github.event_name == 'pull_request' && format('PR #{0} - {1}', github.event.pull_request.number, github.event.pull_request.title) ||
-    github.event_name == 'push' && format('Push to {0}', github.ref_name) ||
-    format('{0} triggered by @{1}', github.event_name, github.actor)
-  }}
 
 on:
   push:
@@ -36,13 +30,9 @@ env:
   # validators turn any SKIP into a non-zero exit under this flag, so a
   # missing device or tool cannot leave the job green.
   ARTIFACT_FAIL_ON_SKIP: "1"
-  # Claude Desktop release this workflow builds (D-005). Bump it
-  # together with CLAUDE_PINNED_VERSION and both SHA-256 values in
-  # scripts/setup/detect-host.sh.
-  CLAUDE_DESKTOP_VERSION: "20.3155.1"
 
-# Container jobs default to `sh -e`; the validators and the guards below
-# use bash arrays, [[ ]], and pipefail semantics.
+# Container jobs default to `sh -e`; the steps below use bash features
+# and pipefail semantics.
 defaults:
   run:
     shell: bash
@@ -66,27 +56,10 @@ jobs:
           zypper --non-interactive install -y --no-recommends \
             git-core tar gzip xz curl ca-certificates zstd \
             p7zip wget icoutils ImageMagick rpm-build \
-            make gcc gcc-c++ python3 unzip findutils file which
+            unzip findutils file which
 
       - name: Checkout repository
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-
-      # CI builds exactly CLAUDE_DESKTOP_VERSION. Its SHA-256 lives only
-      # in scripts/setup/detect-host.sh, so the two versions must agree;
-      # a pin bump that misses either file fails here instead of building
-      # an unverified release.
-      - name: Check CI Claude version against the build pin
-        run: |
-          pinned=$(grep -oP "^CLAUDE_PINNED_VERSION='\K[^']+" scripts/setup/detect-host.sh)
-          if [[ -z $pinned ]]; then
-            echo "::error::CLAUDE_PINNED_VERSION not found in scripts/setup/detect-host.sh"
-            exit 1
-          fi
-          if [[ $CLAUDE_DESKTOP_VERSION != "$pinned" ]]; then
-            echo "::error::Workflow pins Claude $CLAUDE_DESKTOP_VERSION but scripts/setup/detect-host.sh pins $pinned"
-            exit 1
-          fi
-          echo "Building pinned Claude $CLAUDE_DESKTOP_VERSION"
 
       # The Electron zip and the npm packages are the expensive,
       # deterministic downloads. build.sh wipes build/ for each format, so
@@ -107,28 +80,10 @@ jobs:
       # packages are moved to the repository root. Root is allowed here
       # because GitHub sets GITHUB_ACTIONS (check_system_requirements).
       - name: Build rpm
-        run: |
-          chmod +x build.sh
-          bash build.sh --build rpm --clean no \
-            --claude-version "$CLAUDE_DESKTOP_VERSION"
+        run: bash build.sh --build rpm --clean no
 
       - name: Build AppImage
-        run: |
-          bash build.sh --build appimage --clean no \
-            --claude-version "$CLAUDE_DESKTOP_VERSION"
-
-      - name: List build outputs
-        run: |
-          shopt -s nullglob
-          outputs=(
-            claude-desktop-*.rpm
-            claude-desktop-*.AppImage
-          )
-          if (( ${#outputs[@]} == 0 )); then
-            echo '::error::build.sh produced no package artifact'
-            exit 1
-          fi
-          ls -l "${outputs[@]}"
+        run: bash build.sh --build appimage --clean no
 
       - name: Upload rpm
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -146,7 +101,7 @@ jobs:
           if-no-files-found: error
           retention-days: 5
 
-  # The rpm suite installs and removes the package and creates a throwaway unprivileged user,
+  # The rpm suite installs the package and creates a throwaway unprivileged user,
   # so it owns a disposable container.
   # It must run as root: rpm -ivh writes /usr/lib, the payload mode checks read root ownership,
   # and the smoke test drops privileges itself.
@@ -200,38 +155,14 @@ jobs:
       # install time (the validator installs with --nodeps).
       - name: Install capabilities declared by the rpm
         run: |
-          shopt -s nullglob
-          rpms=(artifacts/*.rpm)
-          if (( ${#rpms[@]} == 0 )); then
-            echo '::error::no .rpm artifact was downloaded for validation'
-            exit 1
-          fi
-          mapfile -t caps < <(
-            rpm -qpR "${rpms[@]}" \
-              | sed -e 's/[[:space:]]*[<>=].*$//' \
-              | grep -v -e '^rpmlib(' -e '^config(' -e '^/' -e '^$' \
-              | sort -u \
-              || true
-          )
-          if (( ${#caps[@]} == 0 )); then
-            echo 'The rpm declares no package capabilities.'
-            exit 0
-          fi
-          printf 'Installing rpm capabilities: %s\n' "${caps[*]}"
-          if ! zypper --non-interactive install -y --no-recommends "${caps[@]}"; then
-            echo '::error::could not install the rpm capabilities'
-            exit 1
+          mapfile -t caps < <(rpm -qpR artifacts/*.rpm \
+            | awk '!/^(rpmlib\(|config\(|\/)/ {print $1}' | sort -u)
+          if (( ${#caps[@]} > 0 )); then
+            zypper --non-interactive install -y --no-recommends "${caps[@]}"
           fi
 
       - name: Validate rpm artifact
-        run: |
-          shopt -s nullglob
-          rpms=(artifacts/*.rpm)
-          if (( ${#rpms[@]} == 0 )); then
-            echo '::error::no .rpm artifact was downloaded for validation'
-            exit 1
-          fi
-          bash tests/test-artifact-rpm.sh artifacts
+        run: bash tests/test-artifact-rpm.sh artifacts
 
   # The AppImage suite needs /dev/fuse plus SYS_ADMIN for the mount check,
   # an unconfined profile, and more /dev/shm than the container default (Chromium 152's font service exhausts 64 MiB),
@@ -283,12 +214,6 @@ jobs:
 
       - name: Validate AppImage artifact
         run: |
-          shopt -s nullglob
-          appimages=(artifacts/*.AppImage)
-          if (( ${#appimages[@]} == 0 )); then
-            echo '::error::no .AppImage artifact was downloaded for validation'
-            exit 1
-          fi
           # Chromium refuses to start as root without --no-sandbox, while
           # the launcher only adds that flag when user namespaces are
           # blocked. Run the suite as an unprivileged user so the launch

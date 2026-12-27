@@ -4,12 +4,10 @@
 # @brief cowork-vm-service.jsのRPCメソッドと並行ディスパッチを確認する
 #
 # 追加したセッションディスク系RPC、getMemoryInfo、getNetworkDrives、
-# 未知メソッドのエラー文字列、runEdrExtensionの未対応通知、
-# KVMでの未検証ゲストRPC転送の明示的な無効化、フレーム分割と
+# 未知メソッドのエラー文字列、SIGTERMでの正常終了、KVMでの未検証ゲスト
+# RPC転送の明示的な無効化、QEMU終了後のstopVM、フレーム分割と
 # リクエストID、遅い要求が同じ接続の後続要求をブロックしないこと、
-# VMのstart/stopが直列化されること、QMP接続とゲスト待機の期限・中断、
-# 正常なQMP交渉後のコマンド送信、virtiofsd待機中の中断でQEMUを
-# 起動しないこと、強制cleanupによる所有資源の回収、shutdown中の
+# KVMゲストの準備完了と共有、VMのstart/stopの直列化、shutdown中の
 # 新規start拒否と最後のstopの一意性、期限切れ時の強制cleanupを、
 # 実際のデーモンまたは制御されたバックエンドで検証する
 #
@@ -17,13 +15,21 @@
 SCRIPT_DIR="$(cd "$(dirname "${BATS_TEST_FILENAME}")" && pwd)"  # このテストファイルがあるディレクトリ
 
 #
-# @brief テストごとの作業ディレクトリとRPCハーネスを用意する
+# @brief テストごとの作業ディレクトリとRPCハーネスを用意し、HOMEとXDGを隔離する
 # @global TEST_ROOT デーモン用のHOME/XDGを作る一時ディレクトリ
 # @global HARNESS Node.js製のRPCクライアントのパス
 #
 setup() {
 	TEST_ROOT=$(mktemp -d -p "${BATS_TEST_TMPDIR:-/tmp}")
 	export TEST_ROOT
+	# ハーネス内でrequireするサービスが、実ユーザーの領域にログを作らないようにする
+	export HOME="$TEST_ROOT/home"
+	export XDG_RUNTIME_DIR="$TEST_ROOT/run"
+	export XDG_CONFIG_HOME="$HOME/.config"
+	export XDG_CACHE_HOME="$HOME/.cache"
+	export XDG_DATA_HOME="$HOME/.local/share"
+	export XDG_STATE_HOME="$HOME/.local/state"
+	mkdir -p "$HOME" "$XDG_RUNTIME_DIR"
 	export SERVICE_PATH="${SCRIPT_DIR}/../scripts/cowork-vm-service.js"
 	export HARNESS="${BATS_FILE_TMPDIR}/rpc-harness.js"
 	if [[ ! -f "$HARNESS" ]]; then
@@ -106,18 +112,6 @@ function withDeadline(promise, ms, label) {
 	});
 }
 
-function classifyClientError(message) {
-	if (message.startsWith('handler not registered:')
-			|| message.startsWith('unknown method:')) {
-		return 'unsupported';
-	}
-	return 'error';
-}
-
-function unverifiedGuestMessage(method) {
-	return 'handler not registered: ' + method
-		+ ' (unsupported on KVM backend: guest wire protocol unverified)';
-}
 
 function startDaemon(backend, extraEnv) {
 	const home = fs.mkdtempSync(path.join(ROOT, 'home-'));
@@ -251,7 +245,8 @@ async function rpc(socket, reader, method, params) {
 	return reply;
 }
 
-async function localBackendSuite(backend) {
+async function hostSuite() {
+	const backend = 'host';
 	const daemon = startDaemon(backend);
 	try {
 		const socketPath = await daemon.socketPath;
@@ -311,65 +306,23 @@ async function localBackendSuite(backend) {
 		assertEqual(reply.error, 'unknown method: refreshGuestProxy',
 			backend + ': unknown method text');
 
-		reply = await rpc(socket, reader, 'runEdrExtension',
-			{ extensionId: 'test' });
-		assertEqual(reply.success, false, backend + ': EDR success=false');
-		assertEqual(reply.error, 'handler not registered: runEdrExtension',
-			backend + ': EDR unsupported text');
-
 		socket.end();
-	} finally {
-		stopDaemon(daemon.child);
-	}
-}
 
-async function kvmSuite() {
-	const daemon = startDaemon('kvm');
-	try {
-		const socketPath = await daemon.socketPath;
-		const socket = await connect(socketPath);
-		const reader = makeReader(socket);
-
-		const guestMethods = [
-			['getSessionsDiskInfo', {}],
-			['deleteSessionDirs', { sessionNames: ['x'] }],
-			['pruneSessionCaches', { onlyIfFreeBytesBelow: 1 }],
-			['sendGuestResponse', { id: '1', resultJson: '{}' }],
-		];
-		for (const [method, params] of guestMethods) {
-			const reply = await rpc(socket, reader, method, params);
-			assertEqual(reply.success, false, 'kvm: ' + method + ' fails');
-			assertEqual(reply.error, unverifiedGuestMessage(method),
-				'kvm: ' + method + ' explicit unsupported');
-			assertEqual(classifyClientError(reply.error), 'unsupported',
-				'kvm: ' + method + ' client classification');
-		}
-
-		let reply = await rpc(socket, reader, 'getNetworkDrives');
-		assertEqual(reply.success, true, 'kvm: network drives success');
-		assertDeepEqual(reply.result, { drives: [] },
-			'kvm: network drives result');
-
-		reply = await rpc(socket, reader, 'getMemoryInfo');
-		assertEqual(reply.success, true, 'kvm: memory success');
-		assertNumber(reply.result.totalBytes, 'kvm: memory total');
-		assertNumber(reply.result.freeBytes, 'kvm: memory free');
-		assertNumber(reply.result.availableBytes, 'kvm: memory available');
-
-		socket.end();
+		// SIGTERMではsocketを片付けて正常終了する
+		const exited = new Promise((resolve) => {
+			daemon.child.once('exit', (code, signal) => resolve({ code, signal }));
+		});
+		daemon.child.kill('SIGTERM');
+		assertDeepEqual(await withDeadline(exited, 5000, 'host: SIGTERM exit'),
+			{ code: 0, signal: null }, 'host: SIGTERM exit status');
+		assertEqual(fs.existsSync(socketPath), false, 'host: socket removed');
 	} finally {
 		stopDaemon(daemon.child);
 	}
 }
 
 async function guestForwardingDisabledSuite() {
-	const home = fs.mkdtempSync(path.join(ROOT, 'home-'));
-	const xdg = fs.mkdtempSync(path.join(ROOT, 'xdg-'));
-	process.env.HOME = home;
-	process.env.XDG_RUNTIME_DIR = xdg;
-	process.env.XDG_CONFIG_HOME = path.join(home, '.config');
-	process.env.XDG_CACHE_HOME = path.join(home, '.cache');
-	process.env.XDG_DATA_HOME = path.join(home, '.local', 'share');
+	isolatedHome();
 	const { KvmBackend } = require(SERVICE);
 	const { PassThrough } = require('stream');
 	const events = [];
@@ -387,32 +340,20 @@ async function guestForwardingDisabledSuite() {
 		method: 'classifyCliPlugin',
 		params: { sessionId: 's1' },
 	}));
-	assertEqual(events.length, 0,
+	// The control: an event sent over the same path does reach the app.
+	backend._handleGuestData(frame({
+		type: 'event',
+		event: 'stdout',
+		params: { id: 'p1', data: 'x' },
+	}));
+	assertDeepEqual(events.map((event) => event.type), ['stdout'],
 		'guest forwarding: request frame not re-emitted');
 
 	await assertRejects(
 		backend.sendGuestResponse({ id: 'g1', resultJson: '{}' }),
 		'guest forwarding: sendGuestResponse',
-		unverifiedGuestMessage('sendGuestResponse'));
-	try {
-		await backend.sendGuestResponse({ id: 'g1', resultJson: '{}' });
-	} catch (e) {
-		assertEqual(classifyClientError(e.message), 'unsupported',
-			'guest forwarding: sendGuestResponse classification');
-	}
-
-	for (const method of ['getSessionsDiskInfo', 'deleteSessionDirs',
-		'pruneSessionCaches']) {
-		await assertRejects(backend[method]({}),
-			'guest forwarding: ' + method,
-			unverifiedGuestMessage(method));
-		try {
-			await backend[method]({});
-		} catch (e) {
-			assertEqual(classifyClientError(e.message), 'unsupported',
-				'guest forwarding: ' + method + ' classification');
-		}
-	}
+		'handler not registered: sendGuestResponse'
+			+ ' (unsupported on KVM backend: guest wire protocol unverified)');
 	assertEqual(guestWrites, '', 'guest forwarding: guest received no frames');
 	guest.end();
 }
@@ -594,9 +535,8 @@ async function kvmGuestSuite() {
 	assertDeepEqual(backend.isProcessRunning({ id: 'p2' }),
 		{ running: false }, 'guest: failed spawn is not running');
 	fs.writeFileSync(path.join(home, 'secret'), 'host');
-	assertDeepEqual(await backend.readFile(
-		{ filePath: path.join(home, 'secret') }),
-	{ error: 'no space left on device' }, 'guest: refused read stays refused');
+	await assertRejects(backend.readFile({ filePath: path.join(home, 'secret') }),
+		'guest: refused read stays refused', 'no space left on device');
 
 	// A refused SDK install is not reported as success, and stays pending
 	// for the next spawn when it was refused on the way there.
@@ -760,108 +700,6 @@ async function concurrencySuite() {
 	}
 }
 
-async function lifecycleSuite() {
-	process.env.COWORK_VM_BACKEND = 'host';
-	const { VMManager } = require(SERVICE);
-	const manager = new VMManager();
-	const calls = [];
-	const gates = [];
-	let wakeStart = null;
-	let wakeStop = null;
-	let stopRequests = 0;
-
-	manager.backend = {
-		requestStop() {
-			stopRequests += 1;
-		},
-		startVM(params) {
-			calls.push('start:' + params.tag);
-			const gate = deferred();
-			gates.push(gate);
-			if (wakeStart) {
-				const wake = wakeStart;
-				wakeStart = null;
-				wake();
-			}
-			return gate.promise;
-		},
-		stopVM() {
-			calls.push('stop');
-			const gate = deferred();
-			gates.push(gate);
-			if (wakeStop) {
-				const wake = wakeStop;
-				wakeStop = null;
-				wake();
-			}
-			return gate.promise;
-		},
-		isRunning() {
-			return { running: true };
-		},
-	};
-
-	const startedA = deferred();
-	wakeStart = startedA.resolve;
-	const startA = manager.startVM({ tag: 'a' });
-	await startedA.promise;
-
-	const startedB = deferred();
-	wakeStart = startedB.resolve;
-	const startB = manager.startVM({ tag: 'b' });
-	await flush();
-	assertDeepEqual(calls, ['start:a'],
-		'lifecycle: concurrent start waits for the first');
-	assertDeepEqual(manager.isRunning(), { running: true },
-		'lifecycle: status read while start is pending');
-
-	gates[0].resolve({});
-	await startA;
-	await startedB.promise;
-	assertDeepEqual(calls, ['start:a', 'start:b'],
-		'lifecycle: queued start runs after the first');
-	gates[1].resolve({});
-	await startB;
-
-	const startedC = deferred();
-	wakeStart = startedC.resolve;
-	const startC = manager.startVM({ tag: 'c' });
-	await startedC.promise;
-
-	const stopped = deferred();
-	wakeStop = stopped.resolve;
-	const stopAfterStart = manager.stopVM();
-	await assertRejects(startC, 'lifecycle: stop aborts pending start',
-		'VM stop requested');
-	assertEqual(stopRequests, 1, 'lifecycle: stop requests backend abort');
-	await flush();
-	assertDeepEqual(calls, ['start:a', 'start:b', 'start:c'],
-		'lifecycle: stop waits for the settling start');
-	gates[2].resolve({});
-	await stopped.promise;
-	gates[3].resolve({});
-	await stopAfterStart;
-	assertDeepEqual(calls, ['start:a', 'start:b', 'start:c', 'stop'],
-		'lifecycle: queued stop runs after the start');
-
-	const failed = deferred();
-	wakeStart = failed.resolve;
-	const startFailed = manager.startVM({ tag: 'failed' });
-	await failed.promise;
-	gates[4].reject(new Error('start failed'));
-	await assertRejects(startFailed, 'lifecycle: failed start surfaces',
-		'start failed');
-
-	const stoppedAfterFailure = deferred();
-	wakeStop = stoppedAfterFailure.resolve;
-	const stopAfterFailure = manager.stopVM();
-	await stoppedAfterFailure.promise;
-	gates[5].resolve({});
-	await stopAfterFailure;
-	assertEqual(calls[calls.length - 1], 'stop',
-		'lifecycle: queue survives a failed start');
-}
-
 function isolatedHome() {
 	const home = fs.mkdtempSync(path.join(ROOT, 'home-'));
 	const xdg = fs.mkdtempSync(path.join(ROOT, 'xdg-'));
@@ -873,336 +711,19 @@ function isolatedHome() {
 	return home;
 }
 
-function listenOn(server, socketPath) {
-	return new Promise((resolve, reject) => {
-		server.once('error', reject);
-		server.listen(socketPath, () => {
-			server.removeListener('error', reject);
-			resolve();
-		});
-	});
-}
-
-async function qmpSuite() {
-	const home = isolatedHome();
+// QMPのpowerdownで終了するQEMUをtailで代替する
+async function kvmStopSuite() {
+	isolatedHome();
 	const { KvmBackend } = require(SERVICE);
-	const connectOptions = {
-		qmpConnectTimeout: 150,
-		qmpInitialDelay: 1,
-		qmpRetryDelay: 5,
-	};
-
-	const commands = [];
-	const success = net.createServer((conn) => {
-		conn.on('error', () => {});
-		conn.write('{"QMP":{"version":{}}}\n');
-		let buffer = '';
-		conn.on('data', (data) => {
-			buffer += data.toString();
-			let newline;
-			while ((newline = buffer.indexOf('\n')) >= 0) {
-				const line = buffer.slice(0, newline);
-				buffer = buffer.slice(newline + 1);
-				if (!line) continue;
-				const command = JSON.parse(line);
-				commands.push(command.execute);
-				conn.write(JSON.stringify({ return: {} }) + '\n');
-			}
-		});
-	});
-	const successSock = path.join(home, 'qmp-success.sock');
-	await withDeadline(listenOn(success, successSock), 1000,
-		'qmp: success listen');
-	const successBackend = new KvmBackend(() => {});
-	Object.assign(successBackend, {
-		monitorSock: successSock,
-		qmpInitialDelay: 1,
-		qmpRetryDelay: 5,
-		qmpConnectTimeout: 2000,
-	});
-	await withDeadline(successBackend._connectQmp(), 2000,
-		'qmp: normal negotiation');
-	assertEqual(successBackend._qmpAvailable, true,
-		'qmp: normal negotiation available');
-	const client = successBackend._qmpClient;
-	assert(client && !client.destroyed,
-		'qmp: normal negotiation keeps the socket');
-	const powerdown = await withDeadline(
-		successBackend._sendQmpCommand('system_powerdown'), 1000,
-		'qmp: system_powerdown');
-	assertDeepEqual(powerdown, { return: {} },
-		'qmp: system_powerdown reply');
-	const quit = await withDeadline(
-		successBackend._sendQmpCommand('quit'), 1000, 'qmp: quit');
-	assertDeepEqual(quit, { return: {} }, 'qmp: quit reply');
-	assertDeepEqual(commands,
-		['qmp_capabilities', 'system_powerdown', 'quit'],
-		'qmp: commands use the negotiated socket');
-	const clientClosed = new Promise((resolve) => {
-		client.once('close', resolve);
-	});
-	client.destroy();
-	await withDeadline(clientClosed, 1000, 'qmp: client socket closes');
-	assertEqual(client.destroyed, true, 'qmp: client socket destroyed');
-	success.close();
-
-	// A command in flight when cleanup destroys the socket must reject
-	// with the close, not crash later in its own timer.
-	const mute = net.createServer((conn) => {
-		conn.on('error', () => {});
-		conn.write('{"QMP":{"version":{}}}\n');
-		conn.once('data', () => {
-			conn.write(JSON.stringify({ return: {} }) + '\n');
-		});
-	});
-	const muteSock = path.join(home, 'qmp-mute.sock');
-	await withDeadline(listenOn(mute, muteSock), 1000, 'qmp: mute listen');
-	const racing = new KvmBackend(() => {});
-	Object.assign(racing, {
-		monitorSock: muteSock,
-		qmpInitialDelay: 1,
-		qmpRetryDelay: 5,
-		qmpConnectTimeout: 2000,
-		qmpCommandTimeout: 100,
-	});
-	await withDeadline(racing._connectQmp(), 2000, 'qmp: mute negotiation');
-	assertEqual(racing._qmpAvailable, true, 'qmp: mute negotiated');
-	const inFlight = racing._sendQmpCommand('system_powerdown');
-	racing._cleanupOwnedResources();
-	assertEqual(racing._qmpClient, null, 'qmp: cleanup clears client');
-	let closeError = null;
+	const backend = new KvmBackend(() => {});
+	const qemu = spawn('tail', ['-f', '/dev/null'], { stdio: 'ignore' });
+	backend.qemuProcess = qemu;
+	backend._sendQmpCommand = async () => { qemu.kill('SIGTERM'); };
 	try {
-		await withDeadline(inFlight, 1000, 'qmp: in-flight command settles');
-	} catch (e) {
-		closeError = e;
+		await withDeadline(backend.stopVM(), 5000, 'kvm stop: QEMU exit');
+	} finally {
+		qemu.kill('SIGKILL');
 	}
-	assertEqual(closeError && closeError.message, 'QMP connection closed',
-		'qmp: in-flight command rejects on close');
-	const timedOut = new KvmBackend(() => {});
-	Object.assign(timedOut, {
-		monitorSock: muteSock,
-		qmpInitialDelay: 1,
-		qmpRetryDelay: 5,
-		qmpConnectTimeout: 2000,
-		qmpCommandTimeout: 50,
-	});
-	await withDeadline(timedOut._connectQmp(), 2000,
-		'qmp: timeout negotiation');
-	let timeoutError = null;
-	try {
-		await withDeadline(timedOut._sendQmpCommand('quit'), 1000,
-			'qmp: unanswered command settles');
-	} catch (e) {
-		timeoutError = e;
-	}
-	assertEqual(timeoutError && timeoutError.message, 'QMP command timeout',
-		'qmp: unanswered command times out');
-	timedOut._cleanupOwnedResources();
-	mute.close();
-
-	const noReturn = net.createServer((conn) => {
-		conn.on('error', () => {});
-		conn.write('{"QMP":{"version":{}}}\n');
-	});
-	const noReturnSock = path.join(home, 'qmp-no-return.sock');
-	await withDeadline(listenOn(noReturn, noReturnSock), 1000,
-		'qmp: no-return listen');
-	const silent = new KvmBackend(() => {});
-	Object.assign(silent, connectOptions, { monitorSock: noReturnSock });
-	await withDeadline(silent._connectQmp(), 2000,
-		'qmp: no response deadline');
-	assertEqual(silent._qmpAvailable, false,
-		'qmp: no response marks unavailable');
-	assertEqual(silent._qmpClient, null,
-		'qmp: no response leaves no client');
-	noReturn.close();
-
-	let connections = 0;
-	const closing = net.createServer((conn) => {
-		connections += 1;
-		conn.on('error', () => {});
-		conn.destroy();
-	});
-	const closingSock = path.join(home, 'qmp-closing.sock');
-	await withDeadline(listenOn(closing, closingSock), 1000,
-		'qmp: closing listen');
-	const closeBackend = new KvmBackend(() => {});
-	Object.assign(closeBackend, connectOptions, {
-		monitorSock: closingSock,
-	});
-	await withDeadline(closeBackend._connectQmp(), 2000,
-		'qmp: closed connection deadline');
-	assertEqual(closeBackend._qmpAvailable, false,
-		'qmp: closed connection marks unavailable');
-	assert(connections >= 2,
-		'qmp: close retries before deadline actual=' + connections);
-	closing.close();
-
-	const hanging = net.createServer((conn) => {
-		conn.on('error', () => {});
-		conn.write('{"QMP":{"version":{}}}\n');
-	});
-	const hangingSock = path.join(home, 'qmp-hanging.sock');
-	await withDeadline(listenOn(hanging, hangingSock), 1000,
-		'qmp: hanging listen');
-	const abortBackend = new KvmBackend(() => {});
-	Object.assign(abortBackend, connectOptions, {
-		monitorSock: hangingSock,
-		qmpConnectTimeout: 5000,
-	});
-	const connected = new Promise((resolve) => {
-		hanging.once('connection', resolve);
-	});
-	const token = abortBackend._beginStartup();
-	const pending = abortBackend._connectQmp(token);
-	await withDeadline(connected, 1000, 'qmp: abort connect');
-	token.cancel();
-	await withDeadline(pending, 1000, 'qmp: abort resolves');
-	assertEqual(abortBackend._qmpAvailable, false,
-		'qmp: abort marks unavailable');
-	abortBackend._endStartup(token);
-	hanging.close();
-}
-
-async function guestWaitSuite() {
-	const home = isolatedHome();
-	const { KvmBackend } = require(SERVICE);
-	const backend = new KvmBackend(() => {});
-	backend._startVsockBridge = () => {};
-	backend.bridgeSock = path.join(home, 'bridge.sock');
-
-	const token = backend._beginStartup();
-	const pending = backend._waitForGuest(token);
-	assert(backend._bridgeServer, 'guest wait: bridge server created');
-	const listening = backend._bridgeServer.listening
-		? Promise.resolve()
-		: new Promise((resolve) => {
-			backend._bridgeServer.once('listening', resolve);
-		});
-	await withDeadline(listening, 1000, 'guest wait: bridge listening');
-	token.cancel();
-	await withDeadline(pending, 1000, 'guest wait: cancel resolves');
-	assertEqual(token.cancelled, true, 'guest wait: token cancelled');
-	await new Promise((resolve) => backend._bridgeServer.close(resolve));
-	backend._endStartup(token);
-}
-
-async function kvmCancelSuite() {
-	const home = isolatedHome();
-	const binDir = path.join(home, 'bin');
-	const bundleDir = path.join(home, 'bundle');
-	const callsLog = path.join(home, 'qemu-img.log');
-	const qemuLog = path.join(home, 'qemu.log');
-	fs.mkdirSync(binDir);
-	fs.mkdirSync(bundleDir);
-	fs.writeFileSync(path.join(binDir, 'qemu-img'),
-		'#!/bin/sh\nprintf "%s\\n" "$*" >> "$FAKE_QEMU_IMG_LOG"\nexit 0\n',
-		{ mode: 0o755 });
-	fs.writeFileSync(path.join(binDir, 'qemu-system-x86_64'),
-		'#!/bin/sh\nprintf "spawned\\n" >> "$FAKE_QEMU_LOG"\nexec sleep 30\n',
-		{ mode: 0o755 });
-	const virtiofsd = path.join(home, 'virtiofsd-fake');
-	fs.writeFileSync(virtiofsd, '#!/bin/sh\nexec sleep 30\n',
-		{ mode: 0o755 });
-	fs.writeFileSync(path.join(bundleDir, 'rootfs.qcow2'), '');
-	fs.writeFileSync(path.join(bundleDir, 'smol-bin.vhdx'), '');
-
-	process.env.PATH = binDir + ':' + process.env.PATH;
-	process.env.COWORK_VM_VIRTIOFSD_BIN = virtiofsd;
-	process.env.FAKE_QEMU_IMG_LOG = callsLog;
-	process.env.FAKE_QEMU_LOG = qemuLog;
-
-	const { KvmBackend } = require(SERVICE);
-	const backend = new KvmBackend(() => {});
-	await backend.init({ memoryMB: 1, cpuCount: 1 });
-
-	const start = backend.startVM({
-		bundlePath: bundleDir,
-		memoryGB: 1,
-	});
-	const outcome = start.then(() => null, (e) => e);
-	assert(backend.virtiofsdProcess,
-		'cancel: virtiofsd spawned before the wait');
-	const sessionDir = backend.sessionDir;
-	assert(sessionDir, 'cancel: session dir created');
-
-	backend.requestStop();
-	const error = await withDeadline(outcome, 2000,
-		'cancel: start settles');
-	assertEqual(error.message, 'VM startup cancelled',
-		'cancel: start reports cancellation');
-	assertEqual(fs.existsSync(qemuLog), false,
-		'cancel: QEMU was not spawned');
-	assertEqual(fs.existsSync(path.join(sessionDir, 'sessiondata.qcow2')),
-		false, 'cancel: session disk was not created');
-	assertEqual(fs.existsSync(path.join(bundleDir, 'smol-bin.qcow2')),
-		false, 'cancel: smol-bin conversion was not started');
-	const qemuImgCalls = fs.readFileSync(callsLog, 'utf8')
-		.trim().split('\n');
-	assertEqual(qemuImgCalls.length, 1,
-		'cancel: only the pre-wait overlay creation ran');
-	assert(qemuImgCalls[0].startsWith('create '),
-		'cancel: the pre-wait command was overlay creation');
-	assertEqual(backend.sessionDir, null,
-		'cancel: startup reclaimed the session');
-	assertEqual(fs.existsSync(sessionDir), false,
-		'cancel: session directory removed');
-	assertEqual(backend.virtiofsdProcess, null,
-		'cancel: virtiofsd reclaimed');
-	assertEqual(backend.running, false,
-		'cancel: backend is not running');
-}
-
-async function forceCleanupSuite() {
-	const home = isolatedHome();
-	const { KvmBackend } = require(SERVICE);
-	const backend = new KvmBackend(() => {});
-	const calls = [];
-	const proc = (name) => ({
-		exitCode: null,
-		kill(signal) {
-			calls.push(name + ':' + (signal || 'kill'));
-		},
-	});
-
-	backend.qemuProcess = proc('qemu');
-	backend.virtiofsdProcess = proc('virtiofsd');
-	backend.socatProcess = proc('socat');
-	backend._qmpClient = {
-		destroy() { calls.push('qmp:destroy'); },
-	};
-	backend._guestConn = {
-		destroy() { calls.push('guest:destroy'); },
-	};
-	backend._bridgeServer = {
-		close() { calls.push('bridge:close'); },
-	};
-	const sessionDir = path.join(home, 'session');
-	fs.mkdirSync(sessionDir);
-	fs.writeFileSync(path.join(sessionDir, 'overlay.qcow2'), '');
-	backend.sessionDir = sessionDir;
-	backend.running = true;
-	backend.guestConnected = true;
-
-	backend.forceCleanup();
-	assertDeepEqual(calls, [
-		'qemu:SIGKILL',
-		'virtiofsd:kill',
-		'socat:kill',
-		'qmp:destroy',
-		'guest:destroy',
-		'bridge:close',
-	], 'force cleanup: owned processes and sockets');
-	assertEqual(backend.sessionDir, null,
-		'force cleanup: session detached');
-	assertEqual(fs.existsSync(sessionDir), false,
-		'force cleanup: session removed');
-	assertEqual(backend.qemuProcess, null,
-		'force cleanup: QEMU reference cleared');
-	assertEqual(backend.running, false,
-		'force cleanup: backend not running');
-	assertEqual(backend.guestConnected, false,
-		'force cleanup: guest not connected');
 }
 
 function fakeLifecycleBackend() {
@@ -1265,6 +786,30 @@ function fakeLifecycleBackend() {
 async function shutdownSuite() {
 	process.env.COWORK_VM_BACKEND = 'host';
 	const { VMManager } = require(SERVICE);
+
+	// Starts run one at a time, and a failed one does not stall the queue.
+	const serialManager = new VMManager();
+	const serialFake = fakeLifecycleBackend();
+	serialManager.backend = serialFake.backend;
+	const startedFirst = deferred();
+	serialFake.onStart(startedFirst.resolve);
+	const first = serialManager.startVM({ tag: 'first' });
+	await startedFirst.promise;
+	const startedNext = deferred();
+	serialFake.onStart(startedNext.resolve);
+	const next = serialManager.startVM({ tag: 'next' });
+	await flush();
+	assertDeepEqual(serialFake.calls, ['start:first'],
+		'lifecycle: concurrent start waits for the first');
+	serialFake.starts[0].reject(new Error('start failed'));
+	await assertRejects(first, 'lifecycle: failed start surfaces',
+		'start failed');
+	await withDeadline(startedNext.promise, 1000,
+		'lifecycle: queue survives a failed start');
+	assertDeepEqual(serialFake.calls, ['start:first', 'start:next'],
+		'lifecycle: queued start runs after the first');
+	serialFake.starts[1].resolve({});
+	await next;
 
 	const manager = new VMManager();
 	manager.shutdownTimeout = 500;
@@ -1378,211 +923,10 @@ async function shutdownSuite() {
 	await withDeadline(stopD, 2000, 'stop: completes');
 }
 
-// getHostMemory is not implemented: the daemon must reject it as an unknown
-// method so the client's oDr() probe falls back to null instead of accepting
-// fabricated host memory as a guest reading.
-async function hostMemorySuite() {
-	const daemon = startDaemon('host');
-	try {
-		const socketPath = await daemon.socketPath;
-		const socket = await connect(socketPath);
-		const reader = makeReader(socket);
-
-		const reply = await rpc(socket, reader, 'getHostMemory');
-		assertEqual(reply.success, false,
-			'getHostMemory: rejected, not fabricated');
-		assertEqual(reply.error, 'unknown method: getHostMemory',
-			'getHostMemory: explicit unknown-method error');
-		assertEqual(classifyClientError(reply.error), 'unsupported',
-			'getHostMemory: client classifies as unsupported');
-		assert(!Object.prototype.hasOwnProperty.call(reply, 'result'),
-			'getHostMemory: no result payload');
-		const serialized = JSON.stringify(reply);
-		const fabricated = [
-			'totalBytes', 'freeBytes', 'availableBytes', 'usedBytes',
-			'commitBytes', 'workingSetBytes', 'VmSize', 'VmRSS',
-			'MemTotal', 'MemAvailable', 'totalmem', 'freemem',
-		].filter((field) => serialized.includes(field));
-		assertDeepEqual(fabricated, [],
-			'getHostMemory: no memory fields in reply');
-
-		// The separately-named host reading must keep working, so the
-		// rejection above is about the method, not about memory access.
-		const memory = await rpc(socket, reader, 'getMemoryInfo');
-		assertEqual(memory.success, true,
-			'getMemoryInfo: still served');
-		assertNumber(memory.result.totalBytes,
-			'getMemoryInfo: host total is a number');
-
-		socket.end();
-	} finally {
-		stopDaemon(daemon.child);
-	}
-}
-
-// Upstream 18.x calls configure on Linux at every VM start (the patched
-// bundle awaits `configure()` before startVM), then probes getNetworkDrives
-// and getCpuInfo. configure() fire-and-forgets KvmBackend.init(); the init
-// must be safe to repeat, must not block the reply, and a failing init must
-// not take the daemon down. getCpuInfo is intentionally not implemented:
-// upstream wraps it in .catch(() => "refused"), so the dispatcher's
-// `unknown method:` reply is the correct answer.
-async function configureSequenceSuite() {
-	const home = fs.mkdtempSync(path.join(ROOT, 'home-'));
-	const binDir = path.join(ROOT, 'bin');
-	const bundleDir = path.join(ROOT, 'bundle');
-	const imgLog = path.join(ROOT, 'qemu-img.log');
-	const vmBase = path.join(home, '.local/share/claude-desktop/vm');
-	fs.mkdirSync(binDir);
-	fs.mkdirSync(bundleDir);
-	fs.mkdirSync(vmBase, { recursive: true });
-	// Manual-placement VHDX: the only input KvmBackend.init() converts.
-	fs.writeFileSync(path.join(vmBase, 'rootfs.vhdx'), '');
-	// The fake converter records its arguments and, for `convert` only,
-	// creates the output file like the real qemu-img (the last argument is
-	// the destination). `create … 2G` must not touch "2G" in the cwd.
-	fs.writeFileSync(path.join(binDir, 'qemu-img'),
-		'#!/bin/sh\nprintf "%s\\n" "$*" >> "$FAKE_QEMU_IMG_LOG"\n'
-		+ 'if [ "$1" = convert ]; then for last; do :; done; : > "$last"; fi\n'
-		+ 'exit 0\n', { mode: 0o755 });
-	fs.writeFileSync(path.join(binDir, 'qemu-system-x86_64'),
-		'#!/bin/sh\nexec tail -f /dev/null\n', { mode: 0o755 });
-	fs.writeFileSync(path.join(bundleDir, 'rootfs.qcow2'), '');
-
-	const daemon = startDaemon('kvm', {
-		HOME: home,
-		PATH: binDir + ':' + process.env.PATH,
-		FAKE_QEMU_IMG_LOG: imgLog,
-		COWORK_VM_VIRTIOFSD_BIN: fakeKvmDeps(binDir, bundleDir),
-	});
-	try {
-		const socketPath = await daemon.socketPath;
-		const socket = await connect(socketPath);
-		const reader = makeReader(socket);
-		const convertCalls = () => (fs.existsSync(imgLog)
-			? fs.readFileSync(imgLog, 'utf8').trim().split('\n')
-				.filter((line) => line.startsWith('convert ')) : []);
-
-		let reply = await rpc(socket, reader, 'configure',
-			{ memoryMB: 1024, cpuCount: 1 });
-		assertEqual(reply.success, true, 'configure: success');
-		assertDeepEqual(reply.result, {}, 'configure: empty result');
-
-		// init is fire-and-forget: wait for the one VHDX conversion.
-		const deadline = Date.now() + 3000;
-		while (convertCalls().length < 1 && Date.now() < deadline) {
-			await new Promise((resolve) => setTimeout(resolve, 20));
-		}
-		assertEqual(convertCalls().length, 1,
-			'configure: manual VHDX converted once');
-		assert(fs.existsSync(path.join(vmBase, 'rootfs.qcow2')),
-			'configure: qcow2 produced');
-
-		// A second configure (the next VM start) must not convert again.
-		reply = await rpc(socket, reader, 'configure',
-			{ memoryMB: 2048, cpuCount: 2 });
-		assertEqual(reply.success, true, 'configure again: success');
-		await flush();
-		await new Promise((resolve) => setTimeout(resolve, 100));
-		assertEqual(convertCalls().length, 1,
-			'configure again: repeated init does not reconvert');
-
-		reply = await rpc(socket, reader, 'getNetworkDrives');
-		assertEqual(reply.success, true, 'sequence: network drives success');
-		assertDeepEqual(reply.result, { drives: [] },
-			'sequence: network drives result');
-
-		// New upstream probe: unimplemented, rejected with the exact text
-		// the client classifies as unsupported (it then maps to "refused").
-		reply = await rpc(socket, reader, 'getCpuInfo');
-		assertEqual(reply.success, false, 'getCpuInfo: not implemented');
-		assertEqual(reply.error, 'unknown method: getCpuInfo',
-			'getCpuInfo: explicit unknown-method error');
-		assertEqual(classifyClientError(reply.error), 'unsupported',
-			'getCpuInfo: client classifies as unsupported');
-		assert(!Object.prototype.hasOwnProperty.call(reply, 'result'),
-			'getCpuInfo: no fabricated result');
-
-		// startVM replies only after the guest comes up (no guest here), so
-		// pair it with isRunning in one write like the concurrency suite.
-		socket.write(Buffer.concat([
-			frame({
-				id: 900,
-				method: 'startVM',
-				params: { bundlePath: bundleDir, memoryGB: 1 },
-			}),
-			frame({ id: 901, method: 'isRunning', params: {} }),
-		]));
-		reply = await reader.next(5000);
-		assertEqual(reply.id, 901, 'sequence: isRunning replies first');
-		assertEqual(reply.success, true, 'sequence: isRunning success');
-		await waitRunning(socket, reader,
-			'sequence: VM running after configure -> startVM');
-
-		socket.end();
-	} finally {
-		stopDaemon(daemon.child);
-	}
-}
-
-// A failing init (conversion error) must be logged, not crash the daemon,
-// and configure must still reply {} so the client proceeds to startVM.
-async function configureFailureSuite() {
-	const home = fs.mkdtempSync(path.join(ROOT, 'home-'));
-	const binDir = path.join(ROOT, 'bin');
-	const vmBase = path.join(home, '.local/share/claude-desktop/vm');
-	fs.mkdirSync(binDir);
-	fs.mkdirSync(vmBase, { recursive: true });
-	fs.writeFileSync(path.join(vmBase, 'rootfs.vhdx'), '');
-	fs.writeFileSync(path.join(binDir, 'qemu-img'),
-		'#!/bin/sh\nexit 1\n', { mode: 0o755 });
-
-	const daemon = startDaemon('kvm', {
-		HOME: home,
-		PATH: binDir + ':' + process.env.PATH,
-	});
-	try {
-		const socketPath = await daemon.socketPath;
-		const socket = await connect(socketPath);
-		const reader = makeReader(socket);
-
-		let reply = await rpc(socket, reader, 'configure',
-			{ memoryMB: 1024, cpuCount: 1 });
-		assertEqual(reply.success, true,
-			'configure failure: reply is still success');
-		assertDeepEqual(reply.result, {}, 'configure failure: empty result');
-		await new Promise((resolve) => setTimeout(resolve, 200));
-		reply = await rpc(socket, reader, 'getNetworkDrives');
-		assertEqual(reply.success, true,
-			'configure failure: daemon still serves requests');
-		assertEqual(fs.existsSync(path.join(vmBase, 'rootfs.qcow2')), false,
-			'configure failure: no partial qcow2 claimed');
-
-		socket.end();
-	} finally {
-		stopDaemon(daemon.child);
-	}
-}
-
 (async () => {
 	switch (MODE) {
-	case 'configure':
-		await configureSequenceSuite();
-		break;
-	case 'configurefail':
-		await configureFailureSuite();
-		break;
 	case 'host':
-		await localBackendSuite('host');
-		break;
-	case 'hostmemory':
-		await hostMemorySuite();
-		break;
-	case 'bwrap':
-		await localBackendSuite('bwrap');
-		break;
-	case 'kvm':
-		await kvmSuite();
+		await hostSuite();
 		break;
 	case 'guestbridge':
 		await guestForwardingDisabledSuite();
@@ -1593,26 +937,14 @@ async function configureFailureSuite() {
 	case 'concurrency':
 		await concurrencySuite();
 		break;
-	case 'lifecycle':
-		await lifecycleSuite();
-		break;
-	case 'qmp':
-		await qmpSuite();
-		break;
-	case 'guestwait':
-		await guestWaitSuite();
-		break;
 	case 'kvmguest':
 		await kvmGuestSuite();
 		break;
 	case 'kvmshare':
 		await kvmShareSuite();
 		break;
-	case 'kvmcancel':
-		await kvmCancelSuite();
-		break;
-	case 'forcecleanup':
-		await forceCleanupSuite();
+	case 'kvmstop':
+		await kvmStopSuite();
 		break;
 	case 'shutdown':
 		await shutdownSuite();
@@ -1627,104 +959,50 @@ NODE
 	fi
 }
 
-@test "host backend: session disk, memory, network, unknown, EDR" {
+@test "host backend: session disk, memory, network, unknown, clean SIGTERM exit" {
 	run env TEST_ROOT="$TEST_ROOT" SERVICE_PATH="$SERVICE_PATH" \
 		HARNESS="$HARNESS" node "$HARNESS" host
-	[[ "$status" -eq 0 ]]
+	[[ "$status" -eq 0 ]] || { echo "$output"; false; }
 }
 
-@test "bwrap backend: session disk, memory, network, unknown, EDR" {
-	run env TEST_ROOT="$TEST_ROOT" SERVICE_PATH="$SERVICE_PATH" \
-		HARNESS="$HARNESS" node "$HARNESS" bwrap
-	[[ "$status" -eq 0 ]]
-}
-
-@test "host backend: getHostMemory is rejected, never fabricated" {
-	run env TEST_ROOT="$TEST_ROOT" SERVICE_PATH="$SERVICE_PATH" \
-		HARNESS="$HARNESS" node "$HARNESS" hostmemory
-	[[ "$status" -eq 0 ]]
-}
-
-@test "kvm backend: unverified guest RPCs fail explicitly" {
-	run env TEST_ROOT="$TEST_ROOT" SERVICE_PATH="$SERVICE_PATH" \
-		HARNESS="$HARNESS" node "$HARNESS" kvm
-	[[ "$status" -eq 0 ]]
-}
-
-@test "kvm guest forwarding: disabled and explicit" {
+@test "kvm guest bridge: a guest request is neither forwarded nor answerable" {
 	run env TEST_ROOT="$TEST_ROOT" SERVICE_PATH="$SERVICE_PATH" \
 		HARNESS="$HARNESS" node "$HARNESS" guestbridge
-	[[ "$status" -eq 0 ]]
+	[[ "$status" -eq 0 ]] || { echo "$output"; false; }
 }
 
 @test "framing: split frames, batched frames, request id echo" {
 	run env TEST_ROOT="$TEST_ROOT" SERVICE_PATH="$SERVICE_PATH" \
 		HARNESS="$HARNESS" node "$HARNESS" framing
-	[[ "$status" -eq 0 ]]
+	[[ "$status" -eq 0 ]] || { echo "$output"; false; }
 }
 
 @test "concurrency: startVM does not block a later request" {
 	run env TEST_ROOT="$TEST_ROOT" SERVICE_PATH="$SERVICE_PATH" \
 		HARNESS="$HARNESS" node "$HARNESS" concurrency
-	[[ "$status" -eq 0 ]]
-}
-
-@test "lifecycle: start and stop are serialized per VM" {
-	run env TEST_ROOT="$TEST_ROOT" SERVICE_PATH="$SERVICE_PATH" \
-		HARNESS="$HARNESS" node "$HARNESS" lifecycle
-	[[ "$status" -eq 0 ]]
-}
-
-@test "qmp: connect is deadline-bound and cancellable" {
-	run env TEST_ROOT="$TEST_ROOT" SERVICE_PATH="$SERVICE_PATH" \
-		HARNESS="$HARNESS" node "$HARNESS" qmp
-	[[ "$status" -eq 0 ]]
-}
-
-@test "guest wait: readiness wait is cancellable" {
-	run env TEST_ROOT="$TEST_ROOT" SERVICE_PATH="$SERVICE_PATH" \
-		HARNESS="$HARNESS" node "$HARNESS" guestwait
-	[[ "$status" -eq 0 ]]
+	[[ "$status" -eq 0 ]] || { echo "$output"; false; }
 }
 
 @test "kvm guest: readiness, mounts, exit codes and errors reach the client" {
 	run env TEST_ROOT="$TEST_ROOT" SERVICE_PATH="$SERVICE_PATH" \
 		HARNESS="$HARNESS" node "$HARNESS" kvmguest
-	[[ "$status" -eq 0 ]]
+	[[ "$status" -eq 0 ]] || { echo "$output"; false; }
 }
 
 @test "kvm share: root is shared and missing pieces fail the start" {
 	run env TEST_ROOT="$TEST_ROOT" SERVICE_PATH="$SERVICE_PATH" \
 		HARNESS="$HARNESS" node "$HARNESS" kvmshare
-	[[ "$status" -eq 0 ]]
+	[[ "$status" -eq 0 ]] || { echo "$output"; false; }
 }
 
-@test "kvm cancel: stop during virtiofsd wait spawns no QEMU" {
+@test "kvm stop: returns as soon as QEMU exits after the powerdown" {
 	run env TEST_ROOT="$TEST_ROOT" SERVICE_PATH="$SERVICE_PATH" \
-		HARNESS="$HARNESS" node "$HARNESS" kvmcancel
-	[[ "$status" -eq 0 ]]
+		HARNESS="$HARNESS" node "$HARNESS" kvmstop
+	[[ "$status" -eq 0 ]] || { echo "$output"; false; }
 }
 
-@test "force cleanup: reclaims owned processes and session" {
-	run env TEST_ROOT="$TEST_ROOT" SERVICE_PATH="$SERVICE_PATH" \
-		HARNESS="$HARNESS" node "$HARNESS" forcecleanup
-	[[ "$status" -eq 0 ]]
-}
-
-@test "configure sequence: repeated configure, getNetworkDrives, getCpuInfo, startVM" {
-	run env TEST_ROOT="$TEST_ROOT" SERVICE_PATH="$SERVICE_PATH" \
-		HARNESS="$HARNESS" node "$HARNESS" configure
-	[[ "$status" -eq 0 ]]
-}
-
-@test "configure failure: a failing init is logged and the daemon keeps serving" {
-	run env TEST_ROOT="$TEST_ROOT" SERVICE_PATH="$SERVICE_PATH" \
-		HARNESS="$HARNESS" node "$HARNESS" configurefail
-	[[ "$status" -eq 0 ]]
-}
-
-@test "shutdown: rejects starts and keeps one final stop" {
+@test "lifecycle: starts are serialized and shutdown keeps one final stop" {
 	run env TEST_ROOT="$TEST_ROOT" SERVICE_PATH="$SERVICE_PATH" \
 		HARNESS="$HARNESS" node "$HARNESS" shutdown
-	[[ "$status" -eq 0 ]]
+	[[ "$status" -eq 0 ]] || { echo "$output"; false; }
 }

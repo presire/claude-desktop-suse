@@ -2,32 +2,18 @@
 const Module = require('module');
 const path = require('path');
 const fs = require('fs');
-const { injectFullscreenItem } = require('./frame-fix-menu.js');
 const originalRequire = Module.prototype.require;
 
 console.log('[Frame Fix] Wrapper loaded');
 
-// Fix process.resourcesPath to match the actual location of app.asar.
-// In Nix builds, electron is a separate store path so process.resourcesPath
-// points to the Electron package's resources dir, not where our tray icons
-// and app.asar.unpacked live. Deriving from __dirname (the asar root) gives
-// the correct path; for deb/AppImage builds the values already match.
-const derivedResourcesPath = path.dirname(__dirname);
-if (derivedResourcesPath !== process.resourcesPath) {
-  console.log('[Frame Fix] Correcting process.resourcesPath');
-  console.log('[Frame Fix]   Was:', process.resourcesPath);
-  console.log('[Frame Fix]   Now:', derivedResourcesPath);
-  process.resourcesPath = derivedResourcesPath;
-}
-
 // Resolve app icon for the BrowserWindow titlebar / taskbar / Alt-Tab.
 // scripts/staging/icons.sh extracts the icon from claude.exe and copies
-// it to <electron resources dir>/claude-desktop.png, which equals
-// derivedResourcesPath at runtime (asar lives directly inside that dir).
+// it to <electron resources dir>/claude-desktop.png, the directory that
+// also holds app.asar.
 // Without this, X11 WMs draw Electron's default atom glyph in the
 // titlebar because no _NET_WM_ICON is set by the Claude bundle.
 let APP_ICON_PATH = null;
-const appIconCandidate = path.join(derivedResourcesPath, 'claude-desktop.png');
+const appIconCandidate = path.join(path.dirname(__dirname), 'claude-desktop.png');
 if (fs.existsSync(appIconCandidate)) {
   APP_ICON_PATH = appIconCandidate;
   console.log('[Frame Fix] App icon found:', APP_ICON_PATH);
@@ -89,7 +75,7 @@ console.log(`[Frame Fix] Titlebar style: ${TITLEBAR_STYLE}`);
 // Keep the app alive when the main window is closed (hide to tray),
 // so in-app schedulers / MCP servers / the tray icon survive a
 // stray click on X. Explicit quit paths (Ctrl+Q via the focused
-// webContents listener above, tray menu Quit, File > Quit, cmd+Q,
+// webContents listener below, tray menu Quit, File > Quit, cmd+Q,
 // SIGTERM) still go through app.quit() → before-quit, which arms
 // the flag so the close handler lets the windows actually close.
 // Set CLAUDE_QUIT_ON_CLOSE=1 to restore the Electron-default
@@ -110,11 +96,10 @@ console.log(`[Frame Fix] Keep awake: ${KEEP_AWAKE ? 'on (default)' : 'suppressed
 // Detect if a window intends to be frameless (popup/Quick Entry/About).
 // Window kinds — see build-reference/app-extracted/.vite/build/index.js:
 //   Quick Entry:    titleBarStyle:"hidden",      frame:false  (caught early)
-//   About:          titleBarStyle:"hiddenInset", no minWidth, no parent
+//   About:          titleBarStyle:"hiddenInset", parent set (child modal — keep frame)
 //   Main:           titleBarStyle:"hidden",      minWidth:600
 //   Hardware Buddy: titleBarStyle:"hiddenInset", parent set (child modal — keep frame)
-// minWidth excludes Main; the `parent` key excludes Hardware Buddy. About
-// went from "" to "hiddenInset" upstream, so the test matches either.
+// minWidth excludes Main; the `parent` key excludes child windows.
 function isPopupWindow(options) {
   if (!options) return false;
   if (options.frame === false) return true;
@@ -216,13 +201,21 @@ Module.prototype.require = function(id) {
       }
 
       PatchedBrowserWindow = class BrowserWindowWithFrame extends OriginalBrowserWindow {
+        // 上流はウィンドウの生成時とメニュー更新のたびにメニューバーを隠すため、
+        // 'visible'モードのメインウィンドウでは非表示の要求を受け付けない
+        setMenuBarVisibility(visible) {
+          super.setMenuBarVisibility(visible || this._keepMenuBar === true);
+        }
+
         constructor(options) {
           console.log('[Frame Fix] BrowserWindow constructor called');
           let popup = false;
+          let childWindow = false;
           if (process.platform === 'linux') {
             options = options || {};
             const originalFrame = options.frame;
             popup = isPopupWindow(options);
+            childWindow = Boolean(options.parent);
 
             // Force claude-desktop.png as the window icon so X11 WMs
             // (KWin etc.) draw the Claude logo in the titlebar / Alt-Tab
@@ -323,6 +316,9 @@ Module.prototype.require = function(id) {
             // Hide menu bar after window creation (unless user wants it visible)
             if (MENU_BAR_MODE !== 'visible') {
               this.setMenuBarVisibility(false);
+            } else if (!popup && !childWindow) {
+              this._keepMenuBar = true;
+              this.setMenuBarVisibility(true);
             }
 
             // Track the most recent 'show' event timestamp on the
@@ -346,70 +342,6 @@ Module.prototype.require = function(id) {
               this.webContents.insertCSS(LINUX_CSS).catch(() => {});
             });
 
-            // WCO diagnostic: probe Chromium's native Window Controls
-            // Overlay state on the main window webContents. Upstream
-            // electron/electron#41769 (June 2024) implements WCO on
-            // Linux X11; runtime probes (2026-04-29) show the API
-            // surface returns visible:true here while display-mode
-            // and env() vars don't match — partial implementation.
-            // env() extraction goes through a custom-property
-            // indirection because getPropertyValue('env(...)') is
-            // invalid; env() is only meaningful inside CSS values.
-            // Logs to stdout so the result lands in launcher.log.
-            // Only meaningful for non-popup main windows in hidden
-            // mode (the only path that requests WCO).
-            if (!popup && TITLEBAR_STYLE !== 'native') {
-              this.webContents.on('did-finish-load', () => {
-                this.webContents.executeJavaScript(`
-                  (() => {
-                    const wco = navigator.windowControlsOverlay;
-                    let rect = null;
-                    try {
-                      const r = wco && wco.getTitlebarAreaRect && wco.getTitlebarAreaRect();
-                      if (r) rect = { x: r.x, y: r.y, width: r.width, height: r.height };
-                    } catch (e) { /* ignore */ }
-                    const s = document.createElement('style');
-                    s.textContent = ':root{--probe-tbx:env(titlebar-area-x);--probe-tby:env(titlebar-area-y);--probe-tbw:env(titlebar-area-width);--probe-tbh:env(titlebar-area-height);}';
-                    document.head.appendChild(s);
-                    const cs = getComputedStyle(document.documentElement);
-                    const result = {
-                      visible: !!(wco && wco.visible),
-                      rect,
-                      media_wco: matchMedia('(display-mode: window-controls-overlay)').matches,
-                      media_standalone: matchMedia('(display-mode: standalone)').matches,
-                      media_browser: matchMedia('(display-mode: browser)').matches,
-                      env_x: cs.getPropertyValue('--probe-tbx').trim(),
-                      env_y: cs.getPropertyValue('--probe-tby').trim(),
-                      env_w: cs.getPropertyValue('--probe-tbw').trim(),
-                      env_h: cs.getPropertyValue('--probe-tbh').trim(),
-                      userAgent: navigator.userAgent,
-                      location: location.href,
-                    };
-                    s.remove();
-                    return JSON.stringify(result);
-                  })()
-                `).then((json) => {
-                  console.log('[WCO Diagnostic] main window webContents:', json);
-                }).catch((err) => {
-                  console.warn('[WCO Diagnostic] main window probe failed:', err.message);
-                });
-              });
-            }
-
-            // Quit on Ctrl+Q, but only when Claude has keyboard focus.
-            // Replaces a prior globalShortcut registration that grabbed
-            // the key system-wide and, on non-QWERTY layouts (e.g.
-            // AZERTY), swallowed other shortcuts like Ctrl+A because
-            // Electron matches globals by physical keycode. Fixes: #399
-            this.webContents.on('before-input-event', (event, input) => {
-              if (input.type !== 'keyDown') return;
-              if (!input.control) return;
-              if (input.alt || input.shift || input.meta) return;
-              if (input.key !== 'q' && input.key !== 'Q') return;
-              event.preventDefault();
-              electronModule.app.quit();
-            });
-
             // In 'hidden' mode, suppress Alt toggle by re-hiding
             // on every show event.
             if (MENU_BAR_MODE === 'hidden') {
@@ -418,7 +350,9 @@ Module.prototype.require = function(id) {
               });
             }
 
-            if (!popup) {
+            // 子ウィンドウ (About等) を閉じる操作はそのまま通し、
+            // 以下の処理はメインウィンドウのみに適用する
+            if (!popup && !childWindow) {
               // Close-to-tray: intercept close on main windows and hide
               // instead. app.on('before-quit') below sets the flag when
               // the user picks an explicit quit path, so real quits still
@@ -443,7 +377,7 @@ Module.prototype.require = function(id) {
                 // the bundled one still runs, so without this branch
                 // closing the window still leaves the app alive in the
                 // tray (in-app schedulers / single-instance lock /
-                // deleted-inode electron after dpkg upgrade-in-place).
+                // deleted-inode electron after an in-place upgrade).
                 //
                 // Approach: register a close listener that runs *first*
                 // and calls app.quit(). app.quit() emits 'before-quit'
@@ -641,14 +575,6 @@ Module.prototype.require = function(id) {
       const originalSetAppMenu = OriginalMenu.setApplicationMenu.bind(OriginalMenu);
       patchedSetApplicationMenu = function(menu) {
         console.log('[Frame Fix] Intercepting setApplicationMenu');
-
-        // Put F11 in the existing localized View/表示 submenu. A
-        // top-level visible:false item leaks into the Linux menu bar.
-        // Fixes: #580
-        if (process.platform === 'linux' && menu) {
-          injectFullscreenItem(menu, electronModule.MenuItem);
-        }
-
         originalSetAppMenu(menu);
         if (process.platform === 'linux' && MENU_BAR_MODE === 'hidden') {
           for (const win of PatchedBrowserWindow.getAllWindows()) {
@@ -670,36 +596,19 @@ Module.prototype.require = function(id) {
         });
       }
 
-      // WCO diagnostic console mirror + global Ctrl+Q.
+      // Quit on Ctrl+Q, but only when Claude has keyboard focus. A
+      // globalShortcut registration grabbed the key system-wide and, on
+      // non-QWERTY layouts (e.g. AZERTY), swallowed other shortcuts like
+      // Ctrl+A because Electron matches globals by physical keycode.
+      // Fixes: #399
       //
-      // The console mirror forwards [WCO Diagnostic] / [WCO Shim] /
-      // [Drag Shim] messages from any webContents (including the
-      // BrowserView that hosts claude.ai) back to stdout so probes
-      // run from preload land in launcher.log alongside the main
-      // window probe. Filtered prefixes avoid mirroring claude.ai's
-      // noisy console.
-      //
-      // The Ctrl+Q handler is replicated here from the per-window
-      // setup above because before-input-event only fires on the
-      // webContents that has keyboard focus. The BrowserView has
-      // its own webContents that takes focus over the main window,
-      // so a handler on the main window alone never sees keypresses
-      // when the BrowserView is focused (the typical case). Adding
-      // it to every webContents covers main + BrowserView + popups.
-      // Linux-only because the per-window handler above is
-      // Linux-only (and macOS has Cmd+Q natively).
+      // before-input-event only fires on the webContents that has keyboard
+      // focus, and the BrowserView hosting claude.ai takes focus over the
+      // main window, so the handler is added to every webContents
+      // (main + BrowserView + popups).
+      // Linux-only because macOS has Cmd+Q natively.
       if (process.platform === 'linux') {
         result.app.on('web-contents-created', (_evt, wc) => {
-          if (TITLEBAR_STYLE !== 'native') {
-            wc.on('console-message', (event) => {
-              const msg = (event && event.message) || '';
-              if (msg.startsWith('[WCO Diagnostic]')
-                || msg.startsWith('[WCO Shim]')
-                || msg.startsWith('[Drag Shim]')) {
-                console.log('[BrowserView]', msg);
-              }
-            });
-          }
           wc.on('before-input-event', (event, input) => {
             if (input.type === 'keyDown' && input.control
               && !input.alt && !input.shift && !input.meta
@@ -811,7 +720,6 @@ Module.prototype.require = function(id) {
       // $XDG_CONFIG_HOME/autostart/claude-desktop.desktop is honoured by
       // every mainstream DE (GNOME/KDE/XFCE/Cinnamon/MATE/LXQt). Fixes: #128
       if (process.platform === 'linux') {
-        const fs = require('fs');
         const os = require('os');
 
         // XDG Base Directory Spec §3: autostart lives under $XDG_CONFIG_HOME/autostart,
@@ -840,9 +748,9 @@ Module.prototype.require = function(id) {
         // AppImageLauncher get a file that launches a `claude-desktop`
         // binary not on $PATH, silently failing at next login. Icon=
         // accepts an absolute file path; DEs fall back gracefully when
-        // they can't extract the embedded icon. For deb/RPM/Nix,
+        // they can't extract the embedded icon. For RPM,
         // 'claude-desktop' resolves via the launcher shim and the
-        // hicolor icon name matches scripts/packaging/{deb,rpm}.sh.
+        // hicolor icon name matches scripts/packaging/rpm.sh.
         const resolveAutostartTarget = () => {
           if (process.env.APPIMAGE) {
             return {
@@ -858,8 +766,10 @@ Module.prototype.require = function(id) {
         // so DEs group autostarted and launched instances (#779).
         const resolveStartupWMClass = () => {
           try {
-            const { desktopNameToWMClass } = require('./frame-fix-autostart.js');
-            const derived = desktopNameToWMClass(require('./package.json').desktopName);
+            // ChromiumはdesktopNameから.desktopを除いた値をウィンドウクラスにする
+            const { desktopName } = require('./package.json');
+            const derived = typeof desktopName === 'string' && desktopName.endsWith('.desktop')
+              ? desktopName.slice(0, -'.desktop'.length) : '';
             if (derived) return derived;
             console.warn('[Frame Fix] package.json desktopName unusable; StartupWMClass falls back to app.name');
           } catch (err) {
@@ -868,12 +778,13 @@ Module.prototype.require = function(id) {
           return result.app.name;
         };
 
-        const buildAutostartContent = () => {
+        // argsはバンドルが渡す--startupで、ログイン時の起動の判定に使用される
+        const buildAutostartContent = (args) => {
           const { exec, icon } = resolveAutostartTarget();
           return `[Desktop Entry]
 Type=Application
 Name=Claude
-Exec=${exec}
+Exec=${[exec, ...args.map(escapeExecArg)].join(' ')}
 Icon=${icon}
 StartupWMClass=${resolveStartupWMClass()}
 Terminal=false
@@ -905,7 +816,7 @@ X-GNOME-Autostart-enabled=true
             try {
               fs.mkdirSync(autostartDir, { recursive: true });
               if (opts.openAtLogin) {
-                fs.writeFileSync(autostartPath, buildAutostartContent());
+                fs.writeFileSync(autostartPath, buildAutostartContent(opts.args ?? []));
                 console.log('[Autostart] wrote', autostartPath);
               } else {
                 try {
@@ -924,14 +835,13 @@ X-GNOME-Autostart-enabled=true
         console.log('[Autostart] XDG Autostart shim installed');
       }
 
-      // Detect in-place package upgrade (dpkg/rpm rename-replace of
+      // Detect in-place package upgrade (rpm rename-replace of
       // app.asar) and offer a restart, since post-swap window loads
       // mix v(N+1) HTML/assets with the v(N) IPC/preload still in
-      // memory. AppImage and Nix are immune (immutable running file);
+      // memory. AppImage is immune (immutable running file);
       // the watcher just no-ops there. Fixes: see PR #564.
       const armUpgradeWatcher = () => {
         if (process.platform !== 'linux') return;
-        const fs = require('fs');
         const asarPath = path.join(process.resourcesPath, 'app.asar');
         let baseline;
         try { baseline = fs.statSync(asarPath); } catch { return; }
@@ -943,7 +853,7 @@ X-GNOME-Autostart-enabled=true
           let cur;
           try { cur = fs.statSync(asarPath); } catch { return; }
           // ino catches rename-replace; mtime catches in-place
-          // rewrite. Either is sufficient on its own for dpkg/rpm,
+          // rewrite. Either is sufficient on its own for rpm,
           // but checking both keeps us honest against odd packagers.
           if (cur.ino === baseline.ino
             && cur.mtimeMs === baseline.mtimeMs) return;
@@ -974,8 +884,7 @@ X-GNOME-Autostart-enabled=true
         // Watch the parent dir, not the file: file-level fs.watch
         // loses the inode across rename-replace. Filename filter
         // ignores unrelated activity in the resources dir; 5s
-        // debounce covers dpkg's .dpkg-new → rename dance and
-        // similar multi-stage swaps in rpm/Nix.
+        // debounce covers rpm's multi-stage swap.
         const watcher = fs.watch(path.dirname(asarPath),
           (_evt, filename) => {
             if (filename !== 'app.asar') return;

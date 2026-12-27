@@ -10,7 +10,7 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
-const { acorn } = require('./file-manager-source.cjs');
+const acorn = require('./acorn.cjs');
 
 function digests(dir) {
 	const out = {};
