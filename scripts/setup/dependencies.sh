@@ -238,6 +238,13 @@ setup_nodejs() {
 			| awk '{print $1}'
 	) || true
 
+	# verify_sha256は期待値が空の場合に検証を省略するため、先に確認する
+	if [[ ! $node_expected_sha256 =~ ^[0-9a-f]{64}$ ]]; then
+		echo "Could not get the Node.js tarball SHA-256 from $shasums_url" >&2
+		cd "$project_root" || exit 1
+		exit 1
+	fi
+
 	if ! verify_sha256 "$work_dir/$node_tarball" \
 		"$node_expected_sha256" 'Node.js tarball'; then
 		cd "$project_root" || exit 1

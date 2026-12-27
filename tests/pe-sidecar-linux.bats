@@ -71,6 +71,33 @@ FIXTURE
 	grep -qF 'cannot run on Linux' "$TEST_TMP/build/index.chunk-BD.js"
 }
 
+@test "guards the 20.3155.1 inline export once and keeps it on a second run" {
+	write_github_fixture
+	sed -i 's/async function m(e,l){/exports.connectGithubBuiltinMcp=async function(e,l,g,_=s,x){/; s/exports\.connectGithubBuiltinMcp=m;$//' \
+		"$TEST_TMP/build/index.chunk-BD.js"
+	run patch_pe_sidecar_linux_guard
+	[[ $status -eq 0 ]]
+	[[ $output == *'refuses the Windows .exe on Linux'* ]]
+	grep -qF 'async function(e,l,g,_=s,x){if(process.platform==="linux"&&' "$TEST_TMP/build/index.chunk-BD.js"
+	node --check "$TEST_TMP/build/index.chunk-BD.js"
+	cp "$TEST_TMP/build/index.chunk-BD.js" "$TEST_TMP/once.js"
+	run patch_pe_sidecar_linux_guard
+	[[ $status -eq 0 ]]
+	[[ $output == *'already present'* ]]
+	cmp "$TEST_TMP/build/index.chunk-BD.js" "$TEST_TMP/once.js"
+}
+
+@test "a named and an inline export together fail closed" {
+	write_github_fixture
+	printf '%s\n' 'exports.connectGithubBuiltinMcp=async function(e){return 1};' \
+		>> "$TEST_TMP/build/index.chunk-BD.js"
+	cp "$TEST_TMP/build/index.chunk-BD.js" "$TEST_TMP/before.js"
+	run patch_pe_sidecar_linux_guard
+	[[ $status -ne 0 ]]
+	[[ $output == *'ambiguous (2 sites)'* ]]
+	cmp "$TEST_TMP/build/index.chunk-BD.js" "$TEST_TMP/before.js"
+}
+
 @test "second run keeps the GitHub chunk byte-identical" {
 	write_github_fixture
 	patch_pe_sidecar_linux_guard > /dev/null

@@ -907,3 +907,81 @@ write_download_driver_fixture() {
 	patch_cowork_linux >/dev/null
 	grep -qP -- "$pattern" "$main_js"
 }
+
+# 20.3155.1では、上流が2つの文を変えた
+# ダウンロードドライバから "Download already in progress" のログが消え、
+# 関数内に残るログは "[downloadVM] The download" のみになった
+# smol-binのコピーは開始時のログが消え、結果のログのみになった
+DRIVER_20='async function HY(e,t=new AbortController,r={}){if(await _P(),xP().status!=="supported")return!1;if(So((0,n.join)(Fz(),Vnn),LN.sha).catch((()=>void 0)),TY)return tcl?.join(r),TY;let i=vzr("[downloadVM] The download",r);return work(i)}'
+
+#
+# @brief 固定データを、20.3155.1系のminify済み形状へ書き換える
+# @global main_js 書き換え対象のindex.js (更新する)
+# @note 書き換え元の文字列が見つからなければ失敗させ、固定データのずれを黙って通さない
+#
+write_20_cowork_fixture() {
+	write_18_cowork_fixture
+	MAIN_JS="$main_js" DRIVER="$DRIVER_20" node <<-'NODE' || return 1
+		const fs = require('fs');
+		const file = process.env.MAIN_JS;
+		let code = fs.readFileSync(file, 'utf8');
+		const swap = (from, to) => {
+			if (!code.includes(from)) {
+				console.error('fixture anchor missing: ' + from);
+				process.exit(1);
+			}
+			code = code.replace(from, () => to);
+		};
+		swap('async function aU(){return Lz().status==="supported"&&(J.info("[downloadVM] Download already in progress"),work())}',
+			process.env.DRIVER);
+		swap('J.info(`[VM:start] Copying smol-bin.${e}.vhdx to bundle if it differs: ${t} -> ${r}`),D6=', 'D6=');
+		fs.writeFileSync(file, code);
+	NODE
+}
+
+@test "20.3155.1 shapes: driver and smol-bin copy are patched, twice is byte-idempotent" {
+	write_20_cowork_fixture
+	export COWORK_STRICT=1
+	run patch_cowork_linux
+	[[ $status -eq 0 ]] || { printf '%s\n' "$output"; false; }
+	[[ $output == *'Patched early-return VM-download driver to skip on Linux'* ]]
+	[[ $output == *'Reused upstream smol-bin copy block on Linux'* ]]
+	[[ $output == *'Applied 13 cowork patches'* ]]
+	grep -qF 'if(await _P(),process.platform==="linux"||xP().status!=="supported")return!1;' "$main_js"
+	grep -qF 'D6="copy_smol_bin";let i=await t_c(t,r,void 0);J.info(`[VM:start] Copying smol-bin.${e}.vhdx to bundle (Linux): ${i}`),i==="kept_stale"&&(E6.smol_bin_stale=!0)}else J.warn(`[VM:start] smol-bin.${e}.vhdx not found at ${t}`);}await C,process.platform==="linux"&&' "$main_js"
+	# win32側のログは書き換えない
+	[[ $(grep -oF 'J.info(`[VM:start] smol-bin.${e}.vhdx: ${i}`)' "$main_js" | wc -l) -eq 1 ]]
+	node --check "$main_js"
+
+	local before name pattern _sample
+	before=$(sha256sum "$main_js" | cut -d' ' -f1)
+	run patch_cowork_linux
+	[[ $status -eq 0 ]]
+	[[ $output == *'VM-download Linux block already applied (Patch 1c-A)'* ]]
+	[[ $output == *'Linux smol-bin copy block already present'* ]]
+	[[ $(sha256sum "$main_js" | cut -d' ' -f1) == "$before" ]]
+
+	# 上流の形状が変わった2つの文は、製品の検証と同じパターンで照合する
+	local checked=0
+	while IFS=$'\t' read -r name pattern _sample; do
+		[[ $name == 'vm-download-blocked-linux' \
+			|| $name == 'smol-bin-linux-copy' ]] || continue
+		grep -qP -- "$pattern" "$main_js" || { echo "marker: $name"; return 1; }
+		checked=$((checked + 1))
+	done < "$MARKERS_TSV"
+	[[ $checked -eq 2 ]]
+}
+
+@test "20.3155.1 shapes: a copy whose result log changed fails closed in strict mode" {
+	write_20_cowork_fixture
+	# 適用済みの目印にするログを作れない場合は、再実行で2重に挿入されるため書き込まない
+	sed -i 's/\[VM:start\] smol-bin.${e}.vhdx: ${i}/[VM:start] smol-bin result ${i}/' "$main_js"
+	grep -qF 'smol-bin result ${i}' "$main_js"
+	local before
+	before=$(sha256sum "$main_js" | cut -d' ' -f1)
+	export COWORK_STRICT=1
+	run patch_cowork_linux
+	[[ $status -ne 0 ]]
+	[[ $output == *'Patch 9 (smol-bin Linux copy)'* ]]
+	[[ $(sha256sum "$main_js" | cut -d' ' -f1) == "$before" ]]
+}

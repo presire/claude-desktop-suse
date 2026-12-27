@@ -280,6 +280,16 @@ module.exports = {
   // when a folder is picked; non-iterable results break "Add folder".
   enumRegistrySubkeys: () => [],
   enumRegistryValues: () => [],
+  enumRegistryValuesAsync: async () => [],
+
+  // Methods 20.3155.1 added. The bundle guards only against the whole module
+  // being null, so each has to exist and answer "unknown" or "not done".
+  // lockScreen must not claim success: the app would treat the screen as
+  // locked.
+  lockScreen: () => false,
+  isSpeakerMuted: () => null,
+  watchPlayingSound: () => undefined,
+  getDisplayUuid: () => undefined,
 
   // Called from app 'quit' with (exitCode, timeoutMs): on Windows a watchdog
   // that ends a process stuck in teardown. No-op on Linux: Electron is

@@ -1564,22 +1564,41 @@ class LocalBackend extends BackendBase {
         log(`${this.backendName} spawn: pid=${proc.pid}`);
         this.processes.set(id, proc);
 
+        proc.on('error', (err) => {
+            this.emitEvent({ type: 'error', id, message: err.message });
+            // 起動できなかった場合、Nodeはexitを発行しない
+            // (killの失敗等では子が動いているため、記録を残す)
+            if (proc.pid === undefined) {
+                this.processes.delete(id);
+                this.emitEvent({ type: 'exit', id, exitCode: 127, signal: null });
+            }
+        });
+
+        // ファイル記述子が枯渇した場合、Nodeは入出力のストリームを作成せず、
+        // 後からerrorを発行する
+        if (!proc.stdout) return proc;
+
+        // 読み取りの境界で分かれた多バイト文字は、次のデータと繋げて復号する
+        proc.stdout.setEncoding('utf8');
+        proc.stderr.setEncoding('utf8');
         proc.stdout.on('data', (data) => {
-            this.emitEvent({ type: 'stdout', id, data: data.toString() });
+            this.emitEvent({ type: 'stdout', id, data });
         });
 
         proc.stderr.on('data', (data) => {
-            this.emitEvent({ type: 'stderr', id, data: data.toString() });
+            this.emitEvent({ type: 'stderr', id, data });
+        });
+
+        // 子が先に標準入力を閉じると、書き込みはEPIPEになる
+        // 受け取らないとuncaughtExceptionになり、全セッションが終了する
+        proc.stdin.on('error', (err) => {
+            log(`${this.backendName}: stdin of ${id} failed: ${err.message}`);
         });
 
         proc.on('exit', (exitCode, signal) => {
             log(`${this.backendName}: process ${id} exited: code=${exitCode}, signal=${signal}`);
             this.processes.delete(id);
             this.emitEvent({ type: 'exit', id, exitCode, signal });
-        });
-
-        proc.on('error', (err) => {
-            this.emitEvent({ type: 'error', id, message: err.message });
         });
 
         return proc;
@@ -3378,8 +3397,8 @@ function detectBackend(emitEvent) {
                     + 'namespace. This is common on Ubuntu 24.04+ where '
                     + 'AppArmor blocks unprivileged user namespaces by '
                     + 'default (apparmor_restrict_unprivileged_userns=1). '
-                    + 'See the "Cowork on Ubuntu 24.04" section in '
-                    + 'docs/TROUBLESHOOTING.md for the AppArmor profile '
+                    + 'See the "Cowork on AppArmor-blocked Systems" section '
+                    + 'in docs/TROUBLESHOOTING.md for the AppArmor profile '
                     + 'fix.');
             } else {
                 logError(`bwrap probe failed: ${e.message || '(no message)'}`);

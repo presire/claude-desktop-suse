@@ -71,7 +71,7 @@ cd claude-desktop-suse
 ### Claude version
 
 By default the build downloads the Claude release that the patch scripts are verified against  
-(`CLAUDE_PINNED_VERSION` in `scripts/setup/detect-host.sh`, currently `19.39161.7`)  
+(`CLAUDE_PINNED_VERSION` in `scripts/setup/detect-host.sh`, currently `20.3155.1`)  
 and checks it against the SHA-256 pinned for the target architecture.  
 (see [D-005](DECISIONS.md#d-005--builds-default-to-a-verified-claude-release))  
 
@@ -148,8 +148,9 @@ and verifies both against SHA-256 values recorded in `scripts/packaging/appimage
 The resulting AppImage needs `fusermount3` (`fuse3`) but not `libfuse2`.  
 
 Local builds embed no update information;  
-release builds (`GITHUB_ACTIONS`) embed the `gh-releases-zsync` update information  
+CI builds (`GITHUB_ACTIONS`) embed the `gh-releases-zsync` update information  
 and fail if `appimagetool` does not produce the `.zsync` file.  
+GitHub Releases carry only the `.rpm` packages; neither the AppImage nor its `.zsync` file is published.  
 
 <br>
 

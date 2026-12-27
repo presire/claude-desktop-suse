@@ -6,7 +6,8 @@
 #
 # AppDirを組み立て、AppRun・デスクトップエントリ・アイコン・AppStreamの
 # メタ情報を入れ、appimagetoolで1つのAppImageにまとめる
-# GitHub Actionsでは更新情報を埋め込み、.zsyncも公開用の名前へ移す
+# GitHub Actionsでは更新情報を埋め込み、.zsyncをAppImageの隣へ移す
+# (GitHub Releasesで公開するのはRPMのみで、AppImageと.zsyncは公開しない)
 #
 # 使い方 : appimage.sh <version> <architecture> <work_dir> <app_staging_dir>
 #          <package_name>
@@ -422,7 +423,7 @@ run_appimagetool() {
 # ローカルビルドでは更新情報を付けない
 if [[ ${GITHUB_ACTIONS:-} != 'true' ]]; then
 	echo 'Running locally - building AppImage without update information'
-	echo '(Update info and zsync files are only generated in GitHub Actions for releases)'
+	echo '(Update info and zsync files are only generated in GitHub Actions)'
 
 	if ! run_appimagetool "$appdir_path" "$output_path"; then
 		echo "Failed to build AppImage using $appimagetool_path" >&2
@@ -444,7 +445,7 @@ echo "Update info: $update_info"
 # 出力先はカレントディレクトリ (run_appimagetoolにより作業ディレクトリ) の
 # AppImageの基本名になる
 # 古いファイルが下の確認を通ってしまわないよう先に消し、
-# その後、従来どおり公開しているAppImageの隣へ移す
+# その後、AppImageの隣へ移す
 zsync_cwd="$work_dir/${output_filename}.zsync"
 zsync_file="${output_path}.zsync"
 rm -f "$zsync_cwd" "$zsync_file"
@@ -460,7 +461,7 @@ if [[ -f $zsync_cwd && $zsync_cwd != "$zsync_file" ]]; then
 	mv "$zsync_cwd" "$zsync_file" || exit 1
 fi
 # 埋め込んだ更新情報は、導入済みのAppImageをこのファイルへ向ける
-# これが無いリリースは対処更新を壊すため、欠落は致命的として扱う
+# 更新情報と揃わないAppImageを作らないため、欠落は致命的として扱う
 if [[ ! -f $zsync_file ]]; then
 	echo "zsync file not found at $zsync_file" >&2
 	exit 1

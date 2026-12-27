@@ -126,6 +126,24 @@ _stub_command() {
 	[[ $output == *'Installing Node.js v22.23.2 locally'* ]]
 }
 
+@test "setup_nodejs: a missing checksum stops before the tarball is extracted" {
+	# SHASUMS256.txtの取得失敗と、対象の行がない場合
+	local body
+	_stub_command node 'echo "v22.11.9"'
+	_stub_command tar "touch '$BATS_TEST_TMPDIR/extracted'"
+	for body in 'exit 4' 'echo "0000  other.tar.xz"'; do
+		_stub_command wget "[[ \$1 == -O ]] && { echo tarball > \"\$2\"; exit 0; }; $body"
+
+		rc=0
+		(setup_nodejs) >"$out" 2>&1 || rc=$?
+		output=$(<"$out")
+
+		[[ $rc -ne 0 && $output == *'Could not get the Node.js tarball SHA-256'* ]] \
+			|| { echo "case: $body: $output"; return 1; }
+		[[ ! -e $BATS_TEST_TMPDIR/extracted ]]
+	done
+}
+
 # @electron/asarの固定バージョン (claude-desktop-debian #960)
 
 #

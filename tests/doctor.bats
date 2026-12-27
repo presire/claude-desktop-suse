@@ -62,6 +62,7 @@ setup() {
 	unset _COWORK_VFSD_PATHS
 	unset _DOCTOR_DEV_ROOT
 	unset _DOCTOR_ETC_ROOT
+	unset _DOCTOR_SECRET_BACKEND
 
 	# ホスト側のusernsのsysctlと検査結果がAppImageのサンドボックス判定に
 	# 入らないよう (#884)、サンドボックスを起動できるホストを既定とする
@@ -158,7 +159,7 @@ SHIM
 #
 _skip_gtk_query() {
 	command() {
-		if [[ $1 == '-v' && $2 == 'gtk-query-immodules-3.0' ]]; then
+		if [[ $1 == '-v' && $2 == gtk-query-immodules-3.0* ]]; then
 			return 1
 		fi
 		builtin command "$@"
@@ -247,10 +248,10 @@ _skip_gtk_query() {
 	# shellcheck disable=SC2317 # テスト用のスタブは_doctor_check_im_modulesから間接的に呼び出されるため
 	_pkg_installed() { return 0; }
 	# shellcheck disable=SC2317 # commandの代替はcommand -vと検証対象のヘルパーから間接的に呼び出されるため
-	gtk-query-immodules-3.0() {
+	gtk-query-immodules-3.0-64() {
 		echo '"ibus" "IBus" "ibus" "/usr/share/locale" "*"'
 	}
-	export -f gtk-query-immodules-3.0
+	export -f gtk-query-immodules-3.0-64
 
 	GTK_IM_MODULE='ibus'
 	run _doctor_check_im_modules opensuse
@@ -284,26 +285,42 @@ _skip_gtk_query() {
 # =============================================================================
 
 @test "_doctor_check_im_modules: warns when GTK_IM_MODULE not in immodules cache" {
-	# gtk-query-immodules-3.0はximだけを返し、fcitxは載っていない状態
+	# gtk-query-immodules-3.0-64はximだけを返し、fcitxは載っていない状態
 	# shellcheck disable=SC2317 # commandの代替は検証対象のヘルパーから間接的に呼び出されるため
-	gtk-query-immodules-3.0() {
+	gtk-query-immodules-3.0-64() {
 		echo '"xim" "X Input Method" "gtk30" "/usr/share/locale" "*"'
 	}
-	export -f gtk-query-immodules-3.0
+	export -f gtk-query-immodules-3.0-64
 
 	GTK_IM_MODULE='fcitx'
 	run _doctor_check_im_modules opensuse
 	[[ $output == *'[WARN]'* ]]
 	[[ $output == *"'fcitx' not listed"* ]]
-	[[ $output == *'gtk-query-immodules-3.0 --update-cache'* ]]
+	[[ $output == *'sudo gtk-query-immodules-3.0-64 --update-cache'* ]]
+}
+
+@test "_doctor_check_im_modules: uses the unsuffixed command when -64 is missing" {
+	# shellcheck disable=SC2317 # commandの代替は検証対象のヘルパーから間接的に呼び出されるため
+	command() {
+		[[ $1 == '-v' && $2 == 'gtk-query-immodules-3.0-64' ]] && return 1
+		builtin command "$@"
+	}
+	# shellcheck disable=SC2317 # 同上
+	gtk-query-immodules-3.0() {
+		echo '"xim" "X Input Method" "gtk30" "/usr/share/locale" "*"'
+	}
+
+	GTK_IM_MODULE='fcitx'
+	run _doctor_check_im_modules opensuse
+	[[ $output == *'sudo gtk-query-immodules-3.0 --update-cache'* ]]
 }
 
 @test "_doctor_check_im_modules: no warning when active module is in cache" {
 	# shellcheck disable=SC2317 # commandの代替は検証対象のヘルパーから間接的に呼び出されるため
-	gtk-query-immodules-3.0() {
+	gtk-query-immodules-3.0-64() {
 		echo '"xim" "X Input Method" "gtk30" "/usr/share/locale" "*"'
 	}
-	export -f gtk-query-immodules-3.0
+	export -f gtk-query-immodules-3.0-64
 
 	GTK_IM_MODULE='xim'
 	run _doctor_check_im_modules opensuse
@@ -324,10 +341,10 @@ _skip_gtk_query() {
 	# CLAUDE_GTK_IM_MODULE=ximがGTK_IM_MODULE=ibusより優先されるため、
 	# キャッシュの警告は出ない
 	# shellcheck disable=SC2317 # commandの代替は検証対象のヘルパーから間接的に呼び出されるため
-	gtk-query-immodules-3.0() {
+	gtk-query-immodules-3.0-64() {
 		echo '"xim" "X Input Method" "gtk30" "/usr/share/locale" "*"'
 	}
-	export -f gtk-query-immodules-3.0
+	export -f gtk-query-immodules-3.0-64
 
 	GTK_IM_MODULE='ibus'
 	CLAUDE_GTK_IM_MODULE='xim'
@@ -536,7 +553,7 @@ _source_launcher_common() {
 	[[ $status -eq 0 ]]
 	[[ $output == *'Chrome sandbox: not used'* ]]
 	[[ $output != *'sudo'* ]]
-	[[ $_doctor_failures -eq 0 ]]
+	[[ $output != *'[FAIL]'* ]]
 }
 
 @test "_doctor_check_chrome_sandbox: rpm reports a missing helper" {
@@ -569,7 +586,7 @@ _source_launcher_common() {
 	[[ $output == *'not recognized as Claude Desktop'* ]]
 	[[ $output != *'stale lock found'* ]]
 	[[ $output != *'Fix: rm'* ]]
-	[[ $_doctor_failures -eq 0 ]]
+	[[ $output != *'[FAIL]'* ]]
 }
 
 @test "_doctor_check_device_registry: silent without a registry file" {
@@ -630,7 +647,7 @@ _source_launcher_common() {
 	[[ $output != *'TPM'* ]]
 	[[ $output != *'hardware'* ]]
 	[[ $output != *'confirmed'* ]]
-	[[ $_doctor_failures -eq 0 ]]
+	[[ $output != *'[FAIL]'* ]]
 }
 
 @test "_doctor_check_device_registry: keyless pair wins over a stale none row" {
@@ -687,13 +704,12 @@ _source_launcher_common() {
 	for i in "${!labels[@]}"; do
 		label=${labels[$i]}
 		printf '%s' "${fixtures[$i]}" > "$registry"
-		_doctor_failures=0
 		run _doctor_check_device_registry "$XDG_CONFIG_HOME/Claude"
 		[[ $status -eq 0 ]] || { echo "case: $label"; return 1; }
 		[[ $output != *'registration'* ]] || { echo "case: $label"; return 1; }
 		[[ $output != *'Device registry: registered'* ]] \
 			|| { echo "case: $label"; return 1; }
-		[[ $_doctor_failures -eq 0 ]] || { echo "case: $label"; return 1; }
+		[[ $output != *'[FAIL]'* ]] || { echo "case: $label"; return 1; }
 	done
 }
 
@@ -746,7 +762,7 @@ _source_launcher_common() {
 		[[ $output != *'registration'* ]]
 		[[ $output != *'Device registry: registered'* ]]
 	fi
-	[[ $_doctor_failures -eq 0 ]]
+	[[ $output != *'[FAIL]'* ]]
 }
 
 @test "_doctor_check_device_registry: parser-less fallback never reports a nested pk1 as registered" {
@@ -760,7 +776,7 @@ _source_launcher_common() {
 	[[ $status -eq 0 ]]
 	[[ $output == *'cannot verify'* ]]
 	[[ $output != *'Device registry: registered'* ]]
-	[[ $_doctor_failures -eq 0 ]]
+	[[ $output != *'[FAIL]'* ]]
 }
 
 @test "_doctor_check_device_registry: corrupt JSON is silent and does not fail" {
@@ -770,7 +786,7 @@ _source_launcher_common() {
 	run _doctor_check_device_registry "$XDG_CONFIG_HOME/Claude"
 	[[ $status -eq 0 ]]
 	[[ -z $output ]]
-	[[ $_doctor_failures -eq 0 ]]
+	[[ $output != *'[FAIL]'* ]]
 }
 
 @test "_doctor_check_device_registry: never prints account ids or key material" {
@@ -1553,4 +1569,139 @@ _write_fm_rpm_launcher() {
 	mv "$TEST_TMP/vsock" "$_DOCTOR_DEV_ROOT/vhost-vsock"
 	mv "$TEST_TMP/kvm-bin/qemu-system-x86_64" "$TEST_TMP/qemu"
 	! selected '' || return 1
+}
+
+# =============================================================================
+# _doctor_check_keyring_persistence : 認証情報の保存先
+# =============================================================================
+
+@test "_doctor_check_keyring_persistence: reports the backend, never as a failure" {
+	# 4つ組 : バックエンドの状態、CLAUDE_PASSWORD_STORE、判定、出力に含まれる文字列
+	local -a cases=(
+		present '' '[PASS]' 'Keyring: org.freedesktop.secrets reachable'
+		absent '' '[WARN]' 'Keyring: no Secret Service or KWallet'
+		present basic '[WARN]' 'Keyring: CLAUDE_PASSWORD_STORE=basic'
+	)
+	local i
+	for (( i = 0; i < ${#cases[@]}; i += 4 )); do
+		_DOCTOR_SECRET_BACKEND="${cases[i]}" CLAUDE_PASSWORD_STORE="${cases[i + 1]}" \
+			run _doctor_check_keyring_persistence
+		[[ $status -eq 0 && $output == *"${cases[i + 2]}"* \
+			&& $output == *"${cases[i + 3]}"* && $output != *'[FAIL]'* ]] \
+			|| { echo "case: ${cases[i]}/${cases[i + 1]}: $output"; return 1; }
+	done
+}
+
+@test "_doctor_check_keyring_persistence: a forced keyring skips the probe silently" {
+	_DOCTOR_SECRET_BACKEND='absent' CLAUDE_PASSWORD_STORE='gnome-libsecret' \
+		run _doctor_check_keyring_persistence
+	[[ $status -eq 0 ]]
+	[[ -z $output ]]
+}
+
+@test "_doctor_check_keyring_persistence: no session bus is info only" {
+	unset DBUS_SESSION_BUS_ADDRESS
+	export XDG_RUNTIME_DIR="$TEST_TMP/empty-runtime"
+	mkdir -p "$XDG_RUNTIME_DIR"
+	run _doctor_check_keyring_persistence
+	[[ $status -eq 0 ]]
+	[[ $output == *'unable to probe the session bus'* ]]
+	[[ $output != *'[PASS]'* && $output != *'[WARN]'* && $output != *'[FAIL]'* ]]
+}
+
+@test "_secret_backend_reachable: kwallet name in the bus listing counts as reachable" {
+	export DBUS_SESSION_BUS_ADDRESS='unix:path=/dev/null'
+	# shellcheck disable=SC2317 # 検証対象のヘルパーから間接的に呼び出されるため
+	busctl() { printf 'org.kde.kwalletd6 123 - - - - -\n'; }
+	run _secret_backend_reachable
+	[[ $status -eq 0 ]]
+	[[ $output == 'org.kde.kwalletd6' ]]
+}
+
+# =============================================================================
+# _doctor_check_disk_space : 空き容量の段階
+# =============================================================================
+
+@test "_doctor_check_disk_space: tiers and their boundaries" {
+	# 0099は、8進数として計算すると失敗してPASSの分岐に落ちる
+	local c free_mb level
+	for c in 50=FAIL 0099=FAIL 100=WARN 499=WARN 500=PASS 2048=PASS; do
+		free_mb=${c%=*} level=${c#*=}
+		# shellcheck disable=SC2317 # 検証対象のヘルパーから間接的に呼び出されるため
+		df() { printf 'Avail\n%sM\n' "$free_mb"; }
+		run _doctor_check_disk_space "$XDG_CONFIG_HOME"
+		[[ $output == *"[$level]"* && $output == *"$((10#$free_mb))MB free"* ]] \
+			|| { echo "case: $c got: $output"; return 1; }
+	done
+}
+
+@test "_doctor_check_disk_space: an unreadable value is a visible skip, not a PASS" {
+	local body
+	for body in 'printf "Avail\nN/A\n"' 'return 127'; do
+		eval "df() { $body; }"
+		run _doctor_check_disk_space "$XDG_CONFIG_HOME"
+		[[ $status -eq 0 && $output == *'Disk space: unable to read (df)'* ]] \
+			|| { echo "case: $body got: $output"; return 1; }
+		[[ $output != *'[PASS]'* && $output != *'[WARN]'* && $output != *'[FAIL]'* ]]
+	done
+}
+
+# =============================================================================
+# KVMバックエンドの前提とbwrapの遮断判定
+# =============================================================================
+
+@test "_doctor_is_userns_denial: matches the denials the daemon recognizes, not other errors" {
+	local err
+	for err in \
+		'bwrap: setting up uid map: Permission denied' \
+		'bwrap: setting up gid map: Permission denied' \
+		'bwrap: No permissions to create new namespace, likely because the kernel does not allow non-privileged user namespaces.' \
+		'bwrap: Creating new namespace failed: Operation not permitted'
+	do
+		_doctor_is_userns_denial "$err" || { echo "case: $err"; return 1; }
+	done
+	run _doctor_is_userns_denial "bwrap: Can't find source path /x: No such file or directory"
+	[[ $status -eq 1 ]]
+}
+
+@test "_doctor_check_vsock: the fix and its persistence are shown only when KVM is in use" {
+	export _DOCTOR_DEV_ROOT="$TEST_TMP/dev"
+	mkdir -p "$_DOCTOR_DEV_ROOT"
+	run _doctor_check_vsock true
+	[[ $output == *'[WARN]'* ]]
+	[[ $output == *'sudo modprobe vhost_vsock'* ]]
+	[[ $output == *'/etc/modules-load.d/vhost_vsock.conf'* ]]
+
+	run _doctor_check_vsock false
+	[[ $output == *'not found'* ]]
+	[[ $output != *'[WARN]'* && $output != *'modprobe'* ]]
+
+	touch "$_DOCTOR_DEV_ROOT/vhost-vsock"
+	run _doctor_check_vsock true
+	[[ $output == *'[PASS]'* ]]
+}
+
+@test "_doctor_check_vm_images: looks where the daemon looks, bundle first" {
+	local config_dir="$XDG_CONFIG_HOME/Claude"
+	local bundle="$config_dir/vm_bundles/claudevm.bundle"
+	local base="$HOME/.local/share/claude-desktop/vm"
+	mkdir -p "$bundle" "$base"
+
+	run _doctor_check_vm_images "$config_dir" true
+	[[ $output == *'rootfs not found'* && $output == *'smol-bin not found'* ]]
+	[[ $output == *'[WARN]'* && $output == *'download is disabled on Linux'* ]]
+
+	run _doctor_check_vm_images "$config_dir" false
+	[[ $output == *'only the KVM backend needs it'* ]]
+	[[ $output != *'[WARN]'* && $output != *'disabled on Linux'* ]]
+
+	# 手動配置のsmol-bin.vhdxは、デーモンが変換しないため数えない
+	touch "$base/rootfs.vhdx" "$base/smol-bin.vhdx"
+	run _doctor_check_vm_images "$config_dir" true
+	[[ $output == *"($base/rootfs.vhdx)"* && $output == *'smol-bin not found'* ]]
+
+	touch "$bundle/rootfs.vhdx" "$bundle/smol-bin.vhdx" "$base/rootfs.qcow2"
+	run _doctor_check_vm_images "$config_dir" true
+	[[ $output == *"($bundle/rootfs.vhdx)"* && $output == *"($bundle/smol-bin.vhdx)"* ]]
+	[[ $output != *'not found'* ]]
 }

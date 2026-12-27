@@ -72,7 +72,7 @@ cd claude-desktop-suse
 ### Claudeのバージョン
 
 デフォルトでは、ビルドはパッチスクリプトの検証対象であるClaudeリリースをダウンロードして  
-(`scripts/setup/detect-host.sh`の`CLAUDE_PINNED_VERSION`、現在は`19.39161.7`)、
+(`scripts/setup/detect-host.sh`の`CLAUDE_PINNED_VERSION`、現在は`20.3155.1`)、
 対象アーキテクチャ用に固定されたSHA-256と照合します。  
 (詳しくは、[D-005](DECISIONS.md#d-005--builds-default-to-a-verified-claude-release)を参照)  
 
@@ -150,8 +150,9 @@ AppImageビルドは、`PATH`に`appimagetool`がある場合はそれを使用�
 生成されたAppImageは`fusermount3` (`fuse3`) を必要としますが、`libfuse2`は不要です。  
 
 ローカルビルドには更新情報が埋め込まれません。  
-リリースビルド (`GITHUB_ACTIONS`) は`gh-releases-zsync`更新情報を埋め込み、  
+CIでのビルド (`GITHUB_ACTIONS`) は`gh-releases-zsync`更新情報を埋め込み、  
 `appimagetool`が`.zsync`ファイルを生成しない場合は失敗します。  
+GitHub Releasesで公開するのは`.rpm`のみで、AppImageと`.zsync`ファイルは公開しません。  
 
 <br>
 

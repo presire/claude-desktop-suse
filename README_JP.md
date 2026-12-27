@@ -106,7 +106,8 @@ Node.jsの要件とビルド時の用意方法については、[Node.jsとasar]
 
 ### ビルド済みリリースの利用
 
-[リリースページ](https://github.com/presire/claude-desktop-suse/releases)から最新の.rpmまたは.AppImageをダウンロードできます。  
+[リリースページ](https://github.com/presire/claude-desktop-suse/releases)から最新の.rpmをダウンロードできます。  
+AppImageは公開していないため、`./build.sh --build appimage`でビルドしてください。  
 
 #### RPM署名鍵のインポート
 

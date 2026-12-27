@@ -198,8 +198,9 @@ claude-desktop --version                     # version you are running
 - **Locally built RPM:** pull this repository, rebuild (the default build uses
   the pinned release in `scripts/setup/detect-host.sh`), then
   `sudo zypper install ./claude-desktop-VERSION-ARCH.rpm`.
-- **AppImage:** update with AppImageUpdate (zsync) or download the newer
-  AppImage.
+- **AppImage:** pull this repository and rebuild with
+  `./build.sh --build appimage`. AppImages are not published, so AppImageUpdate
+  finds no newer file.
 
 Quit Claude Desktop completely (tray → Quit) and start it again afterwards.
 If the banner remains on the newest pinned release, `./build.sh --claude-version latest`
@@ -265,7 +266,7 @@ bundle` means the pinned release no longer contains
 `case "linux": return "/etc/claude-desktop/org-plugins"` inside a
 `switch (process.platform) { ... }` body (the same text in a comment or in
 settings metadata does not count). Claude 18.35363.2 and later, including
-the pinned 19.39161.7, ship that case themselves, so the SUSE org-plugins
+the pinned 20.3155.1, ship that case themselves, so the SUSE org-plugins
 patch was retired. Before shipping, check whether upstream moved the path
 or dropped Linux support, then restore a patch or update the tripwire and
 [Organization Plugins](CONFIGURATION.md#organization-plugins).
@@ -375,9 +376,10 @@ appearing, IME composition broken):
    sudo zypper install ibus-gtk3
    ```
 
-2. Refresh the GTK immodules cache:
+2. Refresh the GTK immodules cache (on 32-bit systems the command has no
+   `-64` suffix):
    ```bash
-   sudo gtk-query-immodules-3.0 --update-cache
+   sudo gtk-query-immodules-3.0-64 --update-cache
    ```
 
 3. If IBus integration is still broken, override the IM module for Electron only:
@@ -394,6 +396,35 @@ appearing, IME composition broken):
    (Note: the global hotkey then depends on the XDG GlobalShortcuts
    portal and compositor support; see
    [Global Hotkey Not Working (Wayland)](#global-hotkey-not-working-wayland).)
+
+### Claude Desktop crashes immediately on launch (AppArmor)
+
+If the kernel setting `apparmor_restrict_unprivileged_userns` is `1`, AppArmor
+blocks the user namespaces that Chromium's sandbox needs, and the RPM build
+exits before a window appears in X11 sessions. The launcher log
+(`~/.cache/claude-desktop-suse/launcher.log`) then contains
+`FATAL:sandbox/linux/services/credentials.cc` and the exit code is 133. Wayland
+sessions run with `--no-sandbox` and are not affected. openSUSE and SLE do not
+turn this setting on by default.
+
+`sudo claude-desktop --doctor` reports it under **User namespaces**; only root
+can see whether a profile is loaded. To allow user namespaces for the packaged
+Electron binary only:
+
+```bash
+sudo tee /etc/apparmor.d/claude-desktop <<'EOF'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile claude-desktop /usr/lib/claude-desktop/node_modules/electron/dist/electron flags=(unconfined) {
+    userns,
+
+    include if exists <local/claude-desktop>
+}
+EOF
+
+sudo apparmor_parser -r /etc/apparmor.d/claude-desktop
+```
 
 ### Cowork on AppArmor-blocked Systems (#351)
 
@@ -427,8 +458,18 @@ fails and names the missing part:
   boot and restarts forever without it. The Windows package this build uses does
   not contain the image, and the VM image download is disabled on Linux, so you
   have to place `smol-bin.qcow2` next to `rootfs.qcow2` yourself, in
-  `~/.local/share/claude-desktop/vm/` or in the app's VM bundle directory. If
-  you do not have these images, use the default bwrap backend.
+  `~/.local/share/claude-desktop/vm/` or in the app's VM bundle directory
+  (`~/.config/Claude/vm_bundles/claudevm.bundle/`). `--doctor` lists both files
+  as `VM image: rootfs` and `VM image: smol-bin`. If you do not have these
+  images, use the default bwrap backend.
+
+The backend also needs `/dev/vhost-vsock`. Load the module now and on every
+boot:
+
+```bash
+sudo modprobe vhost_vsock
+echo vhost_vsock | sudo tee /etc/modules-load.d/vhost_vsock.conf
+```
 
 `VM guest did not become ready in time` means that the VM started but its
 tools did not answer within 90 seconds. The VM is stopped again, so the next

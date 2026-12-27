@@ -106,6 +106,29 @@ teardown() {
 	done
 }
 
+@test "release.yml accepts only vX.Y.Z+claudeA.B.C tags" {
+	# ワークフローの手順をそのまま取り出して実行する
+	local step="$TEST_TMP/meta.sh" tag
+	awk '
+		/^      - name: Get tag metadata$/ { found = 1; next }
+		found && /^        run: \|$/ { body = 1; next }
+		body && /^      - name: / { exit }
+		body { sub(/^          /, ""); print }
+	' "$SCRIPT_DIR/../.github/workflows/release.yml" > "$step"
+	[[ -s $step ]]
+
+	export GITHUB_OUTPUT="$TEST_TMP/output"
+	GITHUB_REF='refs/tags/v3.3.26+claude19.39161.7' bash -e "$step"
+	grep -qx 'wrapper_version=3.3.26' "$GITHUB_OUTPUT"
+	grep -qx 'claude_version=19.39161.7' "$GITHUB_OUTPUT"
+
+	for tag in v3.3.26 v3.3.26+19.39161.7 v3.3.26+claudefoo v3.3.26+claude1.2 3.3.26+claude1.2.3; do
+		GITHUB_REF="refs/tags/$tag" run bash -e "$step"
+		[[ $status -ne 0 && $output == *'must look like'* ]] \
+			|| { echo "case: $tag: $output"; return 1; }
+	done
+}
+
 @test "default build fetches the pinned version with the amd64 SHA-256" {
 	resolve_latest_url > /dev/null 2>&1
 	[[ $claude_nupkg_filename == "AnthropicClaude-${CLAUDE_PINNED_VERSION}-full.nupkg" ]]

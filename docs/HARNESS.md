@@ -19,7 +19,7 @@ bats tests
 ./tests/test-artifact-appimage.sh <artifact-dir>
 ```
 
-artifact validatorは、RPM/AppImageの`--version` fast pathを表示・D-Bus・ユーザー状態なしで確認します。artifactが指定ディレクトリにない場合は`[SKIP]`を出力して終了し、実artifactの検証済みPASSとは扱いません。artifactがある場合のlaunch smokeは、`xvfb-run`と`dbus-run-session`の下で全てのXDG rootを分離し、`setsid`のプロセスグループを終了処理します。
+artifact validatorは、RPM/AppImageの`--version` fast pathを表示・D-Bus・ユーザー状態なしで確認します。artifactが指定ディレクトリにない場合は`[SKIP]`を出力して終了し、実artifactの検証済みPASSとは扱いません。artifactがある場合のlaunch smokeは、直接起動した`Xvfb` (`-displayfd`で空いているdisplay番号を取得) と`dbus-run-session`の下で全てのXDG rootを分離し、`setsid`のプロセスグループを終了処理します。
 
 Batsとartifact validatorが低レベルの責務を持ち、外部harnessへ静的検査やpackage assertionを移しません。
 
@@ -57,9 +57,10 @@ probe logは`/tmp/opencode/claude-desktop-suse-logs.<pid>/`へ保持され、run
 | --- | --- | --- |
 | `rpm2cpio` and `cpio` | Uninstalled RPM file probes | RPM extraction failure is recorded; launch remains unavailable |
 | `xprop` | X11/XWayland PID, title, and WM_CLASS probes | The L2 probe group is `SKIP` |
+| EWMH window manager (for example `openbox`) | Publishes `_NET_CLIENT_LIST`, which the window probes read. A bare `Xvfb` has none | `window_reachability` and `window_title` are `FAIL` even though the window is shown; start one before running |
 | `dbus-send` from `dbus-1-tools` | Optional PID-owned StatusNotifierItem probe (`StatusNotifierItem-<pid>-` name, or unique-name owner PID via `org.freedesktop.DBus.GetConnectionUnixProcessID`) | Tray probe is `SKIP` |
 | `setsid` | External-harness process-group cleanup | External L2 launch can `FAIL`; install it before running |
-| `xvfb-run`, `dbus-run-session`, `setsid` | Artifact-validator launch smoke | Artifact smoke is `SKIP` |
+| `Xvfb`, `dbus-run-session`, `setsid` | Artifact-validator launch smoke | Artifact smoke is `SKIP` |
 
 openSUSE/SLEでは不足するツールを`zypper`で導入してください。`xprop`はX11/XWaylandセッションでのみ使えます。`DISPLAY`がなく`WAYLAND_DISPLAY`だけがあるnative Waylandでは、window queryをサポート済みとはせず、launcher process、launcher log、window、trayを含むL2 probe group全体を明示的に`SKIP`にします。`xprop`がない場合も同じくL2 probe group全体がSKIPになります。
 

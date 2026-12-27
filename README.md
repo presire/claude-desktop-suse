@@ -105,7 +105,8 @@ See [Node.js and asar](docs/BUILDING.md#nodejs-and-asar) for the Node.js require
 
 ### Using Pre-built Releases
 
-Download the latest `.rpm` or `.AppImage` from the [Releases page](https://github.com/presire/claude-desktop-suse/releases).  
+Download the latest `.rpm` from the [Releases page](https://github.com/presire/claude-desktop-suse/releases).  
+AppImages are not published there; build one with `./build.sh --build appimage`.  
 
 #### Importing the RPM signing key
 

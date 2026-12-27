@@ -434,9 +434,14 @@ function extractBlock(str, startIdx, open = '{') {
 // Is the VM-image download driver guarded (Patch 1c-A)? Shared by the
 // already-applied check and the strict check. Only a guard right before the
 // driver's own log counts: another function may carry the same one.
-const downloadLog = '[downloadVM] Download already in progress';
+// 20.3155.1 dropped the "already in progress" log; the first one left in the
+// driver is "[downloadVM] The download", which older bundles carry later on.
+const downloadLogIndex = (src) => {
+    const idx = src.indexOf('[downloadVM] Download already in progress');
+    return idx !== -1 ? idx : src.indexOf('[downloadVM] The download');
+};
 const downloadDriverDone = (src) => {
-    const idx = src.indexOf(downloadLog);
+    const idx = downloadLogIndex(src);
     if (idx === -1) return false;
     const before = src.substring(Math.max(0, idx - 600), idx);
     return /if\(await [\w$]+\(\),process\.platform==="linux"\|\|[\w$]+\(\)\.status!=="supported"\)return!1;[^{}]{0,240}$/.test(before) ||
@@ -447,12 +452,12 @@ const downloadDriverDone = (src) => {
     let dlDriverDone = false, warmDone = false;
 
     // Site A: download driver — (X==null?void 0:X.status)!=="supported"?!1:
-    // The unique "[downloadVM] Download already in progress" log lives in
-    // the same function, confirming this is the VM-image driver gate.
+    // The download log (downloadLogIndex) lives in the same function,
+    // confirming this is the VM-image driver gate.
     const dlGateRe =
         /(\([\w$]+==null\?void 0:[\w$]+\.status\)!=="supported")\?!1:/;
     const earlyRe =
-        /if\s*\(\s*await\s+([\w$]+)\(\)\s*,\s*([\w$]+)\(\)\.status\s*!==\s*"supported"\s*\)\s*return\s*!1\s*;(?=[^{}]{0,240}?\[downloadVM\] Download already in progress)/;
+        /if\s*\(\s*await\s+([\w$]+)\(\)\s*,\s*([\w$]+)\(\)\.status\s*!==\s*"supported"\s*\)\s*return\s*!1\s*;(?=[^{}]{0,240}?\[downloadVM\] (?:Download already in progress|The download))/;
     if (downloadDriverDone(code)) {
         console.log('  VM-download Linux block already applied (Patch 1c-A)');
         alreadyCount++;
@@ -463,8 +468,7 @@ const downloadDriverDone = (src) => {
         console.log('  Patched early-return VM-download driver to skip on Linux');
         dlDriverDone = true;
         patchCount++;
-    } else if (dlGateRe.test(code) &&
-        code.includes('[downloadVM] Download already in progress')) {
+    } else if (dlGateRe.test(code) && downloadLogIndex(code) !== -1) {
         code = code.replace(dlGateRe,
             '(process.platform==="linux"||$1)?!1:');
         console.log('  Patched VM-download driver to skip on Linux');
@@ -475,8 +479,7 @@ const downloadDriverDone = (src) => {
         //   SUPPORT().status==="supported"&&(...download...)
         // Find it immediately before the unique download log so a
         // sibling feature-support check cannot be widened accidentally.
-        const downloadAnchor = '[downloadVM] Download already in progress';
-        const downloadIdx = code.indexOf(downloadAnchor);
+        const downloadIdx = downloadLogIndex(code);
         const start = Math.max(0, downloadIdx - 500);
         const region = code.substring(start, downloadIdx);
         const positiveRe = /([\w$]+\(\)\.status==="supported")&&\(/g;
@@ -1662,8 +1665,13 @@ function reinstallPushRe(listVar, entry) {
             // (0,module.method)(...) and uses a secure destination writer.
             // Reuse the exact upstream copy statements instead of trying to
             // reconstruct those call shapes from individual variable names.
+            // 20.3155.1 logs only the result of the copy, so the startup
+            // step name set right before it is the anchor there.
             const copyAnchor = '[VM:start] Copying smol-bin.';
-            const copyIdx = code.lastIndexOf(copyAnchor, anchorIdx);
+            let copyIdx = code.lastIndexOf(copyAnchor, anchorIdx);
+            if (copyIdx === -1) {
+                copyIdx = code.lastIndexOf('"copy_smol_bin"', anchorIdx);
+            }
             const winCondition = code.lastIndexOf(
                 'process.platform==="win32"){', copyIdx);
             const winIfStart = winCondition === -1
@@ -1751,18 +1759,26 @@ function reinstallPushRe(listVar, entry) {
                     winBlock.substring(declStart, copyEnd)
                         .includes('(0,')) {
                     let copyCode = winBlock.substring(declStart, copyEnd);
-                    copyCode = copyCode.replace(
-                        /\.vhdx to bundle(?: if it differs)?:/,
-                        '.vhdx to bundle (Linux):');
-                    const linuxBlock =
-                        'if(process.platform==="linux"){' + copyCode + '}';
-                    const insertPos = blockStart + winBlock.length;
-                    code = code.substring(0, insertPos) + linuxBlock +
-                        code.substring(insertPos);
-                    console.log('  Reused upstream smol-bin copy block on' +
-                        ' Linux (modern imported-call shape)');
-                    patchCount++;
-                    modernCopyApplied = true;
+                    copyCode = copyCode.includes(copyAnchor)
+                        ? copyCode.replace(
+                            /\.vhdx to bundle(?: if it differs)?:/,
+                            '.vhdx to bundle (Linux):')
+                        : copyCode.replace(
+                            /\[VM:start\] (smol-bin\.\$\{[$\w]+\}\.vhdx):/,
+                            '[VM:start] Copying $1 to bundle (Linux):');
+                    // The rewritten log is what a second run looks for, so
+                    // a copy without it must not be inserted.
+                    if (copyCode.includes('.vhdx to bundle (Linux):')) {
+                        const linuxBlock =
+                            'if(process.platform==="linux"){' + copyCode + '}';
+                        const insertPos = blockStart + winBlock.length;
+                        code = code.substring(0, insertPos) + linuxBlock +
+                            code.substring(insertPos);
+                        console.log('  Reused upstream smol-bin copy block' +
+                            ' on Linux (modern imported-call shape)');
+                        patchCount++;
+                        modernCopyApplied = true;
+                    }
                 }
             }
 

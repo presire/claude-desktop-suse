@@ -199,6 +199,30 @@ _resolve_titlebar_style() {
 }
 
 #
+# @brief セッションバスのメソッドを、導入済みのコマンドで呼び出す
+# @param $1 宛先のバス名
+# @param $2 オブジェクトのパス
+# @param $3 インターフェース名
+# @param $4 メソッド名
+# @stdout コマンドごとの形式の応答
+# @return 0: 応答あり、それ以外: 応答なし、または呼び出せるコマンドがない
+# @note dbus-send (dbus-1-tools) がない環境では、busctl (systemd)、gdbus (glib2-tools) の順に使用する
+#
+_session_bus_call() {
+	if command -v dbus-send &>/dev/null; then
+		dbus-send --session --print-reply --reply-timeout=1000 \
+			--dest="$1" "$2" "$3.$4"
+	elif command -v busctl &>/dev/null; then
+		busctl --user --timeout=1 call "$1" "$2" "$3" "$4"
+	elif command -v gdbus &>/dev/null; then
+		gdbus call --session --timeout 1 \
+			--dest "$1" --object-path "$2" --method "$3.$4"
+	else
+		return 127
+	fi 2>/dev/null
+}
+
+#
 # @brief 利用できるパスワードストアを調べ、--password-storeに渡す値を決める
 # @stdout kwallet6、gnome-libsecret、basicのいずれか
 # @note safeStorageとCookieの暗号化は、--password-storeで選ぶOSの資格情報ストアに依存する
@@ -221,21 +245,17 @@ _detect_password_store() {
 	fi
 
 	# KDE Plasma 6のキーリング
-	if dbus-send --session --print-reply --reply-timeout=1000 \
-		--dest=org.kde.kwalletd6 \
-		/modules/kwalletd6 \
-		org.kde.KWallet.isEnabled 2>/dev/null \
-		| grep -q 'boolean true'
+	if _session_bus_call org.kde.kwalletd6 /modules/kwalletd6 \
+		org.kde.KWallet isEnabled \
+		| grep -qw 'true'
 	then
 		echo 'kwallet6'
 		return
 	fi
 
 	# GNOME KeyringやKWallet 5の互換ブリッジ等
-	if dbus-send --session --print-reply --reply-timeout=1000 \
-		--dest=org.freedesktop.secrets \
-		/org/freedesktop/secrets \
-		org.freedesktop.DBus.Peer.Ping >/dev/null 2>&1
+	if _session_bus_call org.freedesktop.secrets /org/freedesktop/secrets \
+		org.freedesktop.DBus.Peer Ping >/dev/null
 	then
 		echo 'gnome-libsecret'
 		return

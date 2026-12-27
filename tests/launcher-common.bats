@@ -583,6 +583,40 @@ _path_without_cmp() {
 	done
 }
 
+@test "_detect_password_store: falls back to busctl, then gdbus, without dbus-send" {
+	unset CLAUDE_PASSWORD_STORE
+	# PATHにはスタブとgrepのみを置き、ホストのコマンドを見せない
+	local bin="$TEST_TMP/no-dbus-send" tool answer store
+	mkdir -p "$bin"
+	ln -s "$(command -v grep)" "$bin/grep"
+	for tool in busctl gdbus; do
+		for store in kwallet6 gnome-libsecret basic; do
+			case "$tool:$store" in
+				busctl:kwallet6) answer='echo "b true"' ;;
+				gdbus:kwallet6) answer='echo "(true,)"' ;;
+				# KWalletは導入済みで無効、Secret Serviceは応答する
+				*:gnome-libsecret) answer='[[ $* == *kwalletd6* ]] && echo "b false"; exit 0' ;;
+				*) answer='exit 1' ;;
+			esac
+			printf '#!%s\nprintf "%%s\\n" "$*" >> "%s"\n%s\n' \
+				"$BASH" "$TEST_TMP/$tool.args" "$answer" > "$bin/$tool"
+			chmod +x "$bin/$tool"
+			PATH="$bin" run _detect_password_store
+			[[ $status -eq 0 && $output == "$store" ]] \
+				|| { echo "case: $tool:$store got: $output"; return 1; }
+		done
+		mv "$bin/$tool" "$TEST_TMP/$tool.done"
+	done
+	grep -qx -- '--user --timeout=1 call org.kde.kwalletd6 /modules/kwalletd6 org.kde.KWallet isEnabled' \
+		"$TEST_TMP/busctl.args"
+	grep -qx -- 'call --session --timeout 1 --dest org.freedesktop.secrets --object-path /org/freedesktop/secrets --method org.freedesktop.DBus.Peer.Ping' \
+		"$TEST_TMP/gdbus.args"
+
+	# どのコマンドもない場合
+	PATH="$bin" run _detect_password_store
+	[[ $status -eq 0 && $output == 'basic' ]]
+}
+
 # =============================================================================
 # 補助関数 : ユーザー設定ファイルを書き出す
 # =============================================================================

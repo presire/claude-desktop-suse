@@ -199,17 +199,20 @@ _doctor_check_im_modules() {
 	fi
 
 	# GTKのimmodulesキャッシュに有効な入力メソッドが載っているかを確認する
-	# gtk-query-immodules-3.0がない環境ではGTK 3を使っていないとみなし
-	# 警告せずに素通りする (このコマンドを含むパッケージ名は環境によって異なる)
-	command -v gtk-query-immodules-3.0 &>/dev/null || return 0
+	# openSUSE/SLEの64bit環境では、コマンド名の末尾に-64が付く
+	# どちらの名前もない環境ではGTK 3を使用していないとみなし、警告しない
+	local query_cmd='gtk-query-immodules-3.0-64'
+	command -v "$query_cmd" &>/dev/null \
+		|| query_cmd='gtk-query-immodules-3.0'
+	command -v "$query_cmd" &>/dev/null || return 0
 
-	if ! gtk-query-immodules-3.0 2>/dev/null \
+	if ! "$query_cmd" 2>/dev/null \
 		| grep -q "\"$active_im\""; then
 		_warn \
 			"GTK immodules: '$active_im' not listed by" \
-			"gtk-query-immodules-3.0 (cache may be stale)"
+			"$query_cmd (cache may be stale)"
 		_info \
-			'Fix: sudo gtk-query-immodules-3.0 --update-cache'
+			"Fix: sudo $query_cmd --update-cache"
 	fi
 }
 
@@ -610,8 +613,8 @@ _doctor_check_filename_limit() {
 			'Workaround: move ~/.config/Claude onto a separate' \
 			'LUKS-encrypted ext4 volume (NAME_MAX=255) and symlink it'
 		_info \
-			'back. See docs/troubleshooting.md "Cowork: ENAMETOOLONG' \
-			'on encrypted home (eCryptfs)" for the worked steps.'
+			'back. See docs/TROUBLESHOOTING.md "Cowork fails with' \
+			'ENAMETOOLONG on encrypted home directories".'
 	fi
 }
 
@@ -953,6 +956,88 @@ _doctor_check_keyring_persistence() {
 				'(no busctl/gdbus or no session bus)'
 			;;
 	esac
+}
+
+#
+# @brief bwrapのエラーが、ユーザー名前空間の遮断によるものかを判定する
+# @param $1 bwrapの標準エラー出力
+# @return 0 = 遮断によるもの、1 = それ以外
+# @note Ubuntu 24.04のAppArmorは "setting up uid map: Permission denied" を返す
+#        デーモンのclassifyBwrapProbeErrorと判定を揃える
+#
+_doctor_is_userns_denial() {
+	local re='(user[[:space:]_-]?namespace|setting up [ug]id map|apparmor'
+	re+='|[Oo]peration not permitted|CLONE_NEW|CAP_SYS_ADMIN)'
+	[[ $1 =~ $re ]]
+}
+
+#
+# @brief KVMバックエンドが必要とするvsockのデバイスを確認する
+# @param $1 KVMバックエンドを使用する場合はtrue
+# @global _DOCTOR_DEV_ROOT /devの代わりに調べるディレクトリ (テスト用、参照のみ)
+#
+_doctor_check_vsock() {
+	local kvm_active="$1"
+	if [[ -e ${_DOCTOR_DEV_ROOT:-/dev}/vhost-vsock ]]; then
+		_pass 'vsock: module loaded'
+	elif [[ $kvm_active == true ]]; then
+		_warn 'vsock: /dev/vhost-vsock not found'
+		_info 'Fix: sudo modprobe vhost_vsock'
+		_info 'Persist across reboots: echo vhost_vsock |' \
+			'sudo tee /etc/modules-load.d/vhost_vsock.conf'
+	else
+		_info 'vsock: /dev/vhost-vsock not found'
+	fi
+}
+
+#
+# @brief KVMバックエンドが起動に使用するディスクイメージを確認する
+# @param $1 Claudeの設定ディレクトリ
+# @param $2 KVMバックエンドを使用する場合はtrue
+# @note 候補と優先順はデーモンのstartVMに揃える
+#        アプリのVMバンドルを先に調べ、なければ手動で配置するディレクトリを調べる
+#        rootfs.vhdxとsmol-bin.vhdxは、デーモンが起動時にqcow2へ変換する
+#
+_doctor_check_vm_images() {
+	local bundle_dir="$1/vm_bundles/claudevm.bundle"
+	local kvm_active="$2"
+	local base_dir="$HOME/.local/share/claude-desktop/vm"
+	local label path found size missing=false
+	local -a candidates
+	for label in rootfs smol-bin; do
+		candidates=(
+			"$bundle_dir/$label.qcow2"
+			"$bundle_dir/$label.vhdx"
+			"$base_dir/$label.qcow2"
+		)
+		# 手動配置のディレクトリで変換するのは、rootfs.vhdxのみ
+		[[ $label == rootfs ]] && candidates+=("$base_dir/$label.vhdx")
+
+		found=''
+		for path in "${candidates[@]}"; do
+			if [[ -f $path ]]; then
+				found="$path"
+				break
+			fi
+		done
+
+		if [[ -n $found ]]; then
+			size=$(du -h "$found" 2>/dev/null | cut -f1)
+			_pass "VM image: $label ${size:-unknown size} ($found)"
+		elif [[ $kvm_active == true ]]; then
+			_warn "VM image: $label not found"
+			missing=true
+		else
+			_info "VM image: $label not found (only the KVM backend needs it)"
+		fi
+	done
+
+	if [[ $missing == true ]]; then
+		_info 'The VM image download is disabled on Linux. Place the' \
+			"files in $base_dir, or use the bwrap backend."
+		_info 'See docs/TROUBLESHOOTING.md "Cowork KVM backend does' \
+			'not start".'
+	fi
 }
 
 #
@@ -1773,7 +1858,7 @@ run_doctor() {
 					_info '  Profile is on disk but not loaded. Load it:'
 					_info "  sudo apparmor_parser -r $_aa_profile"
 				else
-					_info '  No profile found. See docs/troubleshooting.md'
+					_info '  No profile found. See docs/TROUBLESHOOTING.md'
 					_info '  "Claude Desktop crashes immediately on launch".'
 				fi
 			fi
@@ -1796,7 +1881,7 @@ run_doctor() {
 			_info '  crashes the app on launch in X11 sessions'
 			_info '  (credentials.cc FATAL). Wayland sessions run with'
 			_info '  --no-sandbox and are unaffected.'
-			_info '  See docs/troubleshooting.md "Claude Desktop crashes'
+			_info '  See docs/TROUBLESHOOTING.md "Claude Desktop crashes'
 			_info '  immediately on launch" for the profile to install.'
 		fi
 	fi
@@ -1930,9 +2015,7 @@ print(len(servers))
 			if [[ -n $_bwrap_probe_err ]]; then
 				_info "  stderr: $_bwrap_probe_err"
 			fi
-			# Ubuntu 24.04のAppArmorによる遮断かを判別し、対処方法を示す
-			local _userns_re='(user[[:space:]_-]?namespace|apparmor|[Oo]peration not permitted|CLONE_NEW|CAP_SYS_ADMIN)'
-			if [[ $_bwrap_probe_err =~ $_userns_re ]]; then
+			if _doctor_is_userns_denial "$_bwrap_probe_err"; then
 				_info \
 					'  Likely cause: unprivileged user namespaces' \
 					'are blocked.'
@@ -1940,8 +2023,8 @@ print(len(servers))
 					'  Common on Ubuntu 24.04+ where AppArmor sets' \
 					'apparmor_restrict_unprivileged_userns=1'
 				_info \
-					'  by default. See docs/troubleshooting.md' \
-					'"Cowork on Ubuntu 24.04" for the AppArmor profile fix.'
+					'  by default. See docs/TROUBLESHOOTING.md' \
+					'"Cowork on AppArmor-blocked Systems" for the profile fix.'
 			fi
 		fi
 	else
@@ -1976,15 +2059,7 @@ print(len(servers))
 		fi
 	fi
 
-	# vsockのカーネルモジュール
-	if [[ -e /dev/vhost-vsock ]]; then
-		_pass 'vsock: module loaded'
-	else
-		"$_kvm_issue" 'vsock: /dev/vhost-vsock not found'
-		if $_kvm_active; then
-			_info 'Fix: sudo modprobe vhost_vsock'
-		fi
-	fi
+	_doctor_check_vsock "$_kvm_active"
 
 	# KVMで使うツール (QEMUとsocat)
 	# virtiofsdはPATHの外に入る環境があるため、下で別に確認する
@@ -2014,17 +2089,7 @@ print(len(servers))
 	# KVMを選んだときだけ、見つからないことを警告する
 	_doctor_check_virtiofsd "$_kvm_active" "$_distro_id"
 
-	# VMのディスクイメージ
-	local vm_image
-	vm_image="${HOME}/.local/share/claude-desktop/vm/rootfs.qcow2"
-	if [[ -f $vm_image ]]; then
-		local vm_size
-		vm_size=$(du -h "$vm_image" 2>/dev/null \
-			| cut -f1) || vm_size='unknown size'
-		_pass "VM image: $vm_size"
-	else
-		_info 'VM image: not downloaded yet'
-	fi
+	_doctor_check_vm_images "$config_dir" "$_kvm_active"
 
 	# 実際に使われるバックエンドを求める (デーモンのdetectBackend()と同じ判定)
 	local cowork_backend='none (host-direct, no isolation)'

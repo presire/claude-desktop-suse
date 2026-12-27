@@ -46,6 +46,19 @@ teardown() {
 	[[ $output == '[]' ]]
 }
 
+@test "native stub: 20.3155.1 methods answer without claiming a result" {
+	run node -e '
+		const n = require(process.env.STUB_JS);
+		(async () => {
+			const values = await n.enumRegistryValuesAsync("HKCU", "Control Panel\\Accessibility");
+			console.log(JSON.stringify([values, n.lockScreen(), n.isSpeakerMuted(),
+				n.watchPlayingSound(() => {}) === undefined, n.getDisplayUuid(1) === undefined]));
+		})().catch((e) => { console.error(e); process.exit(1); });
+	'
+	[[ $status -eq 0 ]]
+	[[ $output == '[[],false,null,true,true]' ]]
+}
+
 @test "native stub: safe-fs round trip below an opened root" {
 	run node -e '
 		const fs = require("fs");

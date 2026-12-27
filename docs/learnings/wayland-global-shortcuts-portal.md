@@ -2,7 +2,7 @@
 
 # Wayland global shortcuts via the XDG GlobalShortcuts portal
 
-Quick Entry's global hotkey (`Ctrl+Alt+Space`) is focus-bound on modern GNOME Wayland; the native-Wayland path routes it through the XDG GlobalShortcuts portal (a merged `--enable-features=…,GlobalShortcutsPortal`), opt-in on GNOME via `CLAUDE_USE_WAYLAND=1` — which fixes GNOME ≤ 49. GNOME 50 / xdg-desktop-portal ≥ 1.20 was blocked by an upstream Electron gap ([electron/electron#51875](https://github.com/electron/electron/issues/51875)), fixed in Chromium 152 / Electron 44, the major this build pins ([D-004](../DECISIONS.md)). The upstream GNOME 50 retest ([claude-desktop-debian#805](https://github.com/aaddrick/claude-desktop-debian/issues/805)) showed that fix is necessary but not sufficient: the portal also needs an installed `<app-id>.desktop`. Here the RPM ships it and the AppImage launcher writes a hidden one ([§ The desktop-id gate](#the-desktop-id-gate-gnome-50-retest-805)); neither has been retested on an openSUSE GNOME 50 session.
+Quick Entry's global hotkey (`Ctrl+Alt+Space`) is focus-bound on modern GNOME Wayland; the native-Wayland path routes it through the XDG GlobalShortcuts portal (a merged `--enable-features=…,GlobalShortcutsPortal`), opt-in on GNOME via `CLAUDE_USE_WAYLAND=1` — which fixes GNOME ≤ 49. GNOME 50 / xdg-desktop-portal ≥ 1.20 was blocked by an upstream Electron gap ([electron/electron#51875](https://github.com/electron/electron/issues/51875)), fixed in Chromium 152 / Electron 44; this build pins Electron 45 ([D-004](../DECISIONS.md)). The upstream GNOME 50 retest ([claude-desktop-debian#805](https://github.com/aaddrick/claude-desktop-debian/issues/805)) showed that fix is necessary but not sufficient: the portal also needs an installed `<app-id>.desktop`. Here the RPM ships it and the AppImage launcher writes a hidden one ([§ The desktop-id gate](#the-desktop-id-gate-gnome-50-retest-805)); neither has been retested on an openSUSE GNOME 50 session.
 
 ## The problem (#404)
 
@@ -12,7 +12,7 @@ That stopped working on GNOME. mutter (GNOME ≥ 49) no longer honours XWayland-
 
 ## The launcher change (necessary, not sufficient)
 
-Electron ≥ 35 exposes Chromium's `GlobalShortcutsPortal` feature; this build installs Electron 44 (`electron_major` in `scripts/setup/dependencies.sh`, tracking the major in the Windows `.nupkg` per D-004). Under the **native Wayland ozone platform** the feature is *supposed* to route `globalShortcut.register()` through the `org.freedesktop.portal.GlobalShortcuts` D-Bus interface instead of an X11 grab. So `build_electron_args` adds `GlobalShortcutsPortal` to the native-Wayland feature set.
+Electron ≥ 35 exposes Chromium's `GlobalShortcutsPortal` feature; this build installs Electron 45 (`electron_major` in `scripts/setup/dependencies.sh`, tracking the major in the Windows `.nupkg` per D-004). Under the **native Wayland ozone platform** the feature is *supposed* to route `globalShortcut.register()` through the `org.freedesktop.portal.GlobalShortcuts` D-Bus interface instead of an X11 grab. So `build_electron_args` adds `GlobalShortcutsPortal` to the native-Wayland feature set.
 
 GNOME Wayland is **not** auto-flipped to native Wayland. `detect_display_backend` still only auto-forces Niri (no XWayland at all). The reason: GNOME Wayland is the default session for a large slice of users, and moving it off mature XWayland is a rendering / IME / HiDPI / fractional-scaling risk — shipped on argv-only verification, and through Electron 43 the portal route was a no-op on GNOME 50 anyway. GNOME users opt in with `CLAUDE_USE_WAYLAND=1`, which works after the one-time portal dialog: on GNOME ≤ 49 as-is, and on GNOME 50 once the app id resolves to an installed entry (upstream-verified, see below). Auto-selecting native Wayland on GNOME is deferred to a follow-up gated on a real "still renders correctly" check, not just "the flag reached argv."
 
@@ -59,7 +59,7 @@ The AppImage id is reverse-DNS. The RPM id has an installed entry but no dot (th
 
 Why it works on GNOME ≤ 49: older xdg-desktop-portal derived the app id from the systemd scope automatically and did not require `Registry.Register`.
 
-Filed upstream: [electron/electron#51875](https://github.com/electron/electron/issues/51875) and the underlying Chromium bug at [crbug 520262204](https://issues.chromium.org/issues/520262204). **Resolved upstream:** Chromium CL 8102824 ("Register app ID with the portal even when a systemd scope started", 2026-07-20) shipped in Chromium 152; the Electron issue closed 2026-08-23 as fixed in Electron 44 with no cherry-pick to 42/43. This build installs Electron 44, so the gap above is history for what we ship.
+Filed upstream: [electron/electron#51875](https://github.com/electron/electron/issues/51875) and the underlying Chromium bug at [crbug 520262204](https://issues.chromium.org/issues/520262204). **Resolved upstream:** Chromium CL 8102824 ("Register app ID with the portal even when a systemd scope started", 2026-07-20) shipped in Chromium 152; the Electron issue closed 2026-08-23 as fixed in Electron 44 with no cherry-pick to 42/43. This build installs Electron 45, so the gap above is history for what we ship.
 
 ## The desktop-id gate (GNOME 50 retest, #805)
 
