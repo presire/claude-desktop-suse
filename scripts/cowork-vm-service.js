@@ -11,12 +11,14 @@
  *   - HostBackend:  ホスト上でプロセスを直接実行する (隔離なし)
  *   - BwrapBackend: Bubblewrapの名前空間によるsandbox
  *   - KvmBackend:   vsockで通信するQEMU/KVM仮想マシン
+ *   - UnavailableBackend: 隔離できない環境で、実行を拒否する
  *
  * backendの選択 (自動検出、または環境変数COWORK_VM_BACKENDで指定):
  *   1. bwrap: bwrapが導入済みで動作する場合 (既定)
  *   2. kvm:   bwrapが未導入で、/dev/kvm、qemu-system-x86_64、/dev/vhost-vsockが使用できる場合
  *             (rootfsはstartVMの時点で確認する)
- *   3. host:  上記のbwrapとkvmを選べない場合と、導入済みのbwrapの動作確認に失敗した場合 (隔離なし)
+ *   3. なし:  上記のどちらも選べない場合と、導入済みのbwrapの動作確認に失敗した場合は、実行を拒否する
+ * hostは、COWORK_VM_BACKEND=hostを指定した場合のみ使用する (D-010)
  *
  * プロトコル:
  *   通信路:     Unixドメインソケット$XDG_RUNTIME_DIR/cowork-vm-service.sock
@@ -198,6 +200,20 @@ function buildBaseSpawnEnv(appEnv) {
         }
     }
     return mergedEnv;
+}
+
+/**
+ * @brief NULを含む環境変数を拒否する
+ * @note Nodeのエラー文は値ごと出力するため、鍵やトークンがログに残る前に拒否する
+ *       bwrapへはNUL区切りの引数として渡すため、別の引数の混入も防ぐ
+ */
+function rejectNulInEnv(env) {
+    for (const [name, value] of Object.entries(env)) {
+        if (`${name}${value}`.includes('\0')) {
+            throw new Error('Environment variable '
+                + `${JSON.stringify(name)} contains a NUL byte`);
+        }
+    }
 }
 
 // ============================================================
@@ -1179,6 +1195,28 @@ function openMountFd(realPath, fsApi) {
     return { ok: true, fd, isDir };
 }
 
+/**
+ * @brief デーモンのPATHからbwrapの絶対パスを探す
+ * @returns 絶対パス、見つからない場合はnull
+ */
+function findBwrap() {
+    for (const dir of (process.env.PATH || '').split(path.delimiter)) {
+        if (!path.isAbsolute(dir)) continue;
+        const candidate = path.join(dir, 'bwrap');
+        try {
+            fs.accessSync(candidate, fs.constants.X_OK);
+            if (fs.statSync(candidate).isFile()) return candidate;
+        } catch (_) { /* このディレクトリにはない */ }
+    }
+    return null;
+}
+
+/**
+ * 動作確認と起動で同じbwrapを使用するため、デーモンの起動時に1回のみ決める
+ * 名前で起動すると、spawn RPCのenvにあるPATHで別の実行ファイルに差し替えられる
+ */
+const BWRAP_PATH = findBwrap();
+
 let _bindFdSupportCache = null;
 
 /** @brief bwrapが--bind-fdに対応しているかを判定する (結果はキャッシュする) */
@@ -1186,8 +1224,8 @@ function bwrapSupportsBindFd() {
     if (_bindFdSupportCache === null) {
         let help;
         try {
-            help = execFileSync('bwrap', ['--help'],
-                { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+            help = execFileSync(BWRAP_PATH, ['--help'],
+                { encoding: 'utf8', env: {}, stdio: ['ignore', 'pipe', 'pipe'] });
         } catch (e) {
             // --helpが非0で終了しても、出力があれば判定できる
             help = `${e.stdout || ''}${e.stderr || ''}`;
@@ -1417,19 +1455,13 @@ class LocalBackend {
      * @param {string[]} spawnArgs 引数の配列
      * @param {string} workDir 作業ディレクトリ
      * @param {object} env 環境変数
-     * @param {number[]} [stdioExtra] 子プロセスへ追加で渡すfd
+     * @param {Array<number|string>} [stdioExtra] 子プロセスへ追加で渡すfd、または'pipe'
      */
     _spawnLocal(id, spawnCmd, spawnArgs, workDir, env, stdioExtra) {
         const stdio = Array.isArray(stdioExtra) && stdioExtra.length > 0
             ? ['pipe', 'pipe', 'pipe', ...stdioExtra]
             : ['pipe', 'pipe', 'pipe'];
-        // Nodeのエラー文は値ごと出力するため、鍵やトークンがログに残る前に拒否する
-        for (const [name, value] of Object.entries(env)) {
-            if (`${name}${value}`.includes('\0')) {
-                throw new Error('Environment variable '
-                    + `${JSON.stringify(name)} contains a NUL byte`);
-            }
-        }
+        rejectNulInEnv(env);
         const proc = spawnProcess(spawnCmd, spawnArgs, {
             cwd: workDir,
             env,
@@ -1766,6 +1798,7 @@ class BwrapBackend extends LocalBackend {
         if (params.env?.HOME === undefined) {
             mergedEnv.HOME = `/sessions/${name}`;
         }
+        rejectNulInEnv(mergedEnv);
 
         const defaultBwrapArgs = buildDefaultBwrapArgs();
 
@@ -1862,10 +1895,23 @@ class BwrapBackend extends LocalBackend {
 
         // Nodeのspawnにはホスト側のcwdを使用する (ゲストのパスはホストに存在しない)
         // sandbox内の実際のcwdはbwrapの--chdirで設定する
+        //
+        // bwrap自体は隔離の外で動くため、アプリが送った環境変数 (LD_PRELOAD等) を渡さず、
+        // 空の環境で起動してsandbox内にのみ設定する
+        // トークンがargvに残らないように、--setenvは引数ではなくパイプで渡す
+        const envFd = 3 + stdioExtra.length;
         try {
-            this._spawnLocal(id, 'bwrap',
-                ['--chdir', guestWorkDir, ...bwrapArgs],
-                os.homedir(), mergedEnv, stdioExtra);
+            const proc = this._spawnLocal(id, BWRAP_PATH,
+                ['--args', String(envFd), '--chdir', guestWorkDir, ...bwrapArgs],
+                os.homedir(), {}, [...stdioExtra, 'pipe']);
+            const envPipe = proc.stdio?.[envFd];
+            // 起動に失敗した場合のEPIPEは、プロセスのerrorやexitで通知済み
+            envPipe?.on('error', (err) => {
+                log(`BwrapBackend: env pipe of ${id} failed: ${err.message}`);
+            });
+            envPipe?.end(Object.entries(mergedEnv)
+                .flatMap(([key, value]) => ['--setenv', key, value])
+                .map((arg) => `${arg}\0`).join(''));
         } finally {
             for (const fd of stdioExtra) {
                 try { fs.closeSync(fd); } catch (_) {}
@@ -3130,13 +3176,85 @@ class KvmBackend {
 }
 
 // ============================================================
+// UnavailableBackend: 隔離できない環境で実行を拒否する
+// ============================================================
+
+/**
+ * @brief 隔離の手段がない場合に、VMの起動とプロセスの実行を全て拒否するbackend
+ *
+ * デーモンは終了せず、理由をエラーとしてアプリへ返す
+ * 終了すると、アプリがデーモンの起動を繰り返すためである
+ */
+class UnavailableBackend extends LocalBackend {
+    /** @brief 拒否する理由を記憶する */
+    constructor(emitEvent, reason) {
+        super(emitEvent, 'UnavailableBackend', 'SIGTERM');
+        this.reason = reason;
+    }
+
+    /** @brief 拒否する理由と対処方法を持つエラーを作成する */
+    _refusal() {
+        return new Error(`Cowork needs an isolated environment: ${this.reason}. `
+            + 'Install or fix bubblewrap (claude-desktop --doctor shows the '
+            + 'details), or set COWORK_VM_BACKEND=host to run without isolation.');
+    }
+
+    /** @brief 常に拒否する */
+    async startVM() {
+        throw this._refusal();
+    }
+
+    /** @brief 常に拒否する */
+    async spawn() {
+        throw this._refusal();
+    }
+
+    /** @brief 常に拒否する */
+    async mountPath() {
+        throw this._refusal();
+    }
+
+    /** @brief 常に拒否する */
+    async installSdk() {
+        throw this._refusal();
+    }
+}
+
+// ============================================================
 // backendの判定
 // ============================================================
 
 /**
+ * @brief bwrapがsandboxを作成できるかを確認する
+ * @returns {string|null} 使用できない理由、使用できる場合はnull
+ */
+function probeBwrap() {
+    let problem = 'bubblewrap is not installed';
+    if (BWRAP_PATH) {
+        try {
+            execFileSync(BWRAP_PATH, ['--ro-bind', '/', '/', 'true'], {
+                env: {}, stdio: 'pipe', timeout: 5000
+            });
+            return null;
+        } catch (e) {
+            problem = 'the bubblewrap sandbox test failed';
+            logError(`bwrap probe failed: ${e.message || '(no message)'}`);
+            const stderr = e.stderr ? e.stderr.toString().trim() : '';
+            if (stderr) {
+                logError(`bwrap stderr: ${stderr.slice(0, 500)}`);
+            }
+        }
+    }
+    logError(`Backend: none (${problem}). Cowork will refuse to start. `
+        + 'Fix bwrap, or set COWORK_VM_BACKEND=kvm to opt into KVM.');
+    return problem;
+}
+
+/**
  * @brief 使用するbackendを判定して作成する
  * @param {function} emitEvent イベントを配信する関数
- * @returns {object} KvmBackend、BwrapBackend、HostBackendのいずれか
+ * @returns {object} KvmBackend、BwrapBackend、HostBackend、UnavailableBackendのいずれか
+ * @note HostBackendは明示的に指定された場合のみ返し、自動判定では選ばない (D-010)
  */
 function detectBackend(emitEvent) {
     const override = BACKEND_OVERRIDE;
@@ -3145,8 +3263,12 @@ function detectBackend(emitEvent) {
         switch (override.toLowerCase()) {
         case 'kvm':
             return new KvmBackend(emitEvent);
-        case 'bwrap':
-            return new BwrapBackend(emitEvent);
+        case 'bwrap': {
+            const problem = probeBwrap();
+            return problem
+                ? new UnavailableBackend(emitEvent, problem)
+                : new BwrapBackend(emitEvent);
+        }
         case 'host':
             return new HostBackend(emitEvent);
         default:
@@ -3155,43 +3277,22 @@ function detectBackend(emitEvent) {
     }
 
     // 自動判定: 最初にbwrapを試す
-    // bwrapがインストール済みでsandboxのprobeが失敗した場合は、黙ってKVMに進まずにhostで止める
+    // bwrapがインストール済みでsandboxのprobeが失敗した場合は、黙ってKVMに進まずに実行を拒否する
     // この状態でKVMを自動選択すると、rootfsが未準備の場合にユーザが壊れた再試行ループに陥る (#351)
-    let bwrapInstalled = false;
-    try {
-        execFileSync('which', ['bwrap'], { stdio: 'pipe' });
-        bwrapInstalled = true;
-    } catch (_) {
-        log('bwrap not installed');
-    }
-
-    if (bwrapInstalled) {
+    if (BWRAP_PATH) {
+        const problem = probeBwrap();
+        if (problem) return new UnavailableBackend(emitEvent, problem);
+        log('Backend: bwrap');
+        // KVM優先の自動判定から更新したユーザ向けの案内
         try {
-            execFileSync('bwrap', ['--ro-bind', '/', '/', 'true'], {
-                stdio: 'pipe', timeout: 5000
-            });
-            log('Backend: bwrap');
-            // KVM優先の自動判定から更新したユーザ向けの案内
-            try {
-                fs.accessSync('/dev/kvm',
-                    fs.constants.R_OK | fs.constants.W_OK);
-                log('Note: KVM is available but bwrap is now the default. '
-                    + 'Set COWORK_VM_BACKEND=kvm for full VM isolation.');
-            } catch (_) { /* KVMが使用できないため、案内は不要 */ }
-            return new BwrapBackend(emitEvent);
-        } catch (e) {
-            logError(`bwrap probe failed: ${e.message || '(no message)'}`);
-            const stderr = e.stderr ? e.stderr.toString().trim() : '';
-            if (stderr) {
-                logError(`bwrap stderr: ${stderr.slice(0, 500)}`);
-            }
-            logError(
-                'Falling back to host-direct (no isolation). Set '
-                + 'COWORK_VM_BACKEND=kvm to opt into KVM, or fix the '
-                + 'bwrap issue above to restore sandbox isolation.');
-            return new HostBackend(emitEvent);
-        }
+            fs.accessSync('/dev/kvm',
+                fs.constants.R_OK | fs.constants.W_OK);
+            log('Note: KVM is available but bwrap is now the default. '
+                + 'Set COWORK_VM_BACKEND=kvm for full VM isolation.');
+        } catch (_) { /* KVMが使用できないため、案内は不要 */ }
+        return new BwrapBackend(emitEvent);
     }
+    log('bwrap not installed');
 
     // 注: rootfsはここでは確認しない
     // アプリはrootfsをbundlePathにダウンロードするが、bundlePathはstartVM()まで不明である
@@ -3206,8 +3307,9 @@ function detectBackend(emitEvent) {
         log(`KVM not available: ${e.message}`);
     }
 
-    log('Backend: host (no isolation)');
-    return new HostBackend(emitEvent);
+    logError('Backend: none. Cowork will refuse to start.');
+    return new UnavailableBackend(emitEvent,
+        'neither bubblewrap nor KVM is available');
 }
 
 // ============================================================

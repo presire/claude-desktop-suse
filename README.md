@@ -154,7 +154,7 @@ To remove the key later: `sudo rpm -e gpg-pubkey-07faec11`
 ### Cowork isolation
 
 The package does not install `bubblewrap`, the default Cowork sandbox.  
-Without it, and when KVM is not available either, Cowork runs directly on the host with **no isolation**.  
+Without it, and when KVM is not available either, Cowork **refuses to start**; it does not run on the host unless you set `COWORK_VM_BACKEND=host`.  
 
 ```bash
 sudo zypper install bubblewrap

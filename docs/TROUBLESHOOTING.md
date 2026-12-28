@@ -350,11 +350,33 @@ sudo apparmor_parser -r /etc/apparmor.d/claude-desktop
 
 The same restriction affects two other parts:
 
-- **Cowork:** the bwrap sandbox probe fails, the daemon falls back to the
-  `host` backend (no isolation), and `--doctor` reports
+- **Cowork:** the bwrap sandbox probe fails, Cowork refuses to start (see
+  [below](#cowork-needs-an-isolated-environment)), and `--doctor` reports
   `bubblewrap: sandbox probe failed`. bwrap needs its own profile; see the
   upstream [AppArmor workaround](https://github.com/aaddrick/claude-desktop-debian/issues/351).
 - **AppImage:** see [AppImage Sandbox Warning](#appimage-sandbox-warning).
+
+### Cowork needs an isolated environment
+
+Cowork stops with `Cowork needs an isolated environment: ...` when it has no
+sandbox to run in. Earlier builds silently ran commands on the host instead.
+The message names the reason:
+
+- `neither bubblewrap nor KVM is available`, or `bubblewrap is not installed`
+  with `COWORK_VM_BACKEND=bwrap` — install the default sandbox:
+
+  ```bash
+  sudo zypper install bubblewrap
+  ```
+
+- `the bubblewrap sandbox test failed` — `bwrap` is installed but cannot create
+  a sandbox. `claude-desktop --doctor` shows its error message, usually blocked
+  user namespaces (see the AppArmor section above).
+
+Quit Claude Desktop completely and start it again afterwards; the choice is made
+once, when the Cowork daemon starts. To run without isolation at your own risk,
+set `COWORK_VM_BACKEND=host` (see
+[Cowork Backend](CONFIGURATION.md#cowork-backend)).
 
 ### Cowork KVM backend does not start
 

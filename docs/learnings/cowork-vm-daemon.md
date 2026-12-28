@@ -18,11 +18,20 @@ injects auto-launch code into the app's connect retry loop. It runs
 a child process cannot execute a file inside `.asar`.
 
 The daemon picks its backend in `detectBackend()`.
-`COWORK_VM_BACKEND=bwrap|kvm|host` overrides the choice. Otherwise it
-uses bwrap; if bwrap is installed but its probe fails, it stops at host
-and does not fall through to KVM (#351). KVM is auto-selected only when
-bwrap is absent and `/dev/kvm`, `qemu-system-x86_64` and
-`/dev/vhost-vsock` are available.
+`COWORK_VM_BACKEND=bwrap|kvm|host` overrides the choice; `bwrap` still
+has to pass the probe. Otherwise it
+uses bwrap; if bwrap is installed but its probe fails, it does not fall
+through to KVM (#351). KVM is auto-selected only when bwrap is absent and
+`/dev/kvm`, `qemu-system-x86_64` and `/dev/vhost-vsock` are available.
+When neither can be used, `UnavailableBackend` answers `startVM`, `spawn`,
+`mountPath` and `installSdk` with an error that names the reason (D-010).
+The daemon stays up: if it exited, the app would keep re-forking it.
+
+`bwrap` itself runs outside the sandbox, so nothing from the spawn RPC may
+influence it. Its absolute path is resolved once from the daemon's `PATH`,
+it starts with an empty environment, and the variables for the sandboxed
+command reach it as `--setenv` options through a pipe (`--args FD`). Do not
+move them to argv: they contain the OAuth token.
 
 ## Daemon Lifecycle and Recovery (#408)
 

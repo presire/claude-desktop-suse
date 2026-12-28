@@ -321,6 +321,51 @@ async function hostSuite() {
 	}
 }
 
+async function unavailableSuite() {
+	const marker = path.join(ROOT, 'ran-on-host');
+	const failing = path.join(ROOT, 'failing-bwrap');
+	const empty = path.join(ROOT, 'empty-path');
+	fs.mkdirSync(failing);
+	fs.mkdirSync(empty);
+	fs.writeFileSync(path.join(failing, 'bwrap'),
+		'#!/bin/sh\necho "setting up uid map: Permission denied" >&2\nexit 1\n',
+		{ mode: 0o755 });
+
+	// PATHを差し替え、ホストのbwrapとQEMUに左右されないようにする
+	for (const [backend, bin, reason] of [
+		['', failing, 'the bubblewrap sandbox test failed'],
+		['', empty, 'neither bubblewrap nor KVM is available'],
+		['bwrap', failing, 'the bubblewrap sandbox test failed'],
+		['bwrap', empty, 'bubblewrap is not installed'],
+	]) {
+		const daemon = startDaemon(backend, { PATH: bin });
+		try {
+			const socket = await connect(await daemon.socketPath);
+			const reader = makeReader(socket);
+			const calls = [
+				['startVM', {}],
+				['spawn', { id: 'p', name: 's', command: '/bin/sh',
+					args: ['-c', ': > ' + marker] }],
+				['mountPath', { subpath: 'x', mountName: 'x' }],
+				['installSdk', { sdkSubpath: 'x', version: '1' }],
+			];
+			for (const [method, params] of calls) {
+				const reply = await rpc(socket, reader, method, params);
+				assertEqual(reply.success, false, reason + ': ' + method);
+				assert(reply.error.includes(reason),
+					method + ': unexpected error ' + reply.error);
+			}
+			const reply = await rpc(socket, reader, 'isGuestConnected');
+			assertDeepEqual(reply.result, { connected: false },
+				reason + ': guest stays disconnected');
+			socket.end();
+		} finally {
+			stopDaemon(daemon.child);
+		}
+	}
+	assertEqual(fs.existsSync(marker), false, 'nothing ran on the host');
+}
+
 async function guestForwardingDisabledSuite() {
 	isolatedHome();
 	const { KvmBackend } = require(SERVICE);
@@ -938,6 +983,9 @@ async function shutdownSuite() {
 	case 'concurrency':
 		await concurrencySuite();
 		break;
+	case 'unavailable':
+		await unavailableSuite();
+		break;
 	case 'kvmguest':
 		await kvmGuestSuite();
 		break;
@@ -963,6 +1011,12 @@ NODE
 @test "host backend: session disk, memory, network, unknown, clean SIGTERM exit" {
 	run env TEST_ROOT="$TEST_ROOT" SERVICE_PATH="$SERVICE_PATH" \
 		HARNESS="$HARNESS" node "$HARNESS" host
+	[[ "$status" -eq 0 ]] || { echo "$output"; false; }
+}
+
+@test "no isolation: a failing or missing bwrap refuses every start instead of using the host" {
+	run env TEST_ROOT="$TEST_ROOT" SERVICE_PATH="$SERVICE_PATH" \
+		HARNESS="$HARNESS" node "$HARNESS" unavailable
 	[[ "$status" -eq 0 ]] || { echo "$output"; false; }
 }
 

@@ -298,7 +298,7 @@ setup_electron_asar() {
 	local asar_bin_path="$work_dir/node_modules/.bin/asar"
 	local parser_pkg="$work_dir/node_modules/acorn/package.json"
 	# AnthropicがWindowsのnupkgに同梱するElectronのメジャーに合わせる
-	# 20.3155.1はElectron 45.8.2を同梱している
+	# 20.3155.2はElectron 45.8.2を同梱している
 	# Electron 44 (Chromium 152) はxdg-desktop-portalのホストRegistryに
 	# アプリIDを登録する最初の系列で、ランチャーが登録するポータルの
 	# アプリIDはElectron 44の登録に依存する (docs/DECISIONS.md D-004)

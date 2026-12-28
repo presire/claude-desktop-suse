@@ -41,6 +41,17 @@ function assertEqual(actual, expected, msg) {
         " actual=" + JSON.stringify(actual));
 }
 
+// _spawnLocalの代わりに返し、bwrapへパイプで渡るsandbox内の環境を取り出す
+function envProc(args, onEnv) {
+    const end = (data) => {
+        const words = data.split("\0").slice(0, -1);
+        const env = {};
+        for (let i = 0; i < words.length; i += 3) env[words[i + 1]] = words[i + 2];
+        if (onEnv) onEnv(env);
+    };
+    return { stdio: { [args[args.indexOf("--args") + 1]]: { on() {}, end } } };
+}
+
 function assertDeepEqual(actual, expected, msg) {
     const a = JSON.stringify(actual);
     const e = JSON.stringify(expected);
@@ -264,7 +275,7 @@ const fresh = home + '/fresh-missing';
     b.mountBinds.set('gone', offMissing);
     b.mountBinds.set('fresh', fresh);
     let captured = null;
-    b._spawnLocal = (id, cmd, args) => { captured = args; };
+    b._spawnLocal = (id, cmd, args) => { captured = args; return envProc(args); };
     await b.spawn({ id: 'p1', name: 's1', command: process.execPath, args: [] });
     assert(captured !== null, 'spawn did not reach _spawnLocal');
     assert(!captured.includes(offMissing),
@@ -302,9 +313,9 @@ function indexOfTriple(args, a, b, c) {
     };
     let captured = null;
     let env = null;
-    b._spawnLocal = (id, cmd, args, cwd, spawnEnv) => {
+    b._spawnLocal = (id, cmd, args) => {
         captured = args;
-        env = spawnEnv;
+        return envProc(args, (e) => { env = e; });
     };
     const params = { id: 'p1', name: 's1', command: process.execPath, args: [],
         additionalMounts: { proj: { path: sub(proj), mode: 'ro+hide',
@@ -351,7 +362,7 @@ function indexOfTriple(args, a, b, c) {
     b.mountBinds.set('proj', proj);
     b.mountOptions.set('proj', { mode: 'ro+hide', hide: [{ path: '.ssh' }] });
     let captured = null;
-    b._spawnLocal = (id, cmd, args) => { captured = args; };
+    b._spawnLocal = (id, cmd, args) => { captured = args; return envProc(args); };
     await b.spawn({ id: 'p1', name: 's1', command: process.execPath, args: [],
         additionalMounts: { proj: { path: 'proc', mode: 'rw' } } });
     assert(captured !== null, 'spawn did not reach _spawnLocal');
@@ -431,6 +442,7 @@ function hasTriple(args, a, b, c) {
     b._spawnLocal = (id, cmd, args, wd, env, extra) => {
         captured = args;
         capturedExtra = extra;
+        return envProc(args);
     };
     await b.spawn({ id: 'p1', name: 's1', command: process.execPath, args: [] });
     _setBwrapBindFdCache(null);
@@ -439,8 +451,10 @@ function hasTriple(args, a, b, c) {
         'rw uses --bind-fd 3: ' + JSON.stringify(captured));
     assert(hasTriple(captured, '--ro-bind-fd', '4', guestMnt + '/roproj'),
         'ro uses --ro-bind-fd 4: ' + JSON.stringify(captured));
-    assert(Array.isArray(capturedExtra) && capturedExtra.length === 2,
-        'two fds through stdio: ' + JSON.stringify(capturedExtra));
+    assert(capturedExtra.length === 3 && capturedExtra.pop() === 'pipe',
+        'two fds and the env pipe through stdio: ' + JSON.stringify(capturedExtra));
+    assertEqual(captured[captured.indexOf('--args') + 1], '5',
+        'env pipe follows the fds');
     for (const fd of capturedExtra) {
         assertEqual(typeof fd, 'number', 'stdio fd is a number');
         let closed = false;

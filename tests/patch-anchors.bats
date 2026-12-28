@@ -218,7 +218,7 @@ _make_build_tree() {
 		'undeclared no-op' patch_demo aaa '' 1
 		"'patch_demo' left"
 		'allowlisted and declared no-op' patch_pe_sidecar_linux_guard aaa 1 0
-		'allowlisted no-op — the Windows-derived 20.3155.1 bundle may ship without'
+		'allowlisted no-op — the Windows-derived 20.3155.2 bundle may ship without'
 		'allowlisted but undeclared no-op' patch_config_write_merge aaa '' 1
 		"'patch_config_write_merge' is allowlisted but did not reach"
 	)

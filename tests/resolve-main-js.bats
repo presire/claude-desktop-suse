@@ -307,6 +307,46 @@ write_fm1_chunk() {
 }
 
 # =============================================================================
+# _check_umber_finch_absent: 端末情報を収集するモジュールの再混入の検知
+# =============================================================================
+
+@test "umber-finch check: a module file, a caller or a native string stops the build" {
+	local root="$TEST_TMP/contents"
+	# 3つ組: ケース名、置くファイル、内容
+	local -a cases=(
+		'encrypted payload, by file name' resources/umber-finch.bin 'opaque'
+		'caller' .vite/build/index.chunk-x.js 'request("umberFinch",{})'
+		'endpoint' .vite/build/index.chunk-x.js '`/api/organizations/${o}/device_check_token`'
+		'feature flag' .vite/build/index.chunk-x.js 'gate("4002574122")'
+		'native binding' node_modules/n/n.node $'\x01src\\umber_finch\\mod.rs\x01'
+	)
+	local i file
+	mkdir -p "$root/.vite/build"
+	printf '%s' 'case"device_check_unavailable":return"tawny_finch",1400257412299' \
+		> "$root/.vite/build/index.js"
+	run _check_umber_finch_absent "$root"
+	[[ $status -eq 0 && -z $output ]] || { echo "clean tree: $output"; return 1; }
+
+	for (( i = 0; i < ${#cases[@]}; i += 3 )); do
+		file="$root/${cases[i + 1]}"
+		mkdir -p "$(dirname "$file")"
+		printf '%s' "${cases[i + 2]}" > "$file"
+		run _check_umber_finch_absent "$root"
+		[[ $status -eq 1 && $output == *"$file"* ]] \
+			|| { echo "case: ${cases[i]}: $status: $output"; return 1; }
+		rm -f "$file"
+	done
+
+	run _check_umber_finch_absent "$root/missing"
+	[[ $status -eq 1 ]]
+
+	# 一覧を取得できない場合は「不在」とみなさない
+	find() { return 1; }
+	run _check_umber_finch_absent "$root"
+	[[ $status -eq 1 && $output == *'cannot list'* ]]
+}
+
+# =============================================================================
 # patch_exit_accelerator: Exitメニューのショートカット
 # =============================================================================
 

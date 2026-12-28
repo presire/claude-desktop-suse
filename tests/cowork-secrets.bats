@@ -30,6 +30,16 @@ function makeBackend(kind) {
     backend.captured = null;
     backend._spawnLocal = (id, cmd, args, workDir, env) => {
         backend.captured = { argv: [cmd, ...args], env };
+        if (kind !== "bwrap") return {};
+        // bwrapのsandbox内の環境はパイプで渡り、bwrap自体の環境は空になる
+        assert(Object.keys(env).length === 0, "bwrap itself got an environment");
+        const end = (data) => {
+            const words = data.split("\0").slice(0, -1);
+            for (let i = 0; i < words.length; i += 3) {
+                backend.captured.env[words[i + 1]] = words[i + 2];
+            }
+        };
+        return { stdio: { [args[args.indexOf("--args") + 1]]: { on() {}, end } } };
     };
     return backend;
 }

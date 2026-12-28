@@ -193,3 +193,40 @@ EOF
 		(( _fail_count == 1 )) || { echo "case: $label fail=$_fail_count"; return 1; }
 	done
 }
+
+@test "assert_no_hidden_reports: FAIL for the module, an unreadable tree or a guard outside the main chunk" {
+	local app="$TEST_TMP/app" label
+	local build="$app/.vite/build"
+	local guard='if(process.platform==="linux")return!1;'
+	mkdir -p "$build"
+	printf '%s' 'require("./index.chunk-main.js")' > "$build/index.js"
+	printf '%s' "function w(e){${guard}return!e()&&!process.env.CI}" \
+		'if(w(off))v.crashReporter.start({})' > "$build/index.pre.js"
+	printf '%s' "function p(){${guard}return!J().telemetry.disableNonessential}" \
+		'function s(){if(!p())return"off";return L("[EventLogging] CI run")}' \
+		> "$build/index.chunk-main.js"
+	_pass_count=0
+	_fail_count=0
+	assert_no_hidden_reports "$app" || true
+	(( _pass_count == 2 && _fail_count == 0 ))
+
+	for label in module missing other-chunk; do
+		rm -rf "$TEST_TMP/case"
+		case $label in
+			module)
+				cp -r "$app" "$TEST_TMP/case"
+				printf x > "$TEST_TMP/case/umber-finch.bin"
+				;;
+			other-chunk)
+				cp -r "$app" "$TEST_TMP/case"
+				cp "$build/index.chunk-main.js" \
+					"$TEST_TMP/case/.vite/build/index.chunk-other.js"
+				sed -i "s/if(process.platform===\"linux\")return!1;//" \
+					"$TEST_TMP/case/.vite/build/index.chunk-main.js"
+				;;
+		esac
+		_fail_count=0
+		assert_no_hidden_reports "$TEST_TMP/case" || true
+		(( _fail_count > 0 )) || { echo "case: $label"; return 1; }
+	done
+}

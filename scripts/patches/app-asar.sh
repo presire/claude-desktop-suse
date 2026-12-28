@@ -159,6 +159,9 @@ _run_suse_patch_stage() {
 	# Linuxでは自動更新と更新メタデータの取得を止める (D-001)
 	_run_suse_patch_function patch_disable_auto_updater "$mode" || _suse_patch_stage_fail
 
+	# Linuxではエラー報告と利用統計を送信しない (D-009)
+	_run_suse_patch_function patch_disable_telemetry "$mode" || _suse_patch_stage_fail
+
 	# ディレクトリかどうかを調べる補助関数で.asarのパスを除外する
 	# ElectronのASAR仮想ファイルシステムがapp.asarをフォルダと誤認し、
 	# Coworkへの誤った振り分けを防ぐため (#383、#622、#632)
@@ -219,6 +222,14 @@ patch_app_asar() {
 	cp -a "$claude_extract_dir/lib/net45/resources/app.asar.unpacked" "$app_staging_dir/" || exit 1
 	cd "$app_staging_dir" || exit 1
 	"$asar_exec" extract app.asar app.asar.contents || exit 1
+
+	# 端末情報を収集する隠しモジュールを含むリリースは出荷しない (D-009)
+	# ネイティブ部品も調べるため、スタブで置き換える前に確認する
+	_check_umber_finch_absent app.asar.contents || {
+		cd "$project_root" || exit 1
+		exit 1
+	}
+	echo 'Umber Finch module: not present'
 
 	# ウィンドウ枠の調整を実行時に差し込むラッパーを配置する
 	echo 'Creating BrowserWindow frame fix wrapper...'

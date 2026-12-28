@@ -153,7 +153,9 @@ sha256sum -c --ignore-missing SHA256SUMS.txt
 ### Coworkの分離
 
 Coworkの既定のサンドボックスである`bubblewrap`は、パッケージと一緒にはインストールされません。  
-`bubblewrap`がなく、KVMも使用できない場合、Coworkは**分離なし**でホスト上で直接動作します。  
+`bubblewrap`がなく、KVMも使用できない場合、Coworkは**起動を拒否します**。  
+
+`COWORK_VM_BACKEND=host`を指定しない限り、ホスト上で直接動作することはありません。  
 
 ```bash
 sudo zypper install bubblewrap

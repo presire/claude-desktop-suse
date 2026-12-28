@@ -1283,23 +1283,31 @@ except (AttributeError, TypeError):
 	fi
 
 	# 実際に使用されるバックエンド
-	local cowork_backend='none (host-direct, no isolation)'
+	local cowork_backend='none (Cowork refuses to start without bubblewrap or KVM)'
 	case "$backend" in
 		kvm) cowork_backend='KVM (full VM isolation, via override)' ;;
-		bwrap) cowork_backend='bubblewrap (namespace sandbox, via override)' ;;
+		bwrap)
+			if [[ $bwrap_found == false ]]; then
+				cowork_backend='none (Cowork refuses to start: bubblewrap is not installed)'
+			elif ((bwrap_rc != 0)); then
+				cowork_backend='none (Cowork refuses to start: bwrap probe failed — see above)'
+			else
+				cowork_backend='bubblewrap (namespace sandbox, via override)'
+			fi
+			;;
 		host) cowork_backend='host-direct (no isolation, via override)' ;;
 		# 解釈できない値は自動判定に任せる
 		invalid)
 			cowork_backend="auto-detect (invalid override '${COWORK_VM_BACKEND}' — see warning above)"
 			;;
 		*)
-			# bwrapの試行が通ればbwrapを使用し、通らなければhostへ落とす
+			# bwrapの試行が通ればbwrapを使用し、通らなければ実行を拒否する (D-010)
 			# bwrapが遮断されている場合にKVMが選ばれると誤解させないため (#351)
 			if [[ $bwrap_found == true ]]; then
 				if ((bwrap_rc == 0)); then
 					cowork_backend='bubblewrap (namespace sandbox)'
 				else
-					cowork_backend='host-direct (bwrap probe failed — see above)'
+					cowork_backend='none (Cowork refuses to start: bwrap probe failed — see above)'
 				fi
 			elif [[ $kvm_active == true ]]; then
 				cowork_backend='KVM (full VM isolation)'

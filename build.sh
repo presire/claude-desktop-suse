@@ -86,6 +86,8 @@ source "$script_dir/scripts/patches/config.sh"
 source "$script_dir/scripts/patches/exit-accelerator.sh"
 # shellcheck source=scripts/patches/updater.sh
 source "$script_dir/scripts/patches/updater.sh"
+# shellcheck source=scripts/patches/telemetry.sh
+source "$script_dir/scripts/patches/telemetry.sh"
 # shellcheck source=scripts/patches/pe-sidecar.sh
 source "$script_dir/scripts/patches/pe-sidecar.sh"
 

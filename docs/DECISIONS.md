@@ -24,6 +24,8 @@ Decisions are not deleted. If a decision is revisited, the entry is marked `Supe
 | [D-006](#d-006--patches-that-change-nothing-fail-the-build) | 2026-10-23 | Accepted | Patches that change nothing fail the build |
 | [D-007](#d-007--debian-features-are-ported-only-when-the-windows-bundle-needs-them) | 2026-11-15 | Accepted | Debian features are ported only when the Windows bundle needs them |
 | [D-008](#d-008--only-the-current-pin-is-supported-and-what-upstream-handles-is-not-patched) | 2026-12-27 | Accepted | Only the current pin is supported, and what upstream handles is not patched |
+| [D-009](#d-009--hidden-device-checks-block-the-build-and-the-apps-own-reports-are-off) | 2026-12-28 | Accepted | Hidden device checks block the build, and the app's own reports are off |
+| [D-010](#d-010--cowork-refuses-to-run-without-isolation) | 2026-12-28 | Accepted | Cowork refuses to run without isolation |
 
 ---
 
@@ -243,7 +245,7 @@ Without `--claude-version`, `resolve_latest_url()` used to download whatever Ant
 
 Only the latest bump is recorded; earlier records are in the git history.
 
-- **2026-12-27: `19.39161.7` → `20.3155.1`.** Both Windows nupkgs were downloaded and verified against the official `RELEASES` SHA-1 and size (x64 283,370,939 B, SHA-256 `cec37fc1a0f04aceb1aac0ca12b67e6a170f056ad1718b35850cea5b35736b12`; arm64 270,816,706 B, SHA-256 `81b695b7db97a6c33684864b6ecfbce62ff83419436a8735e84f395f867e19d4`), and both are pinned in `scripts/setup/detect-host.sh`. The bundle reports Electron 45.8.2, inside D-004's `electron@^45`, and still declares node-pty `1.2.0-beta.18`. The x64 and arm64 `.vite/build` trees are identical. Four things forced tree changes. (a) **Cowork Patch 1c-A:** the log `[downloadVM] Download already in progress` is gone. The patch and the `vm-download-blocked-linux` marker now anchor on `[downloadVM] The download`, which the new download function contains once. (b) **Cowork Patch 9:** the log `[VM:start] Copying smol-bin.` is gone, and the copy moved into a helper whose result is logged. The patch now finds the win32 block by its `"copy_smol_bin"` step name and rewrites the result log to `[VM:start] Copying smol-bin.${…}.vhdx to bundle (Linux): …`, which the `smol-bin-linux-copy` marker requires. If that log cannot be produced, the patch inserts nothing and the build fails. (c) **GitHub sidecar guard:** `exports.connectGithubBuiltinMcp` is now an inline `async function(…){…}` instead of a reference to a named function. `scripts/patches/pe-sidecar.sh` expects the inline form. (d) **Native stub:** `scripts/claude-native-stub.js` gained `enumRegistryValuesAsync`, `lockScreen`, `isSpeakerMuted`, `watchPlayingSound` and `getDisplayUuid`. `lockScreen` returns `false`, so the app never believes that the screen was locked. The other values were chosen by reading the callers in the bundle, not by driving the app's UI. The updater audit (D-001) found no new update path. **Verified** in openSUSE Leap 16.1 containers from a copy of the tree: the x86_64 `.rpm` and the amd64 `.AppImage` built with `PATCH_STAGE_RERUN=1`, 13 Cowork patches applied, the second patch pass changed nothing, and all 15 markers are present. `tests/test-artifact-rpm.sh` passed 54 and `tests/test-artifact-appimage.sh` passed 50 checks with nothing skipped. The external harness passed 9 of 9 probes with the AppImage on a real X11 desktop. With the RPM installed in a container under Xvfb and openbox it passed 8 and skipped `tray_sni`, because there is no StatusNotifierWatcher. All 1,008 Bats tests ran on the host without a failure; the one that skipped, the offline extractor test, passed separately in the build tree with a cached Electron zip. For arm64 only the patch stage and the markers (15 of 15) were checked; no arm64 package was built or run. Signing in, a Cowork session and native Wayland were not exercised.
+- **2026-12-28: `20.3155.1` → `20.3155.2`.** The reason is D-009: `20.3155.1` contains the Umber Finch module and `20.3155.2` does not. The `RELEASES` feeds name `19.39161.8` as the newest, but that is a lower version with an older Electron (45.7.0), so it was not chosen. Because the feeds do not list `20.3155.2`, there is no official SHA-1 to compare with: both hashes were computed from the nupkgs downloaded over HTTPS from `downloads.claude.ai` (x64 282,959,956 B, SHA-256 `4fbb8721cbdf2ee3e05b87f328a7b0d20fb38cb6cf547e14127f8648a5ac4965`; arm64 270,438,399 B, SHA-256 `3da6a81f5ba1563c40e5e77f1d7b095541b2f2df85febfcca46cb558fd31c770`). The bundle still reports Electron 45.8.2 and declares node-pty `1.2.0-beta.18`, and the x64 and arm64 `.vite/build` trees are identical. No existing patch needed a new anchor. **Verified** in openSUSE Leap 16.1 containers from a copy of the tree: the x86_64 `.rpm` and the amd64 `.AppImage` built with `PATCH_STAGE_RERUN=1`, the second patch pass changed nothing, and all 14 markers are present. `tests/test-artifact-rpm.sh` passed 44 and `tests/test-artifact-appimage.sh` passed 45 checks with nothing skipped. All 202 Bats tests passed on the host. For D-009, the unpacked AppImage was started under Xvfb next to a copy with the two guards disabled: the copy ran a crashpad handler and wrote Sentry files, the shipped version did neither. No arm64 package was built or run. Signing in, a Cowork session, network traffic and the external harness were not exercised.
 
 ---
 
@@ -266,7 +268,7 @@ Debian's build has the same problem and solves it with a "G10" patch-effect chec
 
 - The digest reuses `_patch_bundle_digest`. Every stage patch writes under `.vite/build`; `install_node_pty` writes outside it but runs after the stage, so the narrower scope is exact and cheap.
 - Patch functions run in the current shell, because `_declare_patch_noop` records its declaration in a global that a subshell would drop.
-- `_PATCH_EFFECT_ALLOWLIST` in `scripts/patches/_common.sh` holds only documented no-ops, each with its reason. On `20.3155.1` they are `patch_config_write_merge` (only checks that upstream still protects `mcpServers` on config writes) and `patch_pe_sidecar_linux_guard` (the bundle may omit the GitHub built-in MCP `.exe` sidecar).
+- `_PATCH_EFFECT_ALLOWLIST` in `scripts/patches/_common.sh` holds only documented no-ops, each with its reason. On `20.3155.2` they are `patch_config_write_merge` (only checks that upstream still protects `mcpServers` on config writes) and `patch_pe_sidecar_linux_guard` (the bundle may omit the GitHub built-in MCP `.exe` sidecar).
 - Allowlisting alone is not enough: each listed function calls `_declare_patch_noop` only in the branch that proves the no-op (upstream already has the behaviour, or the function never writes). A listed function whose anchor drifted reaches no such branch and fails with `... is allowlisted but did not reach its reviewed no-op branch`.
 - The `PATCH_STAGE_RERUN=1` replay passes `no-check`: every patch is expected to be a no-op on an already-patched tree. The existing whole-stage `_check_patch_stage_idempotent` check is unchanged.
 - **Debian's patch-zero / patch_retirement contract is not adopted.** SUSE patches the Windows nupkg bundle, not the official Linux `.deb`; there is no patch series to zero out or retire. The per-patch digest plus a small reviewed allowlist is the SUSE equivalent of G10.
@@ -373,3 +375,61 @@ The tree had collected branches for older bundle shapes, patches for behaviour t
 ### Consequences
 
 - Building an older release with `--claude-version` is not expected to work.
+
+---
+
+## D-009 — Hidden device checks block the build, and the app's own reports are off
+
+- **Status:** Accepted
+- **Decided:** 2026-12-28
+- **Owner:** @presire
+- **Stakeholders:** openSUSE / SLE users on RPM and AppImage; contributors bumping the pin or editing `scripts/patches/`
+
+### Context
+
+Claude `20.3155.1` contained a module named "Umber Finch": an encrypted payload (`resources/umber-finch.bin`) that a server-side flag could unlock after sign-in. It collected device details and sent them to `/api/organizations/{org}/device_check_token`, with no switch for the user. The JavaScript had no platform check, so it could also run in this Linux build. Deleting only the payload would not have stopped it, because the caller still posts a report when the payload fails. Anthropic said it was a test against account abuse and has been turned off; `20.3155.2` and `19.39161.8` do not contain it.
+
+Separately, the app sends error reports, memory dumps and usage statistics. Its switches for these work only in enterprise deployments.
+
+### Decision
+
+- **A release that contains Umber Finch is not built.** `_check_umber_finch_absent` scans the whole extracted `app.asar`, including the native binding, for the module's file name, module name, endpoint, feature flag and notice text, and stops the build on any match.
+- **`patch_disable_telemetry` turns error reports, memory dumps and usage statistics off on Linux.** It makes two upstream gates return false, which is the state upstream itself uses in CI and in enterprise deployments that disable telemetry. If either anchor is missing or ambiguous, or the sender does not call the matched function, neither file is written and the build fails.
+- Usage events that an enterprise administrator exports to their own OpenTelemetry collector stay on: that destination is their choice, and a normal sign-in never uses it.
+- Feature flags and client headers stay as they are, because features depend on them.
+- `tests/test-artifact-common.sh` checks both points again in the finished packages.
+
+### Consequences
+
+- Anthropic no longer receives crash data from this package, so reports have to come from users.
+- The check finds known names and strings. A module that returns under entirely different names is not detected; compare the bundle contents on every pin bump.
+- Code that claude.ai serves to the window at run time is not in the nupkg. It can be neither checked nor removed here. The bundled web UI still contains a "browser report" to the same endpoint; in `20.3155.2` its collectors are empty and its mount condition is always false. `ion-dist.asar` is therefore outside the scan.
+
+### Alternatives Considered
+
+- **Keep `20.3155.1` and patch the module out.** Rejected: a release without it exists.
+- **Set `CI=1` in the launcher.** Rejected: child processes would inherit it.
+
+---
+
+## D-010 — Cowork refuses to run without isolation
+
+- **Status:** Accepted
+- **Decided:** 2026-12-28
+- **Owner:** @presire
+- **Stakeholders:** Cowork users on RPM and AppImage; contributors editing `scripts/cowork-vm-service.js`
+
+### Context
+
+The Cowork daemon used to run commands directly on the host when `bwrap` was missing or its probe failed and KVM was not usable. The user saw nothing: only the daemon log and `--doctor` mentioned it. Upstream runs Cowork in a VM and grants it permissions on that assumption, and parts of it can be driven from the cloud side.
+
+### Decision
+
+**Auto-detection never selects the `host` backend.** Without a usable `bwrap` or KVM, the daemon keeps running and answers every start with an error that names the reason and the fix. `COWORK_VM_BACKEND=host` still selects the host explicitly. `COWORK_VM_BACKEND=bwrap` must pass the same probe.
+
+`bwrap` is started by the absolute path that was probed and with an empty environment, so variables in a start request (`PATH`, `LD_PRELOAD`) act only inside the sandbox.
+
+### Consequences
+
+- Cowork stops working on systems that relied on the silent fallback, until `bubblewrap` is installed or the variable is set.
+- The app's network allowlist (`allowedDomains`) is still not enforced by any backend.

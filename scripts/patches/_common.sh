@@ -331,6 +331,52 @@ _check_patched_js() {
 		'app.asar.contents/.vite/build' "$state"
 }
 
+#
+# @brief 端末情報を収集するモジュール「Umber Finch」が含まれないことを確認する
+# @param $1 展開したapp.asarのディレクトリ
+# @stderr 見つかったファイルと、出荷を止める理由
+# @return 0: 含まれない、1: 含まれる、またはディレクトリを読めない
+# @note Claude 20.3155.1に同梱され、20.3155.2で外された (D-009)
+#       暗号化された本体はファイル名、呼び出し側とネイティブ部品は
+#       モジュール名、送信先、有効化フラグ、著作権表示の文字列で見つける
+#       名前と文字列をすべて変えて再導入された場合は検出できない
+#
+_check_umber_finch_absent() {
+	local contents_dir="${1:-}"
+	local re='umber[-_ ]?finch|device_check_token'
+	# 無関係な長い数値の一部には反応しない
+	re+='|(^|[^0-9])4002574122([^0-9]|$)'
+	re+='|Anti-fraud code that belongs to Anthropic'
+	local found named grep_status
+
+	if [[ -z $contents_dir || ! -d $contents_dir ]]; then
+		echo '_check_umber_finch_absent: extracted app.asar directory' \
+			'is required and must exist' >&2
+		return 1
+	fi
+
+	found=$(LC_ALL=C grep -rlaiE -- "$re" "$contents_dir")
+	grep_status=$?
+	if (( grep_status > 1 )); then
+		echo "_check_umber_finch_absent: cannot scan $contents_dir" >&2
+		return 1
+	fi
+	if ! named=$(find "$contents_dir" -iregex '.*/umber[-_]?finch[^/]*'); then
+		echo "_check_umber_finch_absent: cannot list $contents_dir" >&2
+		return 1
+	fi
+	found+=$'\n'$named
+	found=$(sort -u <<< "$found" | sed '/^$/d')
+	if [[ -n $found ]]; then
+		echo 'Umber Finch: this Claude release contains the hidden' \
+			'device-check module. Refusing to build it (D-009).' \
+			'Found in:' >&2
+		printf '  %s\n' "${found//$'\n'/$'\n  '}" >&2
+		return 1
+	fi
+	return 0
+}
+
 # minify済みのJavaScriptのアンカーに使用するクォートの集合
 # 上流がminifierを入れ替え (Debian #820)、ほぼ全ての文字列リテラルを
 # バッククォートのテンプレートとして出力し直した
@@ -442,7 +488,7 @@ _check_patch_stage_idempotent() {
 # 単なるdeclareでは関数内のローカル配列になってしまう
 declare -gA _PATCH_EFFECT_ALLOWLIST=(
 	[patch_config_write_merge]='only checks that upstream still refuses degraded-load writes and re-merges on-disk mcpServers; writes no file'
-	[patch_pe_sidecar_linux_guard]='the Windows-derived 20.3155.1 bundle may ship without the GitHub builtin MCP sidecar, leaving no .exe spawn to guard'
+	[patch_pe_sidecar_linux_guard]='the Windows-derived 20.3155.2 bundle may ship without the GitHub builtin MCP sidecar, leaving no .exe spawn to guard'
 )
 
 # パッチがレビュー済みの「何も変更しない」分岐に入ったことを示すフラグ

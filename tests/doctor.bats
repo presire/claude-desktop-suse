@@ -213,6 +213,21 @@ _source_launcher_common() {
 		|| { echo "case: KVM not selected: $output"; return 1; }
 }
 
+@test "run_doctor: COWORK_VM_BACKEND=bwrap reports a refusal unless the probe passes" {
+	_source_launcher_common
+	mkdir -p "$TEST_TMP/bin"
+	local rc expected
+	for rc in 0 1; do
+		printf '#!/bin/sh\nexit %s\n' "$rc" > "$TEST_TMP/bin/bwrap"
+		chmod +x "$TEST_TMP/bin/bwrap"
+		expected='Cowork isolation: bubblewrap (namespace sandbox, via override)'
+		(( rc == 0 )) || expected='Cowork isolation: none (Cowork refuses to start'
+		COWORK_VM_BACKEND=bwrap PATH="$TEST_TMP/bin:$PATH" \
+			run run_doctor "$TEST_TMP/missing/electron"
+		[[ $output == *"$expected"* ]] || { echo "rc=$rc: $output"; return 1; }
+	done
+}
+
 # =============================================================================
 # _doctor_check_display_server: ランチャーと同じ表示バックエンドの判定
 # =============================================================================

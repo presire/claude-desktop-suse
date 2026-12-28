@@ -63,7 +63,7 @@ write_github_fixture() {
 FIXTURE
 }
 
-@test "pe-sidecar: guards the 20.3155.1 inline export once and keeps it on a second run" {
+@test "pe-sidecar: guards the 20.3155.2 inline export once and keeps it on a second run" {
 	write_github_fixture
 	run patch_pe_sidecar_linux_guard
 	[[ $status -eq 0 ]]

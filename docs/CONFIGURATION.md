@@ -116,6 +116,30 @@ Upstream ships two Linux tray PNGs and picks between them from the GTK dark-mode
 
 `0` has one exception: when the app rebuilds the tray after a failed tray creation, upstream's retry forces `TrayIconLinux-Dark.png` until the next launch. Any other non-empty value is ignored by the app but still disables the auto-detect; the launcher logs this and `--doctor` warns about it. `--doctor` reports which mode is in effect. Unlike [`--dark`](BUILDING.md#dark-mode-tray-icons---dark), which swaps icon files at build time, this variable selects at runtime.
 
+## Error Reports and Usage Statistics
+
+The build turns these senders of the desktop app off on Linux
+([D-009](DECISIONS.md#d-009--hidden-device-checks-block-the-build-and-the-apps-own-reports-are-off)).
+There is no setting to turn them back on:
+
+- error reports (Sentry) and memory dumps
+- usage statistics, including the anonymous fault rows
+
+Anthropic therefore does not see crashes from this package. When you report a
+problem, attach `~/.cache/claude-desktop-suse/launcher.log` yourself.
+
+These still reach Anthropic, because the app does not work without them or
+because they are not part of the package:
+
+- feature-flag requests and the client headers sent with every request,
+  including an installation ID
+- whatever the claude.ai pages shown in the window send themselves
+- the bundled Claude Code's own telemetry
+
+In an enterprise deployment, usage events also still go to the OpenTelemetry
+(OTLP) collector that the administrator configured. A normal sign-in does not
+use this export.
+
 ## Cowork Backend
 
 Cowork mode auto-detects the best available isolation backend:
@@ -124,10 +148,19 @@ Cowork mode auto-detects the best available isolation backend:
 |----------|---------|-----------|-----------|
 | 1 | bubblewrap | Namespace sandbox | `bwrap` installed and functional |
 | 2 | KVM | Full QEMU/KVM VM | `/dev/kvm` (r/w) + `qemu-system-x86_64` + `/dev/vhost-vsock`; also needs `virtiofsd` and VM images to start |
-| 3 | host | None (direct execution) | Always available |
 
-If `bwrap` is installed but its sandbox probe fails, the daemon uses `host`
-and does not try KVM. Set `COWORK_VM_BACKEND=kvm` to opt in.
+If neither is usable, Cowork refuses to start and the error names the reason.
+It never falls back to running commands directly on the host
+([D-010](DECISIONS.md#d-010--cowork-refuses-to-run-without-isolation)).
+
+If `bwrap` is installed but its sandbox probe fails, Cowork also refuses to
+start and does not try KVM. Set `COWORK_VM_BACKEND=kvm` to opt in.
+`COWORK_VM_BACKEND=bwrap` runs the same probe and refuses in the same way.
+
+The `host` backend has no isolation: commands run with your user's permissions
+and can reach all your files. It is used only when you set
+`COWORK_VM_BACKEND=host`. No backend enforces the network allowlist that the
+app passes for a Cowork session.
 
 To override auto-detection:
 

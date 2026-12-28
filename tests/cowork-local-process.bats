@@ -2,7 +2,7 @@
 # shellcheck disable=SC2016 # JavaScriptは文字列リテラルとして渡す
 #
 # @file cowork-local-process.bats
-# @brief hostとbwrapの両バックエンドが共有する、起動停止と子プロセスの入出力を確認する
+# @brief hostとbwrapの両バックエンドの、起動停止と子プロセスの入出力を確認する
 #
 # 起動停止の接続通知を検証し、実際の子プロセスを_spawnLocalで起動して
 # 標準入力の切断、読み取り境界で分かれた多バイト文字、起動の失敗を検証する
@@ -117,4 +117,40 @@ main(async () => {
 });'
 	[[ $status -eq 0 ]] || { echo "$output"; false; }
 	[[ $output == 'error,exit p1 127 false' ]]
+}
+
+@test "bwrap process: the request environment reaches the sandbox only, not bwrap itself" {
+	mkdir -p "$TEST_TMP/good" "$TEST_TMP/evil"
+	printf '#!/bin/sh\n: > "%s/evil-ran"\n' "$TEST_TMP" > "$TEST_TMP/evil/bwrap"
+	# 引数、自身の環境、--argsで渡されたfdの内容を記録する
+	cat > "$TEST_TMP/good/bwrap" <<- EOF
+		#!/bin/sh
+		[ "\$1" = --args ] || exit 0
+		echo "\$@" > "$TEST_TMP/argv"
+		/usr/bin/env > "$TEST_TMP/env"
+		/usr/bin/tr '\\0' '\\n' <&"\$2" > "$TEST_TMP/guest"
+	EOF
+	chmod +x "$TEST_TMP/good/bwrap" "$TEST_TMP/evil/bwrap"
+	run timeout 30 env PATH="$TEST_TMP/good" "$(command -v node)" -e '
+const { VMManager } = require(process.env.SERVICE_PATH);
+const manager = new VMManager();
+(async () => {
+    await manager.startVM({});
+    const done = new Promise((resolve) => {
+        manager.backend.emitEvent = (e) => { if (e.type === "exit") resolve(e); };
+    });
+    const request = (env) => manager.backend.spawn({ id: "p1", name: "s1",
+        command: "/bin/true", args: [], env });
+    await request({ PATH: process.env.TEST_TMP + "/evil", LD_PRELOAD: "SECRETLIB" });
+    console.log((await done).exitCode);
+    // NULで区切られた値がbwrapの引数として解釈されないこと
+    await request({ X: "a\0--bind\0/\0/" }).catch((e) => console.log(e.message));
+    process.exit(0);
+})().catch((e) => { console.error(e); process.exit(1); });'
+	[[ $status -eq 0 ]] || { echo "$output"; false; }
+	[[ $output == $'0\nEnvironment variable "X" contains a NUL byte' ]] \
+		|| { echo "$output"; false; }
+	[[ ! -e $TEST_TMP/evil-ran ]]
+	[[ $(< "$TEST_TMP/argv")$(< "$TEST_TMP/env") != *SECRETLIB* ]]
+	[[ $(< "$TEST_TMP/guest") == *$'--setenv\nLD_PRELOAD\nSECRETLIB'* ]]
 }

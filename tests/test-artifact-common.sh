@@ -606,6 +606,41 @@ console.log(wrapperPos + " " + originalPos);
 }
 
 #
+# @brief 隠しモジュールが無く、エラー報告と利用統計がLinuxで止まるかを確認する (D-009)
+# @param $1 展開したapp.asarのルート
+#
+assert_no_hidden_reports() {
+	local app_dir="$1" output
+	local patch_dir="${BASH_SOURCE[0]%/*}/../scripts/patches"
+
+	if output=$(
+		# shellcheck source=scripts/patches/_common.sh
+		source "$patch_dir/_common.sh"
+		_check_umber_finch_absent "$app_dir" 2>&1
+	); then
+		pass 'app.asar has no Umber Finch module'
+	else
+		fail "Umber Finch check failed: $output"
+	fi
+
+	# 出荷物は適用済みのため、再実行すると両方の判定で「適用済み」になる
+	if output=$(
+		# shellcheck source=scripts/patches/_common.sh
+		source "$patch_dir/_common.sh"
+		# shellcheck source=scripts/patches/telemetry.sh
+		source "$patch_dir/telemetry.sh"
+		# shellcheck disable=SC2034 # patch_disable_telemetryが参照する
+		main_js=$(_resolve_main_js "$app_dir/.vite/build/index.js" 2>&1) \
+			|| { echo "$main_js"; exit 1; }
+		project_root="$PWD" patch_disable_telemetry 2>&1
+	) && [[ $(grep -c 'Linux guard already present' <<< "$output") -eq 2 ]]; then
+		pass 'Error reports and usage statistics are off on Linux'
+	else
+		fail "Error reports or usage statistics are not off on Linux: $output"
+	fi
+}
+
+#
 # @brief Electronのresourcesディレクトリの中身が期待どおりかを一通り確認する
 # @param $1 app.asarを含むresourcesディレクトリ
 # @param $2 StartupWMClassを照合する.desktopファイル
@@ -706,6 +741,8 @@ validate_app_contents() {
 		# main、originalMain、desktopNameの連鎖と、
 		# frame-fix-entry.jsがラッパーを読み込むことを確認する
 		assert_package_chain "$extract_dir/app"
+
+		assert_no_hidden_reports "$extract_dir/app"
 
 		# StartupWMClassは、asarのdesktopNameから.desktopの拡張子を除いた値と一致する必要がある
 		# ChromiumはStartupWMClassから実行時のウィンドウクラスを決める
