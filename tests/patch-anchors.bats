@@ -104,6 +104,24 @@ write_fm_fixture() {
 	[[ $before == "$after" ]]
 }
 
+# Claude 20.10192.0は、アロー関数を囲む括弧を省き、joinの改行を実際の改行で出力する
+@test "file-manager-entries: bare arrow and raw newline shapes are patched and a rerun is byte-identical" {
+	local bare="${FM_GENERATOR/'(e=>`\\${e}`)'/'e=>`\\${e}`'}"
+	bare="${bare/'join(`\n`)'/$'join(`\n`)'}"
+	[[ $bare == *'g,e=>`\\${e}`)'* && $bare == *$'join(`\n`)'* ]]
+	write_fixture "$FM_GATE$bare"
+	run patch_file_manager_entries_linux
+	[[ $status -eq 0 ]] || { printf '%s\n' "$output"; false; }
+	grep -qF '/*claude-suse:file-manager-serialize*/' "$main_js"
+	grep -qF "replaceAll('%','%%').replaceAll(" "$main_js"
+
+	local before
+	before=$(sha_of "$main_js")
+	run patch_file_manager_entries_linux
+	[[ $status -eq 0 ]]
+	[[ $(sha_of "$main_js") == "$before" ]]
+}
+
 @test "file-manager-entries: a duplicate or missing anchor or gate fails closed without writing" {
 	# 3つ組: ケース名、fixture、エラーに含まれる語句
 	local anchor='expected exactly one kservices5/ServiceMenus anchor'
@@ -218,7 +236,7 @@ _make_build_tree() {
 		'undeclared no-op' patch_demo aaa '' 1
 		"'patch_demo' left"
 		'allowlisted and declared no-op' patch_pe_sidecar_linux_guard aaa 1 0
-		'allowlisted no-op — the Windows-derived 20.3155.2 bundle may ship without'
+		'allowlisted no-op — the Windows-derived 20.10192.1 bundle may ship without'
 		'allowlisted but undeclared no-op' patch_config_write_merge aaa '' 1
 		"'patch_config_write_merge' is allowlisted but did not reach"
 	)

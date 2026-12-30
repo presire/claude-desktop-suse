@@ -68,12 +68,12 @@ cd claude-desktop-suse
 ### Claude version
 
 By default the build downloads the Claude release that the patch scripts are verified against  
-(`CLAUDE_PINNED_VERSION` in `scripts/setup/detect-host.sh`, currently `20.3155.2`)  
+(`CLAUDE_PINNED_VERSION` in `scripts/setup/detect-host.sh`, currently `20.10192.1`)  
 and checks it against the SHA-256 pinned for the target architecture.  
 (see [D-005](DECISIONS.md#d-005--builds-default-to-a-verified-claude-release))  
 
 A mismatch aborts the build.  
-The CI workflows build this default, so a pin bump changes only `detect-host.sh`.  
+The CI workflows build this default and have no pin of their own; the version and both SHA-256 values are set only in `detect-host.sh`.  
 `release.yml` accepts only tags of the form `vX.Y.Z+claudeA.B.C` and fails when `A.B.C` differs from the pin.  
 
 ```bash

@@ -69,12 +69,14 @@ cd claude-desktop-suse
 ### Claudeのバージョン
 
 デフォルトでは、ビルドはパッチスクリプトの検証対象であるClaudeリリースをダウンロードして  
-(`scripts/setup/detect-host.sh`の`CLAUDE_PINNED_VERSION`、現在は`20.3155.2`)、
+(`scripts/setup/detect-host.sh`の`CLAUDE_PINNED_VERSION`、現在は`20.10192.1`)、
 対象アーキテクチャ用に固定されたSHA-256と照合します。  
 (詳しくは、[D-005](DECISIONS.md#d-005--builds-default-to-a-verified-claude-release)を参照)  
 
 不一致の場合はビルドが中止されます。  
-CIのワークフローはこの既定のバージョンをビルドするため、固定バージョンの更新で変更するのは`detect-host.sh`のみです。  
+CIのワークフローはこの既定のバージョンをビルドし、独自の固定バージョンは持ちません。  
+バージョンと2つのSHA-256を設定する場所は`detect-host.sh`のみです。  
+
 `release.yml`は`vX.Y.Z+claudeA.B.C`形式のタグのみを受け付け、`A.B.C`が固定バージョンと異なる場合は失敗します。  
 
 ```bash

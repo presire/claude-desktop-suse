@@ -24,9 +24,9 @@
 # 入力の検証を保てる
 # バージョンと2つのSHA-256は同時に更新し、新しいバンドルへ全てのパッチが
 # 問題なく適用できてから行う
-CLAUDE_PINNED_VERSION='20.3155.2'                                                                      # 検証済みのClaudeリリース
-CLAUDE_PINNED_SHA256_AMD64='4fbb8721cbdf2ee3e05b87f328a7b0d20fb38cb6cf547e14127f8648a5ac4965'          # amd64向けnupkgのSHA-256
-CLAUDE_PINNED_SHA256_ARM64='3da6a81f5ba1563c40e5e77f1d7b095541b2f2df85febfcca46cb558fd31c770'          # arm64向けnupkgのSHA-256
+CLAUDE_PINNED_VERSION='20.10192.1'                                                                     # 検証済みのClaudeリリース
+CLAUDE_PINNED_SHA256_AMD64='575772716447582822b7705f81aef814eea9a8a32a7dae6570dcf4b9be3ff778'          # amd64向けnupkgのSHA-256
+CLAUDE_PINNED_SHA256_ARM64='4db90a017c3fcc67401da0171e404c81fe07009581604d07003a0c63af30fe6f'          # arm64向けnupkgのSHA-256
 
 #
 # @brief --archの指定を優先してパッケージの対象アーキテクチャを決める

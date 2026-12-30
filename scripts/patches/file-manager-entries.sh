@@ -158,12 +158,14 @@ if (upstream.length === 1 && enabled.length === 0) {
 // ミニファイされた関数名には依存しない
 const serializationMarker = '/*claude-suse:file-manager-serialize*/';
 // ASTで確定した関数の全範囲に、既知の変換形のみを一致させる
+// 置換用アロー関数を囲む括弧は、minifierにより付く場合と付かない場合がある
 const quoteFunctionShape =
-	/^function\s+([\w$]+)\s*\(\s*([\w$]+)\s*\)\s*\{\s*return\s*`"\$\{\s*\2\s*\.\s*replace\s*\(\s*\/\[\\\\"`\$]\/g\s*,\s*\(\s*([\w$]+)\s*=>\s*`\\\\\$\{\3\}`\s*\)\s*\)\s*\.\s*replaceAll\s*\(\s*(["'`])%\4\s*,\s*\4%%\4\s*\)\s*\}"`\s*\}/;
+	/^function\s+([\w$]+)\s*\(\s*([\w$]+)\s*\)\s*\{\s*return\s*`"\$\{\s*\2\s*\.\s*replace\s*\(\s*\/\[\\\\"`\$]\/g\s*,\s*\(?\s*([\w$]+)\s*=>\s*`\\\\\$\{\3\}`\s*\)?\s*\)\s*\.\s*replaceAll\s*\(\s*(["'`])%\4\s*,\s*\4%%\4\s*\)\s*\}"`\s*\}/;
 // 既知のメニューテンプレート関数のみを、配列のjoin終端まで切り出す
 // 本体の文字列・テンプレート補間・コメント内の波括弧には依存しない
+// 区切りの改行は、エスケープ表記と実際の改行のどちらでも出力される
 const templateFunctionShape =
-	/^function\s+([\w$]+)\s*\(\s*([\w$]+)\s*,\s*([\w$]+)\s*\)\s*\{\s*return\s*\[[\s\S]*?\]\s*\.\s*join\s*\(\s*`\\n`\s*\)\s*\}/;
+	/^function\s+([\w$]+)\s*\(\s*([\w$]+)\s*,\s*([\w$]+)\s*\)\s*\{\s*return\s*\[[\s\S]*?\]\s*\.\s*join\s*\(\s*`(?:\\n|\n)`\s*\)\s*\}/;
 if (updated.includes(serializationMarker)) {
 	validateSerialization(updated);
 	messages.push('File-manager entry serialization already patched');

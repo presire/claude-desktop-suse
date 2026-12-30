@@ -946,7 +946,16 @@ if (!patchServiceAutolaunch()) {
 // 条件のない,LIST.push(...)の項目のみを数える
 // プラットフォームで条件付けたpush (例: process.platform==="win32"&&) は
 // Linuxでは実行されないため、「すでに削除している」とみなしてはならない
-const reinstallDynListRe = /function\s+([\w$]+)\s*\(\s*\)\s*\{\s*let\s+([\w$]+)\s*=\s*([\w$]+)\s*\(\s*\)\s*\.\s*map\s*\(\s*\(\s*([\w$]+)\s*=>\s*\(\s*\{\s*file\s*:\s*\4\s*\.\s*name\s*,\s*origin\s*:\s*`\.\$\{\s*\4\s*\.\s*name\s*\}\.origin`\s*\}\s*\)\s*\)\s*\)\s*;\s*return\s*\(\s*process\.platform\s*===\s*"darwin"\s*\|\|\s*process\.platform\s*===\s*"linux"\s*\)\s*&&\s*\2\s*\.\s*push\s*\(\s*\{\s*file\s*:\s*([\w$]+)\s*\}\s*\)((?:\s*,\s*(?:(?:process\s*\.\s*platform\s*===\s*"[\w]+"|\(\s*process\s*\.\s*platform\s*===\s*"[\w]+"(?:\s*\|\|\s*process\s*\.\s*platform\s*===\s*"[\w]+")*\s*\))\s*&&\s*)?\2\s*\.\s*push\s*\([^)]*\))*)\s*,\s*\2\s*\}/;
+// mapへ渡すアロー関数を囲む括弧は、minifierにより付く場合と付かない場合がある
+const reinstallDynListRe = /function\s+([\w$]+)\s*\(\s*\)\s*\{\s*let\s+([\w$]+)\s*=\s*([\w$]+)\s*\(\s*\)\s*\.\s*map\s*\(\s*\(?\s*([\w$]+)\s*=>\s*\(\s*\{\s*file\s*:\s*\4\s*\.\s*name\s*,\s*origin\s*:\s*`\.\$\{\s*\4\s*\.\s*name\s*\}\.origin`\s*\}\s*\)\s*\)?\s*\)\s*;\s*return\s*\(\s*process\.platform\s*===\s*"darwin"\s*\|\|\s*process\.platform\s*===\s*"linux"\s*\)\s*&&\s*\2\s*\.\s*push\s*\(\s*\{\s*file\s*:\s*([\w$]+)\s*\}\s*\)((?:\s*,\s*(?:(?:process\s*\.\s*platform\s*===\s*"[\w]+"|\(\s*process\s*\.\s*platform\s*===\s*"[\w]+"(?:\s*\|\|\s*process\s*\.\s*platform\s*===\s*"[\w]+")*\s*\))\s*&&\s*)?\2\s*\.\s*push\s*\([^)]*\))*)\s*,\s*\2\s*\}/g;
+/**
+ * @brief 動的リストの関数がちょうど1箇所の時のみ、その一致を返す
+ * 複数ある場合は、どれが実際に使用される関数か判別できないためnullを返す
+ */
+function findReinstallList() {
+    const matches = [...code.matchAll(reinstallDynListRe)];
+    return matches.length === 1 ? matches[0] : null;
+}
 const reinstallSessionPush = 'file\\s*:\\s*"sessiondata\\.img"';
 const reinstallZstPush = 'file\\s*:\\s*"rootfs\\.img\\.zst"\\s*,\\s*' +
     'origin\\s*:\\s*"\\.rootfs\\.img\\.zst\\.origin"';
@@ -956,9 +965,9 @@ function reinstallPushRe(listVar, entry) {
         '\\s*\\.\\s*push\\s*\\(\\s*\\{\\s*' + entry + '\\s*\\}\\s*\\)');
 }
 {
-    const dynMatch = code.match(reinstallDynListRe);
+    const dynMatch = findReinstallList();
     if (!dynMatch) {
-        console.log('  WARNING: Could not find reinstall file list');
+        console.log('  WARNING: Could not find a unique reinstall file list');
     } else {
         // ファイル全体ではなく、対象のリスト関数自体を調べる
         // 他の場所にある無関係なsessiondataのpushによって、
@@ -1212,7 +1221,7 @@ requirePatch('Patch 4b (getDownloadStatus)',
 requirePatch('Patch 6 (ENOENT/ECONNREFUSED + auto-launch)',
     code.includes('cowork-autolaunch') &&
     /process\.platform==="linux"&&\([\w$]+ instanceof Error&&"code"in [\w$]+\?[\w$]+\.code:void 0\)==="ECONNREFUSED"/.test(code));
-const reinstallFn = code.match(reinstallDynListRe);
+const reinstallFn = findReinstallList();
 requirePatch('Patch 6b (reinstall list)',
     reinstallFn !== null &&
     reinstallPushRe(reinstallFn[2], reinstallSessionPush)

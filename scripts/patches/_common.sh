@@ -488,7 +488,7 @@ _check_patch_stage_idempotent() {
 # 単なるdeclareでは関数内のローカル配列になってしまう
 declare -gA _PATCH_EFFECT_ALLOWLIST=(
 	[patch_config_write_merge]='only checks that upstream still refuses degraded-load writes and re-merges on-disk mcpServers; writes no file'
-	[patch_pe_sidecar_linux_guard]='the Windows-derived 20.3155.2 bundle may ship without the GitHub builtin MCP sidecar, leaving no .exe spawn to guard'
+	[patch_pe_sidecar_linux_guard]='the Windows-derived 20.10192.1 bundle may ship without the GitHub builtin MCP sidecar, leaving no .exe spawn to guard'
 )
 
 # パッチがレビュー済みの「何も変更しない」分岐に入ったことを示すフラグ

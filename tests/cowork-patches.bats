@@ -132,6 +132,34 @@ write_warm_fixture() {
 	[[ $(sha256sum "$main_js" | cut -d' ' -f1) == "$before" ]]
 }
 
+# Patch 6b: Claude 20.10192.0は、mapへ渡すアロー関数を囲む括弧を省いて出力する
+@test "cowork: the reinstall list is patched when its map arrow has no parentheses" {
+	local code
+	write_cowork_fixture
+	code=$(<"$main_js")
+	code="${code/'.map((e=>({file:e.name,origin:`.${e.name}.origin`})))'/'.map(e=>({file:e.name,origin:`.${e.name}.origin`}))'}"
+	[[ $code == *'aJ().map(e=>({'* ]]
+	printf '%s' "$code" > "$main_js"
+	run patch_cowork_linux
+	[[ $status -eq 0 ]] || { printf '%s\n' "$output"; false; }
+	grep -qF 'e.push({file:"sessiondata.img"}),e.push({file:"rootfs.img.zst",origin:".rootfs.img.zst.origin"}),e}' "$main_js"
+	node --check "$main_js"
+}
+
+# 括弧の有無が異なる候補が並ぶ場合も、先頭を選ばずに失敗させる
+@test "cowork: an ambiguous reinstall list fails closed without writing" {
+	local before
+	write_cowork_fixture
+	printf '%s' '/*function zz(){let e=aJ().map(e=>({file:e.name,origin:`.${e.name}.origin`}));return(process.platform==="darwin"||process.platform==="linux")&&e.push({file:CYr}),e}*/' \
+		| cat - "$main_js" > "$main_js.new"
+	mv "$main_js.new" "$main_js"
+	before=$(sha256sum "$main_js" | cut -d' ' -f1)
+	run patch_cowork_linux
+	[[ $status -ne 0 ]]
+	[[ $output == *'Patch 6b (reinstall list)'* ]]
+	[[ $(sha256sum "$main_js" | cut -d' ' -f1) == "$before" ]]
+}
+
 # Patch 3b: 2.37337.1以降は、claude-nativeのWindowsパイプ識別呼び出しを持たない状態で、
 # パッケージ済みアプリからVMサービスへ接続することを拒否する
 # パッチを当てた接続処理を実際のソケットに対して動かして確認する
